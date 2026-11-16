@@ -1,9 +1,12 @@
 import {compileScheme,schemeFingerprint} from './purpose-compiler.js';
+import {auditSchemeUnderstanding} from './semantic-scheme.js';
+import {resourceBindingIssues} from './project-resources.js';
 // Context validation supplements, never replaces, the shared structural and
 // semantic compiler. It uses metadata; it cannot assert algorithm accuracy.
 export function validateProjectScheme(project,scheme,{mode='scheme'}={}){
  const compilation=compileScheme(scheme,{mode,policy:'strict'});
- const errors=[...(compilation.errors||[])];
+ const semantic=scheme?.execution?.unit==='workpiece'?auditSchemeUnderstanding(project,scheme):null;
+ const errors=[...(compilation.errors||[]),...(semantic?.errors||[]),...resourceBindingIssues(project,scheme)];
  if(mode!=='draft'&&scheme?.execution?.unit==='workpiece'){
   const references=scheme.execution.referenceInputs;
   if(references&&typeof references==='object'&&!Array.isArray(references))for(const [slot,id]of Object.entries(references)){
@@ -11,7 +14,7 @@ export function validateProjectScheme(project,scheme,{mode='scheme'}={}){
   }
  }
  const questions=[...(compilation.questions||[])];for(const e of errors)if(!questions.some(q=>q.code===e.code&&q.path===e.path))questions.push({id:`${e.code}:${e.path}`,code:e.code,path:e.path,question:e.message});
- return {...compilation,ok:errors.length===0,errors,questions,schemeFingerprint:schemeFingerprint(scheme),validationScope:'結構、引用與明示規則檢查；不證明算法精度或效能。'};
+ return {...compilation,ok:errors.length===0,errors,warnings:[...(compilation.warnings||[]),...(semantic?.warnings||[])],understanding:semantic,questions,schemeFingerprint:schemeFingerprint(scheme),validationScope:'結構、引用、已綁定的檢測含義與明示規則檢查；不證明物體身份、算法精度或效能。'};
 }
 export function parseSchemeProposal(json){
  let value;

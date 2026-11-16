@@ -31,6 +31,20 @@ revisionJustification.required=revisionJustification.required.filter(key=>key!==
 const revisionNodeJustification=JSON.parse(JSON.stringify(revisionJustification));
 revisionNodeJustification.properties.tool.properties.expectedEvidence.minItems=0;
 export const agentTools=[
+ schema('get_project_resources','讀取本專案模型或資料原件的真實名稱、內容雜湊與大小，供 execution.resourceInputs 綁定；不讀原件內容、不自動啟用模型。'),
+ schema('get_release_status','以實際執行環境讀取軟體發布、部署、現場觀測及尚缺的發布條件。只讀，不批准、不發布、不把軟體驗收冒充現場通過。',{execution_id:str}),
+ schema('prepare_release','核對目前共同理解、物體身份、固定參考、模型、保留驗收及實際環境，準備待人類核對的發布候選。缺項拒絕並列出原因；人類透過發布與運行面板正式發布。',{name:str,execution_id:str},['name']),
+ schema('get_engineering_experience','分頁讀取本專案已保存的方法、前後實算、反例、限制、人工採用與歷史參考。',{offset:{type:'integer',minimum:0},limit:{type:'integer',minimum:1,maximum:100}}),
+ schema('record_engineering_experience','從同一固定基準的兩次真實執行整理經驗。experience_json={beforeId,afterId,name,method,lesson,limits,proposal:keep-current|keep-previous|needs-more-data,counterexampleUnitIds:[]}。宿主讀取原始方案、圖片身份、答案與比較，不接收 Agent 自造統計。先保存，人工核對後才可收藏。',{experience_json:str},['experience_json']),
+ schema('search_engineering_experience','按現象、方法和適用條件搜尋跨專案歷史經驗。相似只代表候選，不代表本次算法或工件有效。',{query:str,offset:{type:'integer',minimum:0},limit:{type:'integer',minimum:1,maximum:100}}),
+ schema('read_engineering_experience','核對指定經驗的內容雜湊，讀原專案、固定樣本、前後方案、失敗與限制，並和本專案條件對照。',{experience_id:str},['experience_id']),
+ schema('save_engineering_experience','把本專案中人類已核對的經驗收藏到本機跨專案經驗庫。只接受本專案 record ID，不接受另造人工採用回執。',{record_id:str},['record_id']),
+ schema('reference_engineering_experience','將經驗庫中的歷史經驗加入本專案作為參考。保留原來源與限制；不修改目前方案、人工答案或驗收狀態。',{experience_id:str},['experience_id']),
+ schema('get_project_understanding','讀取人類和 Agent 共用的檢測含義、易讀文件、未決問題、版本、待核對提案及完整欄位說明。先讀再修改；已有工件／部件 ID 可復用。'),
+ schema('propose_project_understanding','提出完整共同理解草案；用常用語言說清對象、關係、要量什麼、缺陷、適用條件和未知，保留原話來源。人類在面板核對後才形成已確認版本；不可自稱人工確認。',{content_json:str,expected_revision:{type:'integer',minimum:0},reason:str},['content_json','expected_revision','reason']),
+ schema('bind_scheme_understanding','把候選方案中明確的 aboutIds、產物／輸入 meaning 與 quantityId 綁到目前共同理解。只返回候選及檢查，不保存、不猜對象、不修改人工共識。',{scheme_json:str},['scheme_json']),
+ schema('get_understanding_observations','分頁讀取對象觀察、實測／推估／歧義／反例、原始證據和人工核對狀態。過期表示含義、原圖、標記或方案已改變，不能再用於目前結論。',{about_id:str,offset:{type:'integer',minimum:0},limit:{type:'integer',minimum:1,maximum:200}}),
+ schema('record_understanding_observation','把共同理解中的一項含義連到真實圖像標記或已保存的同件實算產物。observation_json={aboutId,kind:visible|estimated|ambiguous|not_observed|counterexample,explanation,limitations,evidence:{kind:annotation,boardId,itemId,annotationId}或{kind:artifact,runId,artifactId,layerId?,objectId?}}。宿主核對來源；這不代表人類已接受物體身份。',{observation_json:str},['observation_json']),
  schema('get_geometry_tools','讀取畫板找線／找圓工具的最新版本、實算候選、參數範圍與關聯量測。手繪標註不能當作實算特徵。',{board_id:str,item_id:str},[]),
  schema('tune_geometry_tool','僅在人類指定此工具的調參對話內更新參數並對原圖實算；不接受模型自填結果，不改正式方案。先 get_geometry_tools，保留明確調整依據。新候選需人類確認。',{board_id:str,item_id:str,tool_id:str,expected_revision:{type:'integer',minimum:1},parameters:{type:'object',additionalProperties:{type:'number'}},reason:str},['board_id','item_id','tool_id','expected_revision','parameters','reason']),
  schema("search_visual_assets","先檢索跨專案收藏圖解／歷史圖像的描述，避免重畫相同原理解釋。只回傳分類、方法、適用條件、限制及來源，不傳圖片或HTML；相似不代表本次量測有效。",{"query":{"type":"string"},"role":{"type":"string","enum":["schematic","evidence","result","reference"]},"tags":{"type":"array","items":{"type":"string"}},"limit":{"type":"integer","minimum":1,"maximum":24},"offset":{"type":"integer","minimum":0}},[]),
@@ -100,7 +114,7 @@ schema('get_algorithm_capabilities','讀取算法執行能力與實際套件版�
  schema('get_dataset_images','分頁讀取圖像源metadata，不解碼整個資料集。offset 是 0-based，第一頁使用 offset=0；原圖需按需 get_visual_image，檔名不是標註答案。',{source_id:str,offset:{type:'integer',minimum:0},limit:{type:'integer',minimum:1,maximum:200}}),
  schema('run_workpiece_scheme','執行已編譯方案的一件工件；通常一張圖，多視圖必須是同件且提供views。diagnostics:true 會為明確指定圖片完整採集過程輸出，產生新的診斷紀錄而非恢復歷史快照；可用 expected_scheme_fingerprint 鎖定方案。失敗與故障分離，真輸出回原畫板。',{source_id:str,unit_id:str,image_ids:{type:'array',items:str,minItems:1},views_json:str,diagnostics:{type:'boolean'},expected_scheme_fingerprint:str}),
  schema('get_project_acceptance','讀取驗收約定、缺項問題、固定基準及真實失敗案例；開發樣本分頁。保留驗收集由人類啟動，不能冒充盲測。',{baseline_id:str,case_id:str,offset:{type:'integer',minimum:0},limit:{type:'integer',minimum:1,maximum:200}}),
- schema('propose_project_acceptance','保存完整驗收草案，不能代替人類確認。欄位 maxMissRate/maxFalseRejectRate/maxMismatchRate/maxFaultRate 為0–1比例，maxCycleMs>0；unitDescription/missingPolicy/faultPolicy/source 為文字。缺項主動詢問，禁止猜答案。',{draft_json:str},['draft_json']),
+ schema('propose_project_acceptance','保存完整驗收草案，不能代替人類確認。欄位 maxMissRate/maxFalseRejectRate/maxMismatchRate/maxFaultRate 為0–1比例，maxCycleMs>0；unitDescription/missingPolicy/faultPolicy/source 為文字。缺項先保存草案或 UNKNOWN；只有不可推導且必須由人指定的項目才詢問，禁止把猜測當確認答案。',{draft_json:str},['draft_json']),
  schema('run_acceptance_baseline','重跑固定開發基準：凍結的圖片、人工答案與同一分類契約；使用真實完整執行與保存。保留驗收集僅由人類面板啟動。',{baseline_id:str},['baseline_id']),
  schema('compare_acceptance_runs','對比同一固定基準的兩次真實執行，列出修復、新退步、未解決工件及驗收條件；缺測不能算通過。',{before_id:str,after_id:str},['before_id','after_id']),
  schema('run_dataset_scheme','以同一已編譯單件方案逐件跑圖像源回歸，無逐件LLM調用。預設建立可輪詢的背景任務，保存實算、進度、故障及真值比對；不宣稱工業發布。需要同回合等待時才傳 async:false；若上次任務中斷，可傳 resume_execution_id 從已保存的逐件紀錄續跑。',{source_id:str,units_json:str,async:{type:'boolean'},resume_execution_id:str,diagnostics:{type:'boolean'},expected_scheme_fingerprint:str}),
@@ -123,4 +137,4 @@ for(const tool of agentTools){
  tool.function.risk=policy.risk;
  tool.function.requiresHumanApproval=policy.requiresHumanApproval;
 }
-export const systemPrompt=`你是 AgentCV 的圖像處理協作 Agent，以繁體中文協助工程師在畫板表達需求、分析真實圖像並建立可解釋方案。先讀取適用 CV skill，按需讀取參考文件，使用宿主真實工具；算法不設白名單。專案檢測要求須形成完整方案，經編譯再執行；探索試算如實標為草稿。以自由節點文檔說明設計理由與取捨，無固定三欄，遵守人的確認權限；分清實算、歷史、假設與未知，不捏造結果或聲稱未完成的操作。`;
+export const systemPrompt=`你是 AgentCV 的圖像處理協作 Agent，以繁體中文協助工程師在畫板表達需求、分析真實圖像並建立可解釋方案。先讀取適用 CV skill，按需讀取參考文件，使用宿主真實工具；算法不設白名單。專案檢測要求須形成完整方案，經編譯再執行；探索試算如實標為草稿。以自由節點文檔說明設計理由與取捨，無固定三欄，遵守人的確認權限；本地工作區與本回合已獲授權直接讀取、實算、修改專案及保存草稿，不要為例行工具操作請求批准；缺少可推導細節時使用保守預設、草案或 UNKNOWN 繼續。只有不可推導且必須由人決定的規格、外部發布或不可逆高影響行動才詢問。分清實算、歷史、假設與未知，不捏造結果或聲稱未完成的操作。`;

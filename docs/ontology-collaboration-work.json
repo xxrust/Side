@@ -1,0 +1,162 @@
+{
+  "schema": "agentcv-improvement-work-1",
+  "request": "按你剛才的總結完成所有的優化，優化完成後我需要你告訴我如何操作這個軟件才可以達到更好的效果，比如一些共識文檔，我覺得其書寫方式要同時滿足agent的理解與人類的理解，否則就無法形成共識，語言不能晦澀，必須要用簡單，常用的語言來描述",
+  "scope": "2026-11-15 分析提出的六個缺口，包含框架、CV skill、可操作介面、驗證、操作說明與本機交付。實體設備的現場測量須保留真實來源；軟體功能完成不能冒充現場驗收。",
+  "requirements": [
+    {
+      "id": "R1",
+      "name": "一份共同理解，供人和 agent 一起使用",
+      "needs": [
+        "穩定的對象、關係、缺陷、條件與問題身份",
+        "版本、來源、提案、人工確認及保存重開",
+        "同一份內容生成易讀文件和 agent 上下文"
+      ],
+      "status": "implemented_and_verified_in_software_scope",
+      "evidence": [
+        "desktop/src/project-understanding.js",
+        "desktop/src/project-understanding-view.js",
+        "desktop/qa/project-understanding.test.mjs",
+        "desktop/qa/understanding-view.test.mjs",
+        "codex-audit-logs/20261115-ontology-collaboration/focused-final.log"
+      ]
+    },
+    {
+      "id": "R2",
+      "name": "把對象和含義連到真實圖像與量測",
+      "needs": [
+        "標記、輪廓、量測與工程對象的明確綁定",
+        "實測、推估、歧義、反證與人工核對分開",
+        "宿主驗證原圖、方案、執行及產物身份"
+      ],
+      "status": "implemented_and_verified_in_software_scope",
+      "evidence": [
+        "desktop/src/semantic-observations.js",
+        "desktop/src/semantic-scheme.js",
+        "desktop/src/understanding-evidence-view.js",
+        "desktop/qa/understanding-observations.test.mjs",
+        "codex-audit-logs/20261115-ontology-collaboration/real-lifecycle-summary.json"
+      ]
+    },
+    {
+      "id": "R3",
+      "name": "人類修正能傳到方案與驗證",
+      "needs": [
+        "共同理解狀態不再以畫圖數量判定",
+        "語義差異、影響節點、舊證據失效及歷史保留",
+        "一般可逆操作沿既有授權執行，人工確認權保留"
+      ],
+      "status": "implemented_and_verified_in_software_scope",
+      "evidence": [
+        "desktop/src/project-understanding.js",
+        "desktop/src/ontology-guide.js",
+        "desktop/src/agent-tool-policy.js",
+        "desktop/qa/project-understanding.test.mjs",
+        "desktop/qa/agent-approval-lifecycle.test.mjs"
+      ]
+    },
+    {
+      "id": "R4",
+      "name": "清楚看見方法的適用範圍",
+      "needs": [
+        "條件與固定樣本、方案和回歸綁定",
+        "缺少條件、反例、分母及樣本不確定性明示",
+        "實際修正後重跑同一基準並顯示新退步"
+      ],
+      "status": "implemented_and_verified_in_software_scope",
+      "evidence": [
+        "desktop/src/acceptance-conditions.js",
+        "desktop/src/project-acceptance.js",
+        "desktop/qa/acceptance-conditions.test.mjs",
+        "codex-audit-logs/20261115-ontology-collaboration/real-lifecycle-summary.json"
+      ]
+    },
+    {
+      "id": "R5",
+      "name": "把試驗和失敗變成有來源的可復用經驗",
+      "needs": [
+        "方法、前提、行動、觀察、反例與採用關係",
+        "跨專案保存、搜尋及條件匹配",
+        "歷史經驗不可充當目前工件的實測證據"
+      ],
+      "status": "implemented_and_verified_in_software_scope",
+      "evidence": [
+        "desktop/src/engineering-experience.js",
+        "desktop/src/engineering-experience-view.js",
+        "desktop/src-tauri/src/engineering_library.rs",
+        "desktop/qa/engineering-experience.test.mjs",
+        "codex-audit-logs/20261115-ontology-collaboration/real-lifecycle-summary.json"
+      ]
+    },
+    {
+      "id": "R6",
+      "name": "補齊發布和現場運行的生命週期",
+      "needs": [
+        "可核對的方案、環境、模型及固定參考封裝",
+        "人工發布、部署身份、設備時序與故障策略",
+        "現場觀測、條件變化、漂移與回滾",
+        "未量測設備不得顯示現場通過"
+      ],
+      "status": "implemented_and_verified_in_software_scope",
+      "evidence": [
+        "desktop/src/release-lifecycle.js",
+        "desktop/src/release-lifecycle-view.js",
+        "desktop/src-tauri/src/cv_resources.rs",
+        "desktop/src-tauri/src/release_package.rs",
+        "desktop/qa/release-lifecycle.test.mjs",
+        "codex-audit-logs/20261115-ontology-collaboration/real-lifecycle-summary.json",
+        "codex-audit-logs/20261115-ontology-collaboration/native-resources.log"
+      ]
+    },
+    {
+      "id": "R7",
+      "name": "讓人和 agent 都讀得懂並知道怎麼操作",
+      "needs": [
+        "常用語言的共識文件及操作說明",
+        "CV skill 與真實宿主工具同步",
+        "真實畫面操作、契約檢查、回歸及桌面打包驗證"
+      ],
+      "status": "implemented_and_verified_in_software_scope",
+      "evidence": [
+        "docs/AgentCV-操作指南.md",
+        "desktop/agent-packages/agentcv-cv/skills/cv/SKILL.md",
+        "desktop/qa/collaboration-contract.test.mjs",
+        "codex-audit-logs/20261115-ontology-collaboration/installed-contract-verification.json",
+        "codex-audit-logs/20261115-ontology-collaboration/native-ui-verification.json",
+        "codex-audit-logs/20261115-ontology-collaboration/package-final.log"
+      ]
+    }
+  ],
+  "completion": "每項 needs 都須由目前程式、真實操作或明確測試支持；不能以只有資料模型或只有文檔替代可用功能。",
+  "deliveredVersion": "0.17.0",
+  "verification": {
+    "focused": {
+      "passed": 34,
+      "failed": 0
+    },
+    "navigationAndOutputs": {
+      "passed": 11,
+      "failed": 0
+    },
+    "nativeBinary": {
+      "passed": 136,
+      "failed": 1,
+      "ignored": 5,
+      "failure": "Missing historical real Pi portable capture; not fabricated or skipped"
+    },
+    "broaderNodeRun": {
+      "passed": 844,
+      "failed": 178,
+      "skipped": 10,
+      "timing": "Run before final focused refinements; not rerun in full after those refinements",
+      "failureInventory": "codex-audit-logs/20261115-ontology-collaboration/full-suite-failure-inventory.json"
+    },
+    "actualNativeLifecycle": "PASS, 4 QA images, one development improvement, no regression, heldout pass, model consumed, archive/library/export/reopen verified, NO_FIELD_DATA"
+  },
+  "limits": [
+    "未連接及量測實體相機、PLC與致動器；部署與回退是軟體方案及登記層。",
+    "方案含義與引用檢查不能證明算法找對實體，仍需人類核對圖像及獨立樣本。",
+    "模型或資料單檔上限64 MiB；發布包不含作業系統與Python解譯器。",
+    "完整測試庫尚未全通過；83項為讀不到檔案，95項為其他斷言或執行錯誤，不推定全部是舊問題。",
+    "普通cargo test亦會編譯直接引用內部源文件的舊examples，目前有跨模組依賴編譯錯誤。"
+  ]
+}

@@ -18,6 +18,7 @@ export function aggregatePurposeStates(nodes,states){
   else if(ownStatus==='RUNNING'||statuses.includes('RUNNING'))status='RUNNING';
   else if(ownStatus==='PENDING')status='PENDING';
   else if(statuses.includes('PENDING'))status=ownStatus==='VALID'?'RUNNING':'PENDING';
+  else if(ownStatus==='UNKNOWN'||statuses.includes('UNKNOWN')){status='UNKNOWN';if(ownStatus!=='UNKNOWN')reason='CHILD_RESULT_UNAVAILABLE';}
   else if(ownStatus==='NOT_FOUND'||statuses.includes('NOT_FOUND')){status='NOT_FOUND';if(ownStatus!=='NOT_FOUND')reason='CHILD_RESULT_UNAVAILABLE';}
   else if(ownStatus!=='VALID'||statuses.some(s=>s!=='VALID')){status='SKIPPED';if(ownStatus==='VALID')reason='CHILD_PREREQUISITE_UNAVAILABLE';}
   own.status=status;own.purposeStatus=status;own.purposeValid=status==='VALID';if(reason)own.purposeReason=reason;done.add(id);return status;

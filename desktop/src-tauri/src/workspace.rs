@@ -475,6 +475,7 @@ fn copy_workspace_asset(reference: &Value, destination: &Path) -> Result<Value, 
 // The normal desktop open path leaves original image assets as references.
 // Legacy complete hydration remains available for portable export/history.
 pub(crate) fn read_workspace_lazy(root: &Path) -> Result<String, String> {
+    if root.join("release-integrity.json").exists(){crate::release_package::verify(root)?;}
     let canonical = root.canonicalize().map_err(|_| "來源專案目錄不存在")?;
     let target = canonical.join("manifest.agentcv.json");
     if std::fs::symlink_metadata(&target).map_err(|_| "找不到專案清單")?.file_type().is_symlink() { return Err("專案清單不能是符號連結".into()); }
@@ -591,6 +592,7 @@ pub(crate) fn write_workspace(root: &Path, content: &str) -> Result<(), String> 
     atomic_write(&root.join("manifest.agentcv.json"), &bytes)
 }
 pub(crate) fn read_workspace(root: &Path) -> Result<String, String> {
+    if root.join("release-integrity.json").exists(){crate::release_package::verify(root)?;}
     let target = root.join("manifest.agentcv.json");
     if std::fs::symlink_metadata(&target)
         .map_err(|_| "找不到 manifest.agentcv.json")?

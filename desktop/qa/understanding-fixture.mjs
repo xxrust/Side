@@ -1,0 +1,13 @@
+import {Workspace} from '../src/workspace.js';
+import {bindSchemeUnderstanding} from '../src/semantic-scheme.js';
+export function content(){return {
+ goal:'檢查蓋板是否越出底座；整件一起移動不算缺陷。',
+ sources:[{id:'request',kind:'human',ref:'QA 編寫的需求；不是工業規格',text:'蓋板應在底座裡面；整件一起移動不算缺陷。'}],
+ objects:[{id:'lid',name:'蓋板',description:'上方的金屬蓋，要和下方底座分開定位。',state:'known',sourceIds:['request']},{id:'base',name:'底座',description:'承載蓋板的底座，是相對位置的基準。',state:'known',sourceIds:['request']}],
+ relations:[{id:'inside',name:'蓋板在底座裡面',description:'在同一座標系比較兩個物體，不分別對齊後再比較。',subjectId:'lid',objectId:'base',predicate:'應在裡面',state:'known',sourceIds:['request']}],
+ quantities:[{id:'gap',name:'蓋板到外邊的間距',description:'底座外邊到蓋板邊緣的有號距離；負值代表越界。',subjectIds:['lid'],referenceIds:['base'],relationId:'inside',unit:'px',state:'assumed',sourceIds:['request']}],
+ defects:[{id:'outside',name:'蓋板越界',description:'蓋板有一部分跑到底座外面。',subjectIds:['lid'],relationIds:['inside'],quantityIds:['gap'],state:'known',sourceIds:['request']}],
+ conditions:[{id:'shadow',name:'邊緣有陰影',description:'陰影可能產生額外的線，需要保留這類樣本。',aboutIds:['lid'],requiredForAcceptance:true,state:'assumed',sourceIds:['request']}],questions:[]
+};}
+export function plan(){return {id:'meaning-test',execution:{unit:'workpiece',inputSlots:[{id:'image',required:true}],dataContracts:'required'},classificationSpec:{schema:'agentcv-classification-spec-1',id:'inside-class',provenance:[{type:'human',status:'confirmed',ref:'QA only'}],categories:[{id:'ok',label:'沒越界',quality:'good'},{id:'ng',label:'越界',quality:'bad'}],metrics:[{id:'distance',type:'number',unit:'px',range:{min:-100,max:100}}],rules:[{id:'negative',categoryId:'ng',when:{metric:'distance',interval:{min:-100,max:0,includeMin:true,includeMax:false}}},{id:'positive',categoryId:'ok',when:{metric:'distance',interval:{min:0,max:100,includeMin:true,includeMax:true}}}],coverage:{policy:'exhaustive'},missing:{NOT_FOUND:'ng',MISSING:'ng',SKIPPED:'ng'},conflicts:{mode:'priority',priority:['negative','positive']},aggregation:{mode:'priority',priority:['ng','ok']},fault:{exit:'FAULT'}},operatorGraph:{nodes:[{id:'measure',title:'量間距',aboutIds:['gap'],code:'result={"valid":True,"distance":1}\nsave_json("distance",{"value":1,"unit":"px"})',parameters:{},documentation:'QA 用來檢查身份與契約；不是實際物體定位。',expected_outputs:[{id:'distance',type:'evidence',dataContract:{kind:'measurement',unit:'px'},meaning:{aboutIds:['gap'],role:'measurement'}}]}],edges:[]},metricBindings:[{metric:'distance',nodeId:'measure',path:'distance',quantityId:'gap'}]};}
+export function project(){const p=new Workspace();const proposed=p.proposeUnderstanding(content(),{expectedRevision:0,reason:'建立測試的檢測含義'});p.confirmUnderstanding(proposed.id);p.data.purposeScheme=bindSchemeUnderstanding(p,plan());return p;}

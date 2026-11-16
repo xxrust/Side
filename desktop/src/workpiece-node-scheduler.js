@@ -1,7 +1,10 @@
 import {hierarchyOf,aggregatePurposeStates} from './workpiece-lifecycle.js';
 
 const clone=value=>JSON.parse(JSON.stringify(value));
-export const nodeRunState=run=>!run?'SKIPPED':run.execution?.status==='FAULT'||run.status!=='SUCCEEDED'?'FAULT':run.result?.valid===false?'NOT_FOUND':'VALID';
+// UNKNOWN is a normal completed outcome explicitly declared by the scheme
+// (`result: {valid:false, code:'UNKNOWN'}`). Thrown errors and bad contracts
+// remain FAULT and are never inferred as measurement uncertainty.
+export const nodeRunState=run=>!run?'SKIPPED':run.execution?.status==='FAULT'||run.status!=='SUCCEEDED'?'FAULT':run.result?.valid===false&&run.result?.code==='UNKNOWN'?'UNKNOWN':run.result?.valid===false?'NOT_FOUND':'VALID';
 
 // The production JS scheduler remains the compatibility oracle while ownership
 // moves into Rust. Keep execution, progress and failure policy as explicit ports.

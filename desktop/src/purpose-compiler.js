@@ -477,7 +477,7 @@ export function addEvidenceBinding(scheme, purposeItemId, operatorNodeId, eviden
 
 export function schemeFingerprint(scheme) {
   if(!scheme) return null;
-  return fingerprint({execution:scheme.execution,classificationSpec:scheme.classificationSpec,metricBindings:scheme.metricBindings,purpose:scheme.purposeCard,constraint:scheme.imagingConstraintCard,acceptance:scheme.acceptanceCard,
+  return fingerprint({execution:scheme.execution,understanding:scheme.understanding,classificationSpec:scheme.classificationSpec,metricBindings:scheme.metricBindings,purpose:scheme.purposeCard,constraint:scheme.imagingConstraintCard,acceptance:scheme.acceptanceCard,
     bindings:scheme.evidenceBindings,graph:scheme.operatorGraph && {...scheme.operatorGraph,nodes:(scheme.operatorGraph.nodes||[]).map(({justification,source,documentation,...node})=>{
       const boundaryRules=(justification?.boundaries||[]).filter(b=>b.pass_when!==undefined).map(({condition,check,onFailure,pass_when})=>({condition,check,onFailure,pass_when}));
       return boundaryRules.length?{...node,boundaryRules}:node;

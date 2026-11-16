@@ -140,9 +140,9 @@
     "readDatasetExecution(project,id,{offset,limit})": "bounded actual unit metadata/results page (limit 1–200)",
     "PythonSDK": {
       "invoke": "invoke(id,callback,requires=[actual Invocation],any_of=[actual Invocation],when=True,...trace metadata)",
-      "normalResult": "found(value) or not_found(message) -> execution COMPLETED; valid false is expected missing result",
+      "normalResult": "found(value), not_found(message), or unknown(message) -> execution COMPLETED; valid false with code NOT_FOUND or UNKNOWN is an expected non-fault result",
       "fault": "callback exception -> execution FAULT; dependent invocation skipped, independent invocation continues",
-      "root": "result={valid:true,...actualMetrics} or {valid:false,code:'NOT_FOUND'}",
+      "root": "result={valid:true,...actualMetrics} or {valid:false,code:'NOT_FOUND'|'UNKNOWN',reason}",
       "layers": "save_layers(id, actual layer array) writes evidence and run.structuredLayers; original-image geometry is preserved",
       "upstream": "upstream[slot].artifact.data for JSON; upstream[slot].image for true hash-verified persisted image bytes",
       "fixedReferences": "execution.referenceInputs binds fixed source images by slot. images/raw_images/image_records contain only the workpiece; references[slot] and reference_records[slot] provide actual reusable reference pixels/provenance."

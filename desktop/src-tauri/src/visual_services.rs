@@ -21,6 +21,12 @@ pub async fn save_node_article(document:String)->Result<Option<String>,String>{
  let Some(file)=rfd::AsyncFileDialog::new().set_title("匯出節點文章").add_filter("HTML文章",&["html"]).set_file_name("node-article.html").save_file().await else{return Ok(None)};
  super::workspace::atomic_write(file.path(),document.as_bytes())?;Ok(Some(file.path().to_string_lossy().into_owned()))
 }
+#[tauri::command]
+pub async fn save_understanding_document(document:String)->Result<Option<String>,String>{
+ if document.trim().is_empty()||document.len()>2*1024*1024{return Err("共同理解文件需要2MB以內的非空文字".into());}
+ let Some(file)=rfd::AsyncFileDialog::new().set_title("保存共同理解文件").add_filter("Markdown文字",&["md"]).set_file_name("共同理解.md").save_file().await else{return Ok(None)};
+ super::workspace::atomic_write(file.path(),document.as_bytes())?;Ok(Some(file.path().to_string_lossy().into_owned()))
+}
 const CSP:&str="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; media-src data: blob:; connect-src 'none'; frame-src 'none'; worker-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; sandbox allow-scripts";
 #[tauri::command]
 pub fn create_visual_preview(document:String)->Result<Value,String>{

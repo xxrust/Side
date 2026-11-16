@@ -35,7 +35,7 @@ fn desktop_root() -> PathBuf {
 // Runtime data belongs to the app-data directory in packaged builds. The
 // environment is set once by main.rs; the development fallback keeps local
 // `tauri dev` behaviour unchanged.
-fn runtime_root() -> PathBuf {
+pub(crate) fn runtime_root() -> PathBuf {
     std::env::var_os("AGENTCV_RUNTIME_ROOT")
         .map(PathBuf::from)
         .unwrap_or_else(|| desktop_root().join("runtime"))
@@ -512,6 +512,7 @@ fn execute_locked(script: PathBuf, mut request: Value) -> Result<Value, String> 
     let identity_directory_ms=native_started.elapsed().as_secs_f64()*1000.;
     let plan_started=Instant::now();
     let resident_plan=crate::resident_worker::resolve_plan(&request)?;
+    crate::cv_resources::resolve(&mut request,resident_plan.as_ref().map(|plan|plan.definition.as_ref()))?;
     let resident_key=resident_plan.as_ref().map(|plan|plan.key.clone());
     let plan_token=resident_key.clone();
     let memory_transport=resident_key.is_some()&&request["artifactMode"]=="inspection";
@@ -1114,7 +1115,14 @@ mod tests {
             else { assert_eq!(actual, vec![0,1,2,255,128]); }
         }
         let saved: Value = serde_json::from_str(&fs::read_to_string(Path::new(result["runDirectory"].as_str().unwrap()).join("result.json")).unwrap()).unwrap();
-        assert_eq!(saved, result);
+        let mut persisted_projection = result.clone();
+        assert!(persisted_projection["timing"]["native"]["resultWriteMs"].as_f64().is_some_and(|v|v>=0.));
+        assert!(persisted_projection["timing"]["native"]["totalMs"].as_f64().is_some_and(|v|v>=0.));
+        // A file cannot contain the duration of its own completed write. These
+        // reply-only observations remain real, separate host timing evidence.
+        persisted_projection["timing"]["native"].as_object_mut().unwrap().remove("resultWriteMs");
+        persisted_projection["timing"]["native"].as_object_mut().unwrap().remove("totalMs");
+        assert_eq!(saved, persisted_projection);
         fs::remove_dir_all(directory).unwrap();
     }
 }
@@ -1257,6 +1265,11 @@ pub(crate) fn headless_service()->Result<(),String>{
    "inspection_commit_product"=>{let r=&message["request"];crate::inspection_commit::product(&r["request"],&r["session"],r["nativeMs"].as_f64().unwrap_or(0.),r["at"].as_str().ok_or("SESSION_TIMESTAMP_REQUIRED")?)},
    "audit_output_contracts"=>{let r=&message["request"];Ok(crate::output_contract::audit(&r["run"],r["expected"].as_array().ok_or("Missing expected outputs")?,&r["scheme"],&r["upstream"]))},
    "execute"=>execute_impl(desktop_root().join("scripts/cv-runtime.py"),message["request"].clone()),
+   "resource_install"=>crate::cv_resources::cv_resource_install(message["request"].clone()),
+   "resource_status"=>crate::cv_resources::cv_resource_status(message["resources"].as_array().ok_or("缺少資產清單")?.clone()),
+   "release_export"=>{let root=PathBuf::from(message["root"].as_str().ok_or("缺少發布目錄")?);if !root.is_absolute(){return Err("需要發布絕對路徑".into());}crate::release_package::export(&root,&message["request"])},
+   "release_verify"=>crate::release_package::verify(Path::new(message["root"].as_str().ok_or("缺少發布目錄")?)),
+   "experience_library"=>crate::engineering_library::operate(Path::new(message["root"].as_str().ok_or("缺少經驗庫目錄")?),message["operation"].as_str().ok_or("缺少操作")?,message["request"].clone()),
    "save_unit"=>crate::inspection_files::save_headless_unit(message["request"].clone()),
    "read_unit"=>crate::inspection_files::read_headless_unit(&message["reference"]),
    "read_artifact"=>crate::inspection_files::read_headless_artifact(&message["reference"]),

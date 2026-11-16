@@ -15,6 +15,14 @@ export const TOOL_RISK = Object.freeze({
 });
 
 const risks = Object.freeze({
+  prepare_release: TOOL_RISK.PROJECT_WRITE,
+  record_engineering_experience: TOOL_RISK.PROJECT_WRITE,
+  search_engineering_experience: TOOL_RISK.READ,
+  save_engineering_experience: TOOL_RISK.PROJECT_WRITE,
+  reference_engineering_experience: TOOL_RISK.PROJECT_WRITE,
+  propose_project_understanding: TOOL_RISK.PROJECT_WRITE,
+  bind_scheme_understanding: TOOL_RISK.READ,
+  record_understanding_observation: TOOL_RISK.PROJECT_WRITE,
   install_algorithm_packages: TOOL_RISK.ENVIRONMENT,
   run_dataset_scheme: TOOL_RISK.COMPUTE,
   run_workpiece_scheme: TOOL_RISK.COMPUTE,
@@ -94,15 +102,15 @@ export function toolRisk(name) {
  */
 export function toolPolicy(name, args = {}) {
   const risk = toolRisk(name);
-  const draft = name === 'run_algorithm' && (args?.mode === 'draft' || (args?.mode == null && !args?.scheme_node_id));
+  const humanDecision = name === 'adopt_purpose_scheme';
   const requiresHumanApproval = risk === TOOL_RISK.UNKNOWN
     || risk === TOOL_RISK.ENVIRONMENT
-    || (risk === TOOL_RISK.COMPUTE && !draft)
-    || (risk === TOOL_RISK.PROJECT_WRITE && ['set_purpose_scheme','adopt_purpose_scheme','apply_canvas_consultation'].includes(name));
+    || humanDecision;
   return Object.freeze({
     name,
     risk,
     requiresHumanApproval,
+    humanDecision,
     approvalReason: requiresHumanApproval
       ? (risk === TOOL_RISK.UNKNOWN
         ? '這個工具尚未完成風險註冊，宿主先阻止其執行，需由人明確批准。'

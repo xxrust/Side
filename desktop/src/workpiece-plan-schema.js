@@ -1,5 +1,7 @@
 import {documentationSchema} from './node-documentation.js';
 import {dataContractSchema} from './data-contract-schema.js';
+import {outputMeaningSchema,understandingBindingSchema} from './semantic-scheme.js';
+import {resourceInputSchema} from './project-resources.js';
 // Discoverable authoring schema, shared by UI/headless clients. It describes
 // configuration, not fabricated project data or evidence of algorithm accuracy.
 const ref=name=>({$ref:'#/$defs/'+name}),string={type:'string',minLength:1},strings={type:'array',items:string};
@@ -19,3 +21,12 @@ export const workpiecePlanSchema={
   unit:{type:'object',required:['id','imageIds'],properties:{id:string,imageIds:{type:'array',minItems:1,uniqueItems:true,items:string},views:{type:'object',additionalProperties:string},expected:{type:'object',required:['categoryIds','provenance'],properties:{categoryIds:{...strings,minItems:1,maxItems:1,uniqueItems:true},provenance:{type:'object',required:['type','status','ref'],properties:{type:{const:'human'},status:{const:'confirmed'},ref:string}}}}},description:'Normally one image per physical workpiece. Multi-view requires named views matching execution.inputSlots. Expected labels are optional and never inferred from file names.'}
  }
 };
+// These fields share the same discoverable authoring schema and are retained
+// in the compiled plan and runtime fingerprint. Older plans remain explicit
+// unbound history; publication requires a complete meaning audit.
+workpiecePlanSchema.properties.understanding=understandingBindingSchema;
+workpiecePlanSchema.properties.execution.properties.resourceInputs=resourceInputSchema;
+workpiecePlanSchema.$defs.node.properties.aboutIds={type:'array',minItems:1,uniqueItems:true,items:string};
+workpiecePlanSchema.$defs.node.properties.expected_outputs.items.properties.meaning=outputMeaningSchema;
+workpiecePlanSchema.$defs.node.properties.inputs.additionalProperties.properties.meaning=outputMeaningSchema;
+workpiecePlanSchema.properties.metricBindings.items.properties.quantityId=string;

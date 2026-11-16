@@ -71,7 +71,9 @@ def refine(g,side,line,ext,box):
  return dict(line,pos=line['pos']+sign*3,kind='estimated',method='no resolved separator; provisional 3px outward from weld gradient',edgeIntervalPx=6.,points=[])
 
 def drawseg(im,pts,col,dash=False,width=2):
- a,b=np.array(pts[0]),np.array(pts[1]);N=max(2,int(np.linalg.norm(b-a)/8))
+ a,b=np.array(pts[0],dtype=float),np.array(pts[1],dtype=float)
+ if not (np.all(np.isfinite(a)) and np.all(np.isfinite(b))): return
+ N=max(2,int(np.linalg.norm(b-a)/8))
  if not dash:cv2.line(im,tuple(np.rint(a).astype(int)),tuple(np.rint(b).astype(int)),col,width,cv2.LINE_AA)
  else:
   for j in range(0,N,2):
@@ -223,7 +225,9 @@ def plot_candidates(candidates,selected):
 
 def draw_model(im,m,col):
  pts=boundary(m)
- for i in range(0,len(pts)-1,2):cv2.line(im,tuple(np.rint(pts[i]).astype(int)),tuple(np.rint(pts[min(i+1,len(pts)-1)]).astype(int)),col,1,cv2.LINE_AA)
+ for i in range(0,len(pts)-1,2):
+  a,b=np.array(pts[i],dtype=float),np.array(pts[min(i+1,len(pts)-1)],dtype=float)
+  if np.all(np.isfinite(a)) and np.all(np.isfinite(b)): cv2.line(im,tuple(np.rint(a).astype(int)),tuple(np.rint(b).astype(int)),col,1,cv2.LINE_AA)
 
 def detail_view(im,best):
  # Four corner neighborhoods plus right side at original scale, paired raw/overlay.
@@ -321,13 +325,22 @@ with procedure('objects',name='兩層邊界',inputs={'image':image_records[0]['i
    for delta,tol in itertools.product(D['deltaTrials'],D['toleranceTrialsPx']):
     ps=[q for win in winners for q in candidates if q['sigma']==win['sigma'] and q['score']>=win['score']-delta and q['quality']];mn=min([q['familyMinimumPx'] for q in ps],default=None)
     sweeps.append({'scoreDelta':delta,'pixelTolerancePx':tol,'candidateFamilyMinimumPx':mn,'category':'SKEW' if skew else ('GOOD' if quality and nominalMin>=-tol and mn is not None and mn>=-tol else 'UNKNOWN')})
-   data={'valid':True,'skewSupported':skew,'containedSupported':contained,'classificationHint':finalHint,'independentSupports':bool(independent),'clearance':bounds,'modelClearance':{'nominalPx':nominalMin,'candidateFamilyMinimumPx':minFamily,'minimumPoint':shown['minimumPoint']},'modelQuality':quality,'selectedModel':shown['models'],'selectedCandidate':{'sigma':shown['sigma'],'index':shown['candidateIndex'],'score':shown['score']},'directionalSource':{'selected':selected,'bounds':bounds},'candidateSummary':[{k:q[k] for k in ['candidateIndex','sigma','score','minClearancePx','familyMinimumPx','quality','dimensionOk','radiusOk','maxMeasuredNormalResidualPx']} for q in candidates],'plausibleCandidateKeys':[[q['sigma'],q['candidateIndex']] for q in plausible],'decisionTrials':sweeps,'boundaryChecks':checks,'scope':'模型內未見超容差越界，僅歪斜檢查；人類授權的開發像素模型。實測支持、估計輪廓、人類示教分開；非精密物理包含或獨立驗收。'}
+   def finite_points(points):
+    return isinstance(points,(list,tuple)) and len(points)>0 and all(len(p)==2 and np.isfinite(float(p[0])) and np.isfinite(float(p[1])) for p in points)
+   invalid_geometry=False
    ov=image.copy();objects=[]
    for tag,col in [('lid',(20,240,20)),('pkg',(255,180,0))]:
-    draw_model(ov,shown['models'][tag],col);pp=boundary(shown['models'][tag]);objects.append({'id':tag+'-model','type':'polyline','label':tag+' 單姿態共同半徑模型（推估）','geometry':{'points':[{'x':float(x),'y':float(y)} for x,y in np.vstack([pp,pp[:1]])]}})
+    draw_model(ov,shown['models'][tag],col);pp=boundary(shown['models'][tag]);model_points=np.vstack([pp,pp[:1]])
+    if finite_points(model_points): objects.append({'id':tag+'-model','type':'polyline','label':tag+' 單姿態共同半徑模型（推估）','geometry':{'points':[{'x':float(x),'y':float(y)} for x,y in model_points]}})
+    else: invalid_geometry=True
     for k,q in shown['edges'][tag].items():
-     pts=linepoints(k,q['pos'],q['slope'],box);drawseg(ov,pts,col,q['kind']=='estimated',2);objects.append({'id':tag+'-'+k,'type':'line','label':tag+' '+k+' '+q['kind'],'geometry':{'points':[{'x':a,'y':b} for a,b in pts]}})
-     if q.get('points'):objects.append({'id':tag+'-'+k+'-support','type':'polyline','label':tag+' '+k+' 像素支持，非人工GT','geometry':{'points':[{'x':a,'y':b} for a,b in q['points']]}})
+     pts=linepoints(k,q['pos'],q['slope'],box);drawseg(ov,pts,col,q['kind']=='estimated',2)
+     if finite_points(pts): objects.append({'id':tag+'-'+k,'type':'line','label':tag+' '+k+' '+q['kind'],'geometry':{'points':[{'x':a,'y':b} for a,b in pts]}})
+     else: invalid_geometry=True
+     if q.get('points'):
+      if finite_points(q['points']): objects.append({'id':tag+'-'+k+'-support','type':'polyline','label':tag+' '+k+' 像素支持，非人工GT','geometry':{'points':[{'x':a,'y':b} for a,b in q['points']]}})
+      else: invalid_geometry=True
+   data={'valid':not invalid_geometry,'code':'UNKNOWN' if invalid_geometry else None,'reason':'模型幾何含非有限點，保留量測 UNKNOWN' if invalid_geometry else None,'skewSupported':skew,'containedSupported':contained,'classificationHint':'UNKNOWN' if invalid_geometry else finalHint,'independentSupports':bool(independent),'clearance':bounds,'modelClearance':{'nominalPx':nominalMin,'candidateFamilyMinimumPx':minFamily,'minimumPoint':shown['minimumPoint']},'selectedModel':shown['models'],'selectedCandidate':{'sigma':shown['sigma'],'index':shown['candidateIndex'],'score':shown['score']},'directionalSource':{'selected':selected,'bounds':bounds},'candidateSummary':[{k:q[k] for k in ['candidateIndex','sigma','score','minClearancePx','familyMinimumPx','quality','dimensionOk','radiusOk','maxMeasuredNormalResidualPx']} for q in candidates],'plausibleCandidateKeys':[[q['sigma'],q['candidateIndex']] for q in plausible],'decisionTrials':sweeps,'boundaryChecks':checks,'scope':'模型內未見超容差越界，僅歪斜檢查；人類授權的開發像素模型。實測支持、估計輪廓、人類示教分開；非精密物理包含或獨立驗收。'}
    texts=['GREEN lid / CYAN pkg; dashed = coherent model estimate','Solid central segments = measured pixel support; no mm claim',finalHint+' : '+('directional overhang evidence retained' if skew else 'model containment / skew inspection only'),f'nominal {nominalMin:.2f}px; plausible family min {('unavailable' if minFamily is None else format(minFamily,'.2f'))}px; tolerance {D["pixelTolerancePx"]}px']
    for j,txt in enumerate(texts):cv2.putText(ov,txt,(15,25+24*j),0,.56,(255,255,255),2)
    cv=plot_candidates(candidates,best);dv=np.full((450,800,3),255,np.uint8)

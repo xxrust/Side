@@ -136,6 +136,8 @@ impl Graph {
             } else if own_status == "RUNNING" || effective.contains(&"RUNNING") { ("RUNNING", None)
             } else if own_status == "PENDING" { ("PENDING", None)
             } else if effective.contains(&"PENDING") { (if own_status == "VALID" {"RUNNING"} else {"PENDING"}, None)
+            } else if own_status == "UNKNOWN" || effective.contains(&"UNKNOWN") {
+                ("UNKNOWN", (own_status != "UNKNOWN").then_some("CHILD_RESULT_UNAVAILABLE"))
             } else if own_status == "NOT_FOUND" || effective.contains(&"NOT_FOUND") {
                 ("NOT_FOUND", (own_status != "NOT_FOUND").then_some("CHILD_RESULT_UNAVAILABLE"))
             } else if own_status != "VALID" || effective.iter().any(|s| *s != "VALID") {
@@ -224,6 +226,7 @@ fn run_state(run: Option<&Value>) -> &'static str {
     match run {
         None => "SKIPPED",
         Some(run) if run["execution"]["status"] == "FAULT" || run["status"] != "SUCCEEDED" => "FAULT",
+        Some(run) if run["result"]["valid"] == false && run["result"]["code"] == "UNKNOWN" => "UNKNOWN",
         Some(run) if run["result"]["valid"] == false => "NOT_FOUND",
         _ => "VALID",
     }

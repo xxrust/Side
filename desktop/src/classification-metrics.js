@@ -1,12 +1,15 @@
 // Online one-vs-rest confusion counts over explicitly labelled, attempted units.
 // Faults and cancellations reduce coverage; they never become normal NG hits.
+import {recordedHumanAnswerState} from './workpiece-expected-label.js';
 const ratio=(n,d)=>d>0?n/d:null;
-export function createClassificationMetrics(categories){return {labelled:0,matched:0,mismatched:0,faults:0,unlabelled:0,labelledFaults:0,unavailable:0,completedCases:0,coverage:{labelled:0,completed:0,unavailable:0,ratio:null,scope:'Attempted units with human-confirmed expected categories; unattempted pending units are not in this denominator.'},unavailableExpectedByCategory:Object.fromEntries(categories.map(c=>[c.id,0])),perCategory:Object.fromEntries(categories.map(c=>[c.id,{TP:0,FP:0,FN:0,TN:0,expectedPositive:0,completedExpectedPositive:0,unavailableExpected:0,precision:null,recall:null,falsePositiveRate:null,endToEndDetectionRate:null}])),metricsScope:'precision/recall/falsePositiveRate use completed, valid classifications with human-confirmed expected categories only; FAULT/CANCELLED/unavailable classifications are excluded from the confusion matrix. endToEndDetectionRate uses attempted expected-positive units including unavailable outcomes. Neither is independent industrial accuracy or acceptance.'};}
+export function createClassificationMetrics(categories){return {labelled:0,matched:0,mismatched:0,faults:0,unlabelled:0,unmapped:0,labelledFaults:0,unavailable:0,completedCases:0,coverage:{labelled:0,completed:0,unavailable:0,ratio:null,scope:'Attempted units with saved human answers, including unmapped labels; unattempted pending units are not in this denominator.'},unavailableExpectedByCategory:Object.fromEntries(categories.map(c=>[c.id,0])),perCategory:Object.fromEntries(categories.map(c=>[c.id,{TP:0,FP:0,FN:0,TN:0,expectedPositive:0,completedExpectedPositive:0,unavailableExpected:0,precision:null,recall:null,falsePositiveRate:null,endToEndDetectionRate:null}])),metricsScope:'precision/recall/falsePositiveRate use completed, valid classifications with human-confirmed expected categories only; FAULT/CANCELLED/unavailable classifications are excluded from the confusion matrix. endToEndDetectionRate uses attempted expected-positive units including unavailable outcomes. Neither is independent industrial accuracy or acceptance.'};}
 export function updateClassificationMetrics(metrics,record){
- const regression=record.regression;
- if(regression.status==='UNLABELLED'){metrics.unlabelled++;return;}
+ const regression=record.regression,answer=recordedHumanAnswerState(record);
+ if(!answer.labelled){metrics.unlabelled++;return;}
+ metrics.unmapped??=0;
+ if(!answer.mapped)metrics.unmapped++;
  const expected=new Set(regression.expected||[]),predicted=new Set(record.result.categoryIds||[]);
- const completed=record.execution.status==='COMPLETED'&&record.result.valid===true&&['MATCH','MISMATCH'].includes(regression.status);
+ const completed=answer.mapped&&record.execution.status==='COMPLETED'&&record.result.valid===true&&['MATCH','MISMATCH'].includes(regression.status);
  metrics.labelled++;
  if(regression.status==='MATCH')metrics.matched++;
  if(regression.status==='MISMATCH')metrics.mismatched++;

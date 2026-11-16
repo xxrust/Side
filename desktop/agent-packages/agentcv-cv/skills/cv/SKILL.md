@@ -7,9 +7,13 @@ description: 在圖像畫板上理解工程師的標記與關係，規劃、實�
 
 幫助工程師把「在圖上指給你看的問題」變成能觀察、可追溯的實算過程。圖像、標記、工具量測和對象間的關係共同表達需求；不是讓人先填完固定檢查表，也不是從樣例名稱推定要測什麼。
 
+## 共同理解是檢測的起點
+
+建立或修改檢測專案、釐清物體身份、缺陷含義或適用條件時，先讀 [共同理解與圖像依據](references/common-understanding.md)，再用 get_project_understanding 接續同一份專案內容。用簡單、常用的話說清對象、關係、要量什麼、什麼算缺陷、已知與未知；人類看到的文件和 Agent 讀取的內容必須同源。重要主張連到真標記或實算觀察，節點、產物及分類量引用同一份含義。人類的回答要落到具體修改和後續動作，不反覆復述、索取相同答案或只回覆收到。畫過圖、寫好說明或契約檢查通過，都不能代替物體身份核對與實算驗收。
+
 ## 建立專案與臨時探測
 
-使用者說「構建方案／建立檢測專案」，要求的是可重新執行的完整方案，不能只回答一次圖片問題或停在DRAFT。先讀 [references/engineering-model.md](references/engineering-model.md) 的本體關係與已證實失敗規則，再讀 [references/project-workflow.md](references/project-workflow.md) 與 get_purpose_scheme_capabilities。規格不完整時在畫板提問並保存待確認項，能做的量測與方案繼續推進；需要釐清的問題應由你在產品對話中問工程師，不能假設另有開發者代問。使用者授權以good基準選試驗數字時可自行提案、實驗並保存來源與限制，不把這項授權泛化為日後所有專案都可猜規格。
+使用者說「構建方案／建立檢測專案」，要求的是可重新執行的完整方案，不能只回答一次圖片問題或停在DRAFT。先讀 [references/engineering-model.md](references/engineering-model.md) 的本體關係與已證實失敗規則，再讀 [references/project-workflow.md](references/project-workflow.md) 與 get_purpose_scheme_capabilities。規格不完整時先把缺口保存為草案、UNKNOWN 或待確認項，能做的量測與方案繼續推進；只有缺口不可推導、且下一步必須由工程師指定時才在產品對話中提問。不要把工具批准、例行操作或可用保守預設轉成問題。使用者授權以good基準選試驗數字時可自行提案、實驗並保存來源與限制，不把這項授權泛化為日後所有專案都可猜規格。
 
 不要為了查看SDK、試一個函數或修圖層格式而把整個現有方案替換成探測方案。先讀capabilities；探測用 run_algorithm 的draft，source原樣用get_algorithm_context回傳值，不重建或猜指紋。失敗依精確error修正，不透過切換整方案繞過。
 
@@ -17,7 +21,15 @@ description: 在圖像畫板上理解工程師的標記與關係，規劃、實�
 
 人類已在諮詢卡回答時，用 get_canvas_consultations 取得最新回答，再 apply_canvas_consultation 更新實際規格並核對回執；不能停在「回答已保存」。詳見 [諮詢回答必須落到規格](references/engineering-model.md#諮詢回答必須落到規格)。
 
-接手真實項目、調參、回歸或失敗案例時，讀 [references/project-acceptance.md](references/project-acceptance.md)，先以 get_project_acceptance 核對約定與固定基準；缺項主動問人類，修改後比較同一基準的新退步。
+接手真實項目、調參、回歸或失敗案例時，讀 [references/project-acceptance.md](references/project-acceptance.md)，先以 get_project_acceptance 核對約定與固定基準；缺項先保存草案或 UNKNOWN 並繼續可逆工作，只有不可推導且必須由人指定的驗收規格才問人類，修改後比較同一基準的新退步。
+
+## 引用、原圖與分類結果追溯
+
+任何由畫板、實算產物或歷史快照提出的問題，先沿不可跳步的身份鏈核對：`引用 item/asset → asset.source.sourceBindings.images[].imageId → 原圖 image.name 與 image.sha256 → runId / unitId → result.categoryId → finalExit`。不能用目前選中的圖片、檔名語義、節點名稱或最新自動切換圖片替代引用物自身的 source binding。若畫板顯示的是 `overlay`、`stage` 或其他產物，必須先讀產物來源綁定，再讀同一 `imageId` 的原圖。
+
+分類回答必須同時報告圖片 ID、原圖檔名、方案指紋、執行 ID、最終 `categoryId`、`finalExit`、命中規則與量測決策。`SUCCEEDED` 只表示程式完成；`PRODUCT:<categoryId>` 才是保存的產品出口，`FAULT` 是獨立系統出口。分析節點成功但未綁到 `classificationSpec.metrics` 或分類規則時，只能說它是診斷證據，不能把它當成最終分類。
+
+執行圖集時先報告來源總數、此次納入數、未納入數及原因。未執行、未標註和分類規格沒有對應出口要分開說明；不能把未納入樣本從總數中靜默刪掉，也不能把檔名「未焊」直接當成人類真值。若人類語義與目前分類出口不同，明確報告「人類語義、方案分類、出口」三者的差異，先停止宣稱分類正確。
 
 ## 單件執行與圖集回歸
 
@@ -80,6 +92,8 @@ description: 在圖像畫板上理解工程師的標記與關係，規劃、實�
 比較既有方案與失敗紀錄的前提是否相同，再考慮復用。保留程式、輸入身份、參數來源、實驗候選、圖像依據及未成立的邊界；不要改寫歷史成已做過的實驗。
 
 進入量測判定、批次回歸或部署討論時，讀 [references/validation.md](references/validation.md)。先維持可解釋的量測或分析，再依人提供的規格判定；沒有公差、真值或獨立樣本，就清楚說明能確認到哪裡。
+
+進入模型原件管理、軟體發布、可攜交付、現場監測或回退時，再讀 [發布與現場運行](references/release-and-field.md)。只根據真實環境、固定驗收和設備觀測報告完成範圍，缺設備資料時保留未觀測。
 
 ## 修改技能
 

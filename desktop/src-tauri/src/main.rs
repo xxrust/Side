@@ -14,9 +14,26 @@ use std::{
     io::{BufRead, BufReader, Write},
     path::{Path, PathBuf},
     process::{Child, ChildStdin, Command, Stdio},
-    sync::Mutex,
+    sync::{Mutex, OnceLock},
+    fs::{File, OpenOptions},
 };
 use tauri::{Emitter, Manager};
+#[cfg(unix)]
+use std::os::fd::AsRawFd;
+
+static INSTANCE_LOCK: OnceLock<File> = OnceLock::new();
+
+fn acquire_instance_lock(path: &Path) -> Result<(), std::io::Error> {
+    let file = OpenOptions::new().create(true).read(true).write(true).open(path)?;
+    #[cfg(unix)]
+    {
+        let result = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
+        if result != 0 {
+            return Err(std::io::Error::new(std::io::ErrorKind::AlreadyExists, "AgentCV 已在運行；不允許多開"));
+        }
+    }
+    INSTANCE_LOCK.set(file).map_err(|_| std::io::Error::new(std::io::ErrorKind::AlreadyExists, "AgentCV 實例鎖定失敗"))
+}
 mod workspace;
 mod git_workspace;
 mod git_lfs_storage;
@@ -46,6 +63,9 @@ mod inspection_archive;
 mod output_contract;
 mod app_session;
 mod visual_services;
+mod engineering_library;
+mod cv_resources;
+mod release_package;
 mod inspection_files;
 mod source_store;
 mod project_documents;
@@ -233,6 +253,7 @@ fn agent_command(app: &tauri::AppHandle, script: &str) -> Result<Command, String
     command.arg(scripts.join(script)).env("AGENTCV_AGENT_CONFIG",data.join("agent-profile.json"))
         .env("AGENTCV_RESOURCE_DIR",package_root).env("AGENTCV_TOOL_CONTRACT",scripts.join("agent-contract.json"))
         .env("AGENTCV_DEFAULT_ADAPTER","codex")
+        .env("AGENTCV_AUTONOMOUS","1")
         .env("AGENTCV_CODEX_PATH",executable("codex").unwrap_or_else(||PathBuf::from("codex")))
         .env("PI_OFFLINE","1").env("PI_TELEMETRY","0").current_dir(cwd);
     if let Some(cli)=executable("pi").and_then(|p|std::fs::canonicalize(p).ok()) {
@@ -369,6 +390,10 @@ fn main() {
             });
         })
         .setup(|app| {
+            let app_data = app.path().app_data_dir()
+                .map_err(|error| std::io::Error::other(error.to_string()))?;
+            std::fs::create_dir_all(&app_data)?;
+            acquire_instance_lock(&app_data.join("agentcv-instance.lock"))?;
             let runtime = if cfg!(debug_assertions) {
                 PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../runtime")
             } else {
@@ -397,9 +422,16 @@ fn main() {
             visual_services::release_visual_preview,
             visual_services::open_node_article,
             visual_services::save_node_article,
+            visual_services::save_understanding_document,
             visual_services::visual_asset_library_save,
             visual_services::visual_asset_library_search,
             visual_services::visual_asset_library_get,
+            release_package::export_release_package,
+            cv_resources::cv_resource_install,
+            cv_resources::cv_resource_status,
+            engineering_library::engineering_library_save,
+            engineering_library::engineering_library_search,
+            engineering_library::engineering_library_get,
             import_images,
             open_project,
             project_documents::open_project_document,

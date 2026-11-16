@@ -22,7 +22,7 @@ test('shipping capability baseline and generated bridge contract cannot silently
  assert.ok(systemPrompt.length<=500);assert.match(systemPrompt,/skill/);assert.match(systemPrompt,/完整方案/);assert.doesNotMatch(systemPrompt,/齒輪|圓環|Halcon|image\.grayscale|shape\.gear/i);
 });
 test('every published tool has an actual Agent or visual-controller dispatch branch',async()=>{
- const source=(await Promise.all(['agent.js','visual-agent-controller.js','agent-workpiece-tools.js'].map(file=>fs.readFile(new URL('../src/'+file,import.meta.url),'utf8')))).join('\n');
+ const source=(await Promise.all(['agent.js','visual-agent-controller.js','agent-workpiece-tools.js','agent-understanding-tools.js','agent-experience-tools.js','agent-release-tools.js'].map(file=>fs.readFile(new URL('../src/'+file,import.meta.url),'utf8')))).join('\n');
  const dispatch=new Set([...source.matchAll(/name\s*===\s*['"]([^'"]+)['"]/g)].map(m=>m[1]));
  for(const {function:{name}} of agentTools)assert.ok(dispatch.has(name),`${name} has a schema but no current dispatch handler`);
 });

@@ -115,7 +115,7 @@ pub fn classify(spec: &Value, observations: &Value, faults: &[Value]) -> Value {
         let observation = input.get(id).copied();
         let reason = match observation {
             None => Some("MISSING"),
-            Some(o) if matches!(text(o, "status"), "NOT_FOUND" | "MISSING" | "SKIPPED") => {
+            Some(o) if matches!(text(o, "status"), "UNKNOWN" | "NOT_FOUND" | "MISSING" | "SKIPPED") => {
                 Some(text(o, "status"))
             }
             Some(o) if o["valid"] == false => Some("NOT_FOUND"),
@@ -143,7 +143,9 @@ pub fn classify(spec: &Value, observations: &Value, faults: &[Value]) -> Value {
             },
         );
         let cats = if let Some(reason) = reason {
-            let c = spec["missing"][reason].clone();
+            let c = spec["missing"].get(reason).filter(|v| !v.is_null()).cloned()
+                .or_else(|| spec["missing"].get("MISSING").filter(|v| !v.is_null()).cloned())
+                .unwrap_or(Value::Null);
             missing.push(c.clone());
             vec![c]
         } else {
@@ -446,13 +448,13 @@ pub fn observe(scheme: &Value, session: &Value) -> Value {
   let candidates:Vec<_>=list(&scheme["metricBindings"]).iter().filter(|b|b["metric"]==metric["id"]).map(|binding|{
    let run=runs.iter().find(|r|r["schemeNodeId"]==binding["nodeId"]);
    let state=states.iter().find(|s|s["nodeId"]==binding["nodeId"]).and_then(|s|s["status"].as_str()).unwrap_or_else(||match run{
-    None=>"SKIPPED",Some(r) if r["execution"]["status"]=="FAULT"||r["status"]!="SUCCEEDED"=>"FAULT",Some(r) if r["result"]["valid"]==false=>"NOT_FOUND",_=>"VALID"});
+    None=>"SKIPPED",Some(r) if r["execution"]["status"]=="FAULT"||r["status"]!="SUCCEEDED"=>"FAULT",Some(r) if r["result"]["valid"]==false&&r["result"]["code"]=="UNKNOWN"=>"UNKNOWN",Some(r) if r["result"]["valid"]==false=>"NOT_FOUND",_=>"VALID"});
    let value=lookup(run.map(|r|&r["result"]),&text(binding,"path").split('.').collect::<Vec<_>>());
    let valid=state=="VALID"&&value.as_ref().is_some_and(|v|!v.is_null());
-   let mut observation=json!({"metric":metric["id"],"value":if valid{value.as_ref().unwrap()}else{&Value::Null},"valid":valid,"status":if valid{"MEASURED"}else if state=="NOT_FOUND"{"NOT_FOUND"}else if state=="SKIPPED"{"SKIPPED"}else{"MISSING"},"nodeId":binding["nodeId"]});
+   let mut observation=json!({"metric":metric["id"],"value":if valid{value.as_ref().unwrap()}else{&Value::Null},"valid":valid,"status":if valid{"MEASURED"}else if state=="UNKNOWN"{"UNKNOWN"}else if state=="NOT_FOUND"{"NOT_FOUND"}else if state=="SKIPPED"{"SKIPPED"}else{"MISSING"},"nodeId":binding["nodeId"]});
    if let Some(id)=run.and_then(|r|r.get("runId")){observation["runId"]=id.clone()}observation
   }).collect();
-  candidates.iter().find(|c|c["valid"]==true).or_else(||candidates.iter().find(|c|c["status"]=="NOT_FOUND")).or_else(||candidates.first()).cloned().unwrap_or_else(||json!({"metric":metric["id"],"status":"MISSING"}))
+   candidates.iter().find(|c|c["valid"]==true).or_else(||candidates.iter().find(|c|c["status"]=="UNKNOWN")).or_else(||candidates.iter().find(|c|c["status"]=="NOT_FOUND")).or_else(||candidates.first()).cloned().unwrap_or_else(||json!({"metric":metric["id"],"status":"MISSING"}))
  }).collect::<Vec<_>>())
 }
 

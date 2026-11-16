@@ -774,6 +774,38 @@ class ProcedureUnit:
         return value
 
 
+_RESOURCE_VALIDATIONS = OrderedDict()
+
+
+def verified_resources(request):
+    records = request.get("resourcePaths") or {}
+    if not isinstance(records, dict) or len(records) > 32:
+        raise ValueError("Model/data resources require at most 32 named slots")
+    paths = {}
+    for slot, record in records.items():
+        if not isinstance(slot, str) or not slot or not isinstance(record, dict):
+            raise ValueError("Invalid resource slot")
+        path = Path(record["path"])
+        if not path.is_absolute() or path.is_symlink() or not path.is_file():
+            raise ValueError("Resource must be an actual non-symlink file")
+        stat = path.stat()
+        if stat.st_size != record.get("size") or stat.st_size <= 0 or stat.st_size > 67108864:
+            raise ValueError("Resource size does not match its declaration")
+        key = (str(path), stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns, record.get("sha256"))
+        if key not in _RESOURCE_VALIDATIONS:
+            digest = hashlib.sha256()
+            with path.open("rb") as stream:
+                for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+                    digest.update(chunk)
+            if digest.hexdigest() != record.get("sha256"):
+                raise ValueError("Resource bytes do not match declared SHA-256")
+            _RESOURCE_VALIDATIONS[key] = True
+            while len(_RESOURCE_VALIDATIONS) > 32:
+                _RESOURCE_VALIDATIONS.popitem(last=False)
+        paths[slot] = path
+    return paths
+
+
 def execute(request_path: Path, run_directory: Path, resident=None, *, request_data=None):
     started = time.perf_counter()
     binding_gc = None
@@ -1235,6 +1267,8 @@ def execute(request_path: Path, run_directory: Path, resident=None, *, request_d
         gray = workpiece_raw_images[0].copy() if workpiece_raw_images[0].ndim == 2 else cv2.cvtColor(first, cv2.COLOR_BGR2GRAY) if cv2 is not None else np.rint(first[:, :, 0] * .114 + first[:, :, 1] * .587 + first[:, :, 2] * .299).astype(first.dtype)
         save_image, save_json, save_array, save_file, save_layers = [ledger.wrap(fn) for fn in
             (save_image, save_json, save_array, save_file, save_layers)]
+        resource_paths = verified_resources(request)
+        report["resourceInputs"] = request.get("resourceInputs") or {}
         namespace = {
             "__name__": "__agentcv_algorithm__", "__file__": str(run_directory / "algorithm.py"),
             "np": np, "cv2": cv2, "Image": Image, "image": first, "images": workpiece_images,
@@ -1249,6 +1283,7 @@ def execute(request_path: Path, run_directory: Path, resident=None, *, request_d
             "parameters": request.get("parameters", {}), "params": request.get("parameters", {}),
             "upstream": upstream_values,
             "capture_stage_diagnostics": not inspection,
+            "resources": resource_paths, "resource_records": request.get("resourcePaths") or {},
             "workpiece_unit": request.get("workpieceUnit") or {},
             "views": {slot: decoded_images[index_by_id[image_id]] for slot, image_id in ((request.get("workpieceUnit") or {}).get("views") or {}).items()},
             "run_directory": run_directory, "output_directory": outputs,

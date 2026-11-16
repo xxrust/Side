@@ -3,26 +3,37 @@
 const clone=v=>v===undefined?undefined:JSON.parse(JSON.stringify(v));
 const qualityFor={OK:'good',NG:'bad',UNKNOWN:'undetermined'};
 function readImage(project,id){return project.imageRecord?.(id)||(project.data||project).images?.find(i=>i.id===id);}
-function sourceMeaningLabel(image){
+function sourceMeaningLabels(image){
  const fields=image?.sourceMeaning?.fields||{};
- return typeof fields.category==='string'&&fields.category.trim()?fields.category.trim():null;
+ if(typeof fields.category==='string'&&fields.category.trim())return [fields.category.trim()];
+ return [...new Set((Array.isArray(fields.defectLabels)?fields.defectLabels:[]).filter(label=>typeof label==='string'&&label.trim()).map(label=>label.trim()))];
 }
-function sourceMeaningOrigin(image,label){
+function sourceMeaningOrigin(image,labels){
  const meaning=image?.sourceMeaning||{};
- return {kind:'image-source-meaning',imageId:image?.id,label,taskId:meaning.taskId||null,relativePath:meaning.relativePath||null,actor:meaning.actor||null};
+ return {kind:'image-source-meaning',imageId:image?.id,label:labels.join('、'),labels,taskId:meaning.taskId||null,relativePath:meaning.relativePath||null,actor:meaning.actor||null,stored:clone(meaning)};
+}
+// A saved human answer remains an answer when the scheme cannot classify it.
+// Read execution snapshots only; newer image edits must not rewrite old runs.
+export function recordedHumanAnswerState(record){
+ const regression=typeof record.regression==='object'&&record.regression?record.regression:{status:record.regression},expected=record.expectedClassification?.categoryIds||regression.expected||[],origin=record.expectedLabelSource||regression.labelSource,stored=origin?.stored;
+ const fields=stored?.fields||{},sourceMarked=origin?.kind==='image-source-meaning'&&origin.actor==='human'&&!!(origin.label?.trim()||origin.labels?.length||fields.category?.trim()||fields.defectLabels?.length||fields.quality);
+ const imageMarked=origin?.kind==='image-expected'&&!!stored&&(!stored.source||stored.source==='human')&&(!stored.provenance||stored.provenance.type==='human'&&stored.provenance.status==='confirmed')&&!!(stored.status||stored.categoryIds?.length);
+ const labelled=expected.length>0||regression.status==='UNMAPPED'||sourceMarked||imageMarked;
+ return {labelled,mapped:labelled&&expected.length===1,status:!labelled?'UNLABELLED':expected.length===1?'MAPPED':'UNMAPPED'};
 }
 function resolveImage(project,image,scheme){
  const value=image?.expected,spec=scheme?.classificationSpec,categories=spec?.categories||[];
  const unavailable=reason=>({expected:null,reason,origin:{kind:'image-expected',imageId:image?.id,stored:clone(value)}});
  if(!value||!value.status&&!value.categoryIds?.length){
-  const label=sourceMeaningLabel(image),meaning=image?.sourceMeaning;
-  if(meaning?.actor==='human'&&label){
-   const matches=categories.filter(category=>category.id===label||category.label===label);
-   if(matches.length===1){
-    const category=matches[0];
-    return {expected:{categoryIds:[category.id],provenance:{type:'human',status:'confirmed',ref:`source-meaning:${meaning.taskId||image.id}:${meaning.relativePath||label}`,basis:'human-confirmed-source-meaning'}},origin:{...sourceMeaningOrigin(image,label),categoryId:category.id,categoryQuality:category.quality},reason:null};
+  const labels=sourceMeaningLabels(image),meaning=image?.sourceMeaning,quality=qualityFor[meaning?.fields?.quality];
+  if(meaning?.actor==='human'&&(labels.length||quality)){
+   const matches=labels.length?labels.map(label=>categories.filter(category=>category.id===label||category.label===label)):[categories.filter(category=>category.quality===quality)];
+   const categoryIds=new Set(matches.flat().map(category=>category.id)),origin=sourceMeaningOrigin(image,labels.length?labels:[meaning.fields.quality]);
+   if(matches.every(group=>group.length===1)&&categoryIds.size===1){
+    const category=matches[0][0];
+    return {expected:{categoryIds:[category.id],provenance:{type:'human',status:'confirmed',ref:`source-meaning:${meaning.taskId||image.id}:${meaning.relativePath||origin.label}`,basis:'human-confirmed-source-meaning'}},origin:{...origin,categoryId:category.id,categoryQuality:category.quality},reason:null};
    }
-   return {expected:null,reason:'EXPECTED_SOURCE_LABEL_UNMAPPED',origin:{...sourceMeaningOrigin(image,label),stored:clone(meaning),availableCategories:categories.map(category=>({id:category.id,label:category.label}))}};
+   return {expected:null,reason:'EXPECTED_SOURCE_LABEL_UNMAPPED',origin:{...origin,availableCategories:categories.map(category=>({id:category.id,label:category.label}))}};
   }
   return unavailable('NO_IMAGE_EXPECTED_LABEL');
  }

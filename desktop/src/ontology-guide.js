@@ -9,9 +9,12 @@ export function ontologyEvidence(project){
  return {boards:boards.length,agentAnnotations,agentGeometry};
 }
 export function renderOntologyGuide({project,onAsk}={}){
- const evidence=ontologyEvidence(project),root=el('section',undefined,'ontology-guide');root.setAttribute('aria-label','本體論共同認知導引');
- const heading=el('header'),title=el('h3','本體論共同認知導引'),status=el('span',evidence.agentAnnotations.length||evidence.agentGeometry.length?'Agent 已留下圖形證據':'等待 Agent 用畫板工具證明共同認知','ontology-guide-status');heading.append(title,status);root.append(heading);
- root.append(el('p','先定義工件、部件、關係、缺陷與最終結果，再讓算法落到可驗證的節點。文字回答不能代替圖形證據。','ontology-guide-intro'));
- const grid=el('div',undefined,'ontology-guide-steps');for(const [id,h,c]of [['objects','1 · 對象本體','人類指出工件與部件；Agent 用矩形、鋼筆或文字標註對象。'],['relations','2 · 關係本體','人類說明包含、相鄰、偏移等關係；Agent 用線或箭頭表達關係。'],['defects','3 · 缺陷本體','把缺陷定義成可觀察的影像／量測條件，保留 UNKNOWN 邊界。'],['decision','4 · 判定出口','將證據映射到唯一產品分類或 FAULT，不能把中間輸出冒充最終判定。']]){const card=el('article',undefined,'ontology-guide-step');card.dataset.step=id;card.append(el('strong',h),el('p',c));grid.append(card);}root.append(grid);
- const actions=el('div',undefined,'ontology-guide-actions'),ask=el('button','要求 Agent 以畫板工具建立共同認知');ask.type='button';ask.onclick=()=>onAsk?.('請先以本體論建立共同認知：在目前工程畫板上使用實際畫板工具（矩形／鋼筆／線／箭頭）標出工件、部件與至少一條關係，並在標註文字中說明它們的本質。完成圖形證據後，再說明缺陷定義、可量測依據、UNKNOWN 邊界與唯一最終判定出口。不要只用文字回答。');actions.append(ask);if(evidence.agentAnnotations.length||evidence.agentGeometry.length)actions.append(el('small',`已記錄 ${evidence.agentAnnotations.length} 個 Agent 標註、${evidence.agentGeometry.length} 個 Agent 實算工具`));root.append(actions);return root;
+ const state=understandingState(project||{}),entries=understandingEntries(state.current?.content),unresolved=entries.filter(e=>e.state==='unresolved'||e.kind==='questions'),observations=project?.data?understandingObservations(project,{limit:200}).items:[],audit=auditSchemeUnderstanding(project||{},project?.purposeScheme||project?.data?.purposeScheme||{}),root=el('section',undefined,'ontology-guide');root.setAttribute('aria-label','共同理解與圖像依據');
+ const heading=el('header'),title=el('h3','我們對檢測的理解'),status=el('span',state.current?`人類已核對第 ${state.revision} 版${state.pending?'，另有修改待核對':''}`:'還沒有一起核對檢測含義','ontology-guide-status');heading.append(title,status);root.append(heading);
+ root.append(el('p','先說清圖中是什麼、要檢查什麼，再核對算法找到的線和物體是否對得上。畫過圖不代表已達成共識。','ontology-guide-intro'));
+ const grid=el('div',undefined,'ontology-guide-steps');for(const [id,h,c]of [['objects','對象與關係',`${entries.filter(e=>['objects','relations'].includes(e.kind)).length} 項已保存的含義`],['evidence','看圖核對',`${observations.filter(o=>o.status==='REVIEWED').length} 項已核對，${observations.filter(o=>o.status==='PENDING_REVIEW').length} 項待核對`],['questions','還不知道的事',`${unresolved.length} 項；不會自動當作已知`],['decision','方案是否對得上',audit.status==='BOUND'?'含義已綁定，仍需實算與驗收':audit.status==='UNBOUND'?'方案尚未連到共同理解':'含義有變，需要重新核對']]){const card=el('article',undefined,'ontology-guide-step');card.dataset.step=id;card.append(el('strong',h),el('p',c));grid.append(card);}root.append(grid);
+ const ask=el('button','請 Agent 整理共同理解');ask.type='button';ask.onclick=()=>onAsk?.('請先 get_project_understanding，結合真實圖像、標記和我的說明，用常用語言整理對象、關係、量測、缺陷、適用條件與未知。以 propose_project_understanding 保存待核對提案，再把重要主張連到真實觀察；不要以畫圖數量宣稱達成共識。');root.append(ask);return root;
 }
+import {understandingState,understandingEntries} from './project-understanding.js';
+import {understandingObservations} from './semantic-observations.js';
+import {auditSchemeUnderstanding} from './semantic-scheme.js';

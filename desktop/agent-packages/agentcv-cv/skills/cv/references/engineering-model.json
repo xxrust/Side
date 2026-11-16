@@ -1,7 +1,7 @@
 {
   "schema": "agentcv-engineering-ontology-1",
-  "revision": 7,
-  "status": "implemented-local-semantic-contracts-not-external-ontology-runtime",
+  "revision": 8,
+  "status": "implemented-local-project-meaning-evidence-regression-and-release-contracts",
   "source": {
     "userConsensus": "/Users/liangshiben/13-cv/docs/product-decisions/2026-10-29-core-consensus.json",
     "corrections": [
@@ -25,7 +25,19 @@
     "CalculatedLayer",
     "DisplayReference",
     "EvidenceRevision",
-    "Regression"
+    "Regression",
+    "DomainObject",
+    "DomainRelation",
+    "QuantityDefinition",
+    "DefectDefinition",
+    "OperatingCondition",
+    "UnderstandingRevision",
+    "Observation",
+    "HumanReview",
+    "EngineeringExperience",
+    "SoftwareRelease",
+    "Deployment",
+    "FieldObservation"
   ],
   "relations": [
     {
@@ -92,6 +104,71 @@
       "subject": "Regression",
       "predicate": "evaluates",
       "object": "Scheme"
+    },
+    {
+      "subject": "UnderstandingRevision",
+      "predicate": "defines",
+      "object": "DomainObject"
+    },
+    {
+      "subject": "DomainRelation",
+      "predicate": "relates",
+      "object": "DomainObject"
+    },
+    {
+      "subject": "QuantityDefinition",
+      "predicate": "measures",
+      "object": "DomainRelation"
+    },
+    {
+      "subject": "DefectDefinition",
+      "predicate": "uses",
+      "object": "QuantityDefinition"
+    },
+    {
+      "subject": "PurposeNode",
+      "predicate": "about",
+      "object": "DomainObject"
+    },
+    {
+      "subject": "Observation",
+      "predicate": "supports",
+      "object": "DomainObject"
+    },
+    {
+      "subject": "Observation",
+      "predicate": "boundTo",
+      "object": "Artifact"
+    },
+    {
+      "subject": "HumanReview",
+      "predicate": "reviews",
+      "object": "Observation"
+    },
+    {
+      "subject": "Regression",
+      "predicate": "covers",
+      "object": "OperatingCondition"
+    },
+    {
+      "subject": "EngineeringExperience",
+      "predicate": "compares",
+      "object": "Regression"
+    },
+    {
+      "subject": "SoftwareRelease",
+      "predicate": "freezes",
+      "object": "Scheme"
+    },
+    {
+      "subject": "Deployment",
+      "predicate": "uses",
+      "object": "SoftwareRelease"
+    },
+    {
+      "subject": "FieldObservation",
+      "predicate": "observes",
+      "object": "Deployment"
     }
   ],
   "constraints": [
@@ -149,6 +226,36 @@
       "id": "observable-graph-semantics",
       "rule": "Graph roles are derived from schema. Data arrows run producer to consumer; control conditions and containment are distinct. Visible execution paths require saved unit facts; previews require actual image identity.",
       "enforcedBy": "src/flow-visual-grammar.js; src/current-scheme-flow.js; src/workpiece-flow-boundaries.js; src/operator-topology.js"
+    },
+    {
+      "id": "shared-plain-meaning",
+      "rule": "Human-readable documents and Agent context derive from the same sourced project content; human adoption preserves assumptions and unresolved meanings.",
+      "enforcedBy": "src/project-understanding.js; src/project-understanding-view.js"
+    },
+    {
+      "id": "meaning-to-evidence",
+      "rule": "Nodes, output/input meaning and classification quantities refer to the same definitions; incompatible object meaning or changed definitions block dispatch.",
+      "enforcedBy": "src/semantic-scheme.js; src/scheme-validation.js; src/semantic-observations.js"
+    },
+    {
+      "id": "condition-coverage",
+      "rule": "Frozen baselines retain explicit condition membership. Missing required conditions or answers remain incomplete; repeated runs do not add independent samples.",
+      "enforcedBy": "src/project-acceptance.js; src/acceptance-conditions.js"
+    },
+    {
+      "id": "source-bound-experience",
+      "rule": "Experience compares two saved executions of one frozen baseline. Cross-project references retain original sources and never change current labels or acceptance.",
+      "enforcedBy": "src/engineering-experience.js; src-tauri/src/engineering_library.rs"
+    },
+    {
+      "id": "software-and-field-separate",
+      "rule": "Publication requires current reviewed meaning, durable held-out acceptance and environment identity. Field observations require actual saved unit and explicit device timing source.",
+      "enforcedBy": "src/release-lifecycle.js; src-tauri/src/release_package.rs"
+    },
+    {
+      "id": "resource-content-identity",
+      "rule": "Non-image resources are bound by name, bytes and SHA-256; actual native/Python dispatch verifies the declared original.",
+      "enforcedBy": "src/project-resources.js; src-tauri/src/cv_resources.rs; scripts/cv-runtime.py"
     }
   ],
   "failureEvidence": [

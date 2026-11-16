@@ -1,4 +1,9 @@
+import {validateReleaseWorkspace} from './release-lifecycle.js';
+import {engineeringExperienceMethods,validateProjectExperience} from './engineering-experience.js';
 import {validateImageManager} from './image-manager-model.js';
+import {validateProjectResources} from './project-resources.js';
+import {projectUnderstandingMethods,prepareUnderstandingState} from './project-understanding.js';
+import {understandingObservationMethods} from './semantic-observations.js';
 import {sealAlgorithmExecutionFacts,sealProjectExecutionFacts} from './execution-facts.js';
 import {immutableJson,isImmutableJson} from './json-snapshot.js';
 import {serializeProject} from './project-serialization.js';
@@ -36,6 +41,10 @@ const textField=(value,name,max)=>{if(typeof value!=='string'||value.length>max)
 function targetText(patch){if(Object.hasOwn(patch,'name'))textField(patch.name,'名稱',200);if(Object.hasOwn(patch,'description'))textField(patch.description,'說明',20000)}
 /** Validate the domain fields before Project.load atomically swaps decoded images. */
 function prepareWorkflow(data){
+  prepareUnderstandingState(data);
+  validateProjectExperience(data);
+  validateProjectResources(data);
+  validateReleaseWorkspace(data);
   validateImageManager(data);
   validateCanvasConsultationApplications(data);
   validateAcceptanceWorkspace(data);
@@ -223,4 +232,4 @@ export class Workspace extends Project{
   serialize(){return serializeProject({...this.data,schema:'agentcv-workspace-0.9',saved_at:now()},2)}
 }
 
-Object.assign(Workspace.prototype,pipelineMethods,inquiryMethods,programFlowInquiryMethods,canvasConsultationMethods,workpieceExpectedMethods,projectAcceptanceMethods);
+Object.assign(Workspace.prototype,pipelineMethods,inquiryMethods,programFlowInquiryMethods,canvasConsultationMethods,workpieceExpectedMethods,projectAcceptanceMethods,projectUnderstandingMethods,understandingObservationMethods,engineeringExperienceMethods);

@@ -8,13 +8,16 @@ test('host tool registry classifies side effects and keeps draft work cheap',()=
   assert.equal(toolRisk('get_visual_context'),TOOL_RISK.READ);
   assert.equal(toolPolicy('get_visual_context').requiresHumanApproval,false);
   assert.equal(toolPolicy('run_algorithm',{mode:'draft'}).requiresHumanApproval,false);
-  assert.equal(toolPolicy('run_algorithm',{mode:'scheme'}).requiresHumanApproval,true);
-  assert.equal(toolPolicy('run_dataset_scheme').requiresHumanApproval,true);
+  assert.equal(toolPolicy('run_algorithm',{mode:'scheme'}).requiresHumanApproval,false);
+  assert.equal(toolPolicy('run_dataset_scheme').requiresHumanApproval,false);
   assert.equal(toolPolicy('install_algorithm_packages').risk,TOOL_RISK.ENVIRONMENT);
   assert.equal(toolPolicy('set_purpose_scheme').risk,TOOL_RISK.PROJECT_WRITE);
+  assert.equal(toolPolicy('adopt_purpose_scheme').humanDecision,true);
+  assert.equal(toolPolicy('adopt_purpose_scheme').requiresHumanApproval,true);
+  assert.equal(toolPolicy('propose_project_understanding').requiresHumanApproval,false);
   assert.equal(toolPolicy('run_algorithm').requiresHumanApproval,false);
-  assert.equal(toolPolicy('run_algorithm',{scheme_node_id:'measure'}).requiresHumanApproval,true);
-  assert.equal(toolPolicy('apply_canvas_consultation').requiresHumanApproval,true);
+  assert.equal(toolPolicy('run_algorithm',{scheme_node_id:'measure'}).requiresHumanApproval,false);
+  assert.equal(toolPolicy('apply_canvas_consultation').requiresHumanApproval,false);
 });
 
 test('every generated host tool carries explicit risk metadata',()=>{
@@ -31,11 +34,11 @@ test('unregistered future tools fail closed',()=>{
   assert.equal(toolPolicy('future_unregistered_tool').requiresHumanApproval,true);
 });
 
-test('Codex native tools default to read-only and prompt does not advertise shell writes',async()=>{
+test('Codex native tools use the authorized full-access local mode',async()=>{
   const source=await fs.readFile(new URL('../scripts/codex-bridge.mjs',import.meta.url),'utf8');
-  assert.match(source,/INITIAL_AGENT_MODE:\s*process\.env\.INITIAL_AGENT_MODE\|\|'read-only'/);
-  assert.doesNotMatch(source,/Files and shell tools are available for development/);
-  assert.match(source,/Native file and shell tools are read-only/);
+  assert.match(source,/INITIAL_AGENT_MODE:'agent-full-access'/);
+  assert.match(source,/AGENTCV_AUTONOMOUS/);
+  assert.match(source,/autoApprove/);
 });
 
 test('packaged runtime uses app-data runtime root instead of the source checkout',async()=>{

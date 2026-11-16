@@ -1,3 +1,4 @@
+import {understandingState} from './project-understanding.js';
 import {imageAssetIdentity} from './dataset-image-store.js';
 // Compare computational meaning, never event counts or canvas display coordinates.
 const normalize=value=>Array.isArray(value)?value.map(normalize):value&&typeof value==='object'?Object.fromEntries(Object.keys(value).sort().filter(k=>!['revision','at','createdAt','updatedAt','lastChangeReason'].includes(k)).map(k=>[k,normalize(value[k])])):value;
@@ -20,7 +21,7 @@ const imagePixels=i=>i.contentSha256||i.assetRef?.sha256||i.sha256||sourceFinger
 export function captureAgentInputs(project,{boardId=null,itemIds=null}={}){
  const data=project.data,w=project.workflow||{},inquiry=data.visualInquiry||{},board=inquiry.boards?.find(b=>b.id===boardId),ids=Array.isArray(itemIds)?new Set(itemIds):null;
  const boardItems=(board?.items||[]).filter(i=>!ids||ids.has(i.id));
- return {observedEvents:data.events?.length||0,epoch:project.epoch,activeImageId:data.activeId,boardId,boardExists:!boardId||!!board,
+ return {understanding:understandingState(project).current?.fingerprint||null,observedEvents:data.events?.length||0,epoch:project.epoch,activeImageId:data.activeId,boardId,boardExists:!boardId||!!board,
   images:(data.images||[]).map(i=>({...pick(i,['id','sha256','width','height','profileId']),pixels:imagePixels(i)})),
   projectSpaces:stable(board?.projectSpaces?{sources:board.projectSpaces.sources.map(s=>pick(s,['id','title','imageIds','profileId'])),references:board.projectSpaces.references.map(r=>pick(r,['id','title','referenceIds','text'])),relations:board.projectSpaces.relations}:null),
   profiles:stable(w.profiles||[]),targets:stable([w.workpiece,...(w.parts||[])]),checks:stable(w.checks||[]),
@@ -31,7 +32,7 @@ export function captureAgentInputs(project,{boardId=null,itemIds=null}={}){
  };
 }
 const independent=tool=>/^(get_|read_|show_|verify_)/.test(tool)||['search_visual_assets','save_visual_asset','connect_visual_images','add_visual_image','set_algorithm_presentation','set_pipeline_view','set_inspection_view','go_to_step','install_algorithm_packages'].includes(tool);
-export const refreshesAgentInputs=tool=>['get_context','get_visual_context','get_canvas_project_context','get_algorithm_context','get_edge_search_context'].includes(tool);
+export const refreshesAgentInputs=tool=>['get_context','get_project_understanding','get_visual_context','get_canvas_project_context','get_algorithm_context','get_edge_search_context'].includes(tool);
 export function assessAgentChanges(before,after,{tool='',args={}}={}){
  const changes=[],add=(category,path,reason)=>changes.push({category,path,reason});
  if((!before&&!independent(tool))||(before&&before.epoch!==after.epoch))add('project','epoch','專案已切換，舊問題不能套用到新專案');
@@ -40,7 +41,7 @@ export function assessAgentChanges(before,after,{tool='',args={}}={}){
   const images=x=>(x.images||[]).filter(i=>!scope||scope.has(i.id));const a=images(before),b=images(after);
   if(a.length!==b.length||a.some(i=>{const j=b.find(j=>j.id===i.id);return !j||i.sha256!==j.sha256||i.pixels!==j.pixels||i.width!==j.width||i.height!==j.height}))add('image','images','計算輸入的原圖、像素或解析度已改變');
   if(!scope&&before.activeImageId!==after.activeImageId)add('image-selection','activeImageId','目前工作圖已切換；請指定 image_id / image_ids 或重新取得上下文');
-  const categories=[['profiles','calibration','成像配置或標定已改變'],['targets','roi','工件定義或 ROI 已改變'],['relations','relations','檢測對象的關係已改變'],['references','references','引用資料已改變']];
+  const categories=[['profiles','calibration','成像配置或標定已改變'],['targets','roi','工件定義或 ROI 已改變'],['understanding','meaning','共同理解中的檢測含義已改變'],['relations','relations','檢測對象的關係已改變'],['references','references','引用資料已改變']];
   if(tool!=='run_algorithm')categories.push(['plan','parameters','算法方案或參數已改變'],['checks','specification','判定規格已改變']);
   for(const [field,category,reason]of categories)if(before[field]!==after[field])add(category,field,reason);
   if(!after.boardExists)add('board','boardId','發問來源畫板已移除');
@@ -57,7 +58,7 @@ export function captureBoardIntent(project,scope){const state=captureAgentInputs
 
 export function refreshAgentBaseline(before,after,tool){
  if(!before||tool==='get_context')return after;
- const fields=['get_visual_context','get_canvas_project_context'].includes(tool)?['boardId','boardExists','marks','assets','boardRelations','projectSpaces','references','profiles']:
+ const fields=tool==='get_project_understanding'?['understanding']:['get_visual_context','get_canvas_project_context'].includes(tool)?['boardId','boardExists','marks','assets','boardRelations','projectSpaces','references','profiles']:
   tool==='get_algorithm_context'?['images','activeImageId','profiles','targets']:
   tool==='get_edge_search_context'?['images','activeImageId','profiles','targets','plan','checks','relations']:
   tool==='connect_visual_images'?['boardRelations']:null;

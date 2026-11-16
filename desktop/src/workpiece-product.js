@@ -9,5 +9,5 @@ export function workpieceRegression(spec,resolution,result,{faults=[],cancelled=
  return {known,regression};
 }
 export function workpieceRecordFields({unit,imageIds,referenceInputs,referenceIdentities,fingerprint,runs,regression,result,faults=[],cancelled=false}){
- return {schema:'agentcv-workpiece-result-1',unitId:unit.id,imageIds,views:unit.views||null,referenceInputs:clone(referenceInputs),referenceIdentities,finalExit:cancelled?'CANCELLED':faults.length?'FAULT':'PRODUCT:'+result.categoryId,schemeFingerprint:fingerprint,regression,runIds:runs.map(run=>run.runId)};
+ const finalExit=cancelled?'CANCELLED':faults.length?'FAULT':'PRODUCT:'+result.categoryId;return {schema:'agentcv-workpiece-result-1',unitId:unit.id,imageIds,views:unit.views||null,referenceInputs:clone(referenceInputs),referenceIdentities,finalExit,schemeFingerprint:fingerprint,regression,runIds:runs.map(run=>run.runId)};
 }

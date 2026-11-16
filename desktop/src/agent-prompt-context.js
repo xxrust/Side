@@ -5,7 +5,7 @@ const image=value=>pick(value,['id','name','width','height','profileId','content
 export function agentPromptContext(c){
  const board=c.canvasProject;
  return {
-  ...pick(c,['page','workflow','scale','workpiece','scope','acceptanceWorkflow','consultationWorkflow','structuredGeometry','reusableVisuals','referenceMatchesCurrentImage']),
+  ...pick(c,['page','workflow','scale','workpiece','scope','acceptanceWorkflow','consultationWorkflow','understanding','structuredGeometry','reusableVisuals','referenceMatchesCurrentImage']),
   ...(c.reference?{reference:c.reference}:{}),
   image:c.image?image(c.image):null,
   dataset:c.dataset?{imageCount:c.dataset.imageCount,images:(c.dataset.images||[]).slice(0,8).map(image),read:'get_dataset_images',summaryOnly:true}:undefined,
