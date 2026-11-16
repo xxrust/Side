@@ -21,22 +21,22 @@ export class ImageRenderer{
   this.viewport=el('div',undefined,'image-renderer-viewport');this.viewport.tabIndex=0;this.viewport.setAttribute('role','img');this.viewport.setAttribute('aria-label',label);
   this.image=el('img');this.image.crossOrigin='anonymous';this.image.draggable=false;this.image.alt=label;this.viewport.append(this.image);this.root.append(this.viewport);
   this.controls=el('nav',undefined,'image-renderer-controls');this.controls.setAttribute('aria-label','圖像檢視工具');
-  const button=(icon,text,fn)=>{const b=iconButton(el('button'),icon,text);b.type='button';b.onclick=fn;this.controls.append(b);return b;};
+  const button=(icon,text,fn)=>{const b=iconButton(el('button'),icon,text);b.type='button';b.onclick=()=>{fn();this.onUserCameraChange?.(this.view,this.size());};this.controls.append(b);return b;};
   this.zoomOut=button('zoom-out','縮小',()=>this.zoomBy(.8));this.zoomLabel=el('output','—','image-renderer-zoom');this.controls.append(this.zoomLabel);
   this.zoomIn=button('zoom-in','放大',()=>this.zoomBy(1.25));this.fitButton=button('fit','適合畫面',()=>this.fit());
-  this.actualButton=el('button','1:1');this.actualButton.type='button';this.actualButton.title='原始尺寸 1:1';this.actualButton.setAttribute('aria-label','原始尺寸 1:1');this.actualButton.onclick=()=>this.actual();this.controls.append(this.actualButton);
-  this.maxButton=button('fullscreen','最大化',()=>this.toggleMaximize());this.root.append(this.controls);
+  this.actualButton=el('button','1:1');this.actualButton.type='button';this.actualButton.title='原始尺寸 1:1';this.actualButton.setAttribute('aria-label','原始尺寸 1:1');this.actualButton.onclick=()=>{this.actual();this.onUserCameraChange?.(this.view,this.size());};this.controls.append(this.actualButton);
+  this.maxButton=iconButton(el('button'),'fullscreen','最大化');this.maxButton.type='button';this.maxButton.onclick=()=>this.toggleMaximize();this.controls.append(this.maxButton);this.root.append(this.controls);
   this.rgb=el('output','RGB —','image-rgb-readout');this.rgb.setAttribute('aria-label','游標像素 RGB');this.viewport.append(this.rgb);
   this.sampleCanvas=document.createElement('canvas');this.sampleCanvas.width=this.sampleCanvas.height=1;
   this.sampleContext=this.sampleCanvas.getContext('2d',{willReadFrequently:true});
   this.viewport.addEventListener('pointerleave',()=>this.resetRGB());
   // The surrounding canvas can scale a card. Pointer math uses local CSS pixels.
-  this.viewport.addEventListener('wheel',event=>{event.preventDefault();event.stopPropagation();this.zoomBy(Math.exp(-event.deltaY*.002),this.localPoint(event));},{passive:false});
+  this.viewport.addEventListener('wheel',event=>{event.preventDefault();event.stopPropagation();this.zoomBy(Math.exp(-event.deltaY*.002),this.localPoint(event));this.onUserCameraChange?.(this.view,this.size());},{passive:false});
   this.viewport.addEventListener('pointerdown',event=>{
    if(event.button!==0&&event.button!==1)return;event.preventDefault();event.stopPropagation();this.viewport.focus({preventScroll:true});if(!this.source)return;
    this.drag={point:this.localPoint(event),view:{...this.view}};this.viewport.setPointerCapture?.(event.pointerId);this.viewport.classList.add('is-panning');
   });
-  this.viewport.addEventListener('pointermove',event=>{if(!this.drag)return;const point=this.localPoint(event);this.view={...this.drag.view,x:this.drag.view.x+point.x-this.drag.point.x,y:this.drag.view.y+point.y-this.drag.point.y,fitted:false};this.paint();});
+  this.viewport.addEventListener('pointermove',event=>{if(!this.drag)return;const point=this.localPoint(event);this.view={...this.drag.view,x:this.drag.view.x+point.x-this.drag.point.x,y:this.drag.view.y+point.y-this.drag.point.y,fitted:false};this.paint();this.onUserCameraChange?.(this.view,this.size());});
   this.viewport.addEventListener('pointermove',event=>this.sampleRGB(event));
   for(const type of ['pointerup','pointercancel','lostpointercapture'])this.viewport.addEventListener(type,()=>{this.drag=null;this.viewport.classList.remove('is-panning');});
   this.viewport.addEventListener('dblclick',event=>{event.stopPropagation();this.maximizeDialog?this.restoreMaximize():this.fit();});
@@ -147,15 +147,17 @@ export class ImageRenderer{
   return this;
  }
  clear(){this.pendingCommit=null;this.preparingSource=null;this.restoreMaximize();this.source=null;this.image.removeAttribute('src');this.resetRGB();this.drag=null;this.view={scale:1,x:0,y:0,fitted:true};this.paint();}
- resetRGB(){this.rgb.textContent='RGB —';}
+ resetRGB(){this.rgb.textContent='RGB —';delete this.rgb.dataset.coords;}
  sampleRGB(event){
   const image=this.image,context=this.sampleContext;
   if(!this.source||image.hidden||!image.complete||!image.naturalWidth||!context){this.resetRGB();return;}
   const point=this.localPoint(event),size=this.size(),x=(point.x-this.view.x)/this.view.scale,y=(point.y-this.view.y)/this.view.scale,bounds=this.bounds();
   if(point.x<0||point.y<0||point.x>=bounds.width||point.y>=bounds.height||x<0||y<0||x>=size.width||y>=size.height){this.resetRGB();return;}
+  const px=Math.floor(x/size.width*image.naturalWidth),py=Math.floor(y/size.height*image.naturalHeight);
+  this.rgb.dataset.coords=`X:${px} Y:${py}`;
   if(this.previewActive){this.rgb.textContent='RGB — 載入原圖';void this.ensureOriginal();return;}
   try{
-   context.clearRect(0,0,1,1);context.drawImage(image,Math.floor(x/size.width*image.naturalWidth),Math.floor(y/size.height*image.naturalHeight),1,1,0,0,1,1);
+   context.clearRect(0,0,1,1);context.drawImage(image,px,py,1,1,0,0,1,1);
    const d=context.getImageData(0,0,1,1).data;this.rgb.textContent=`RGB ${d[0]}, ${d[1]}, ${d[2]}`;
   }catch{this.resetRGB();}
  }

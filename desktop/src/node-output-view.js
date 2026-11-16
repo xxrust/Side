@@ -8,7 +8,7 @@ import './node-output-view.css';
 const el=(tag,text,cls)=>{const n=document.createElement(tag);if(text!==undefined)n.textContent=text;if(cls)n.className=cls;return n;};
 const labels={READY:'本件輸出',RUNNING:'正在執行',RESTORE_REQUIRED:'正在載回本件紀錄',WAITING:'等待本件輸出',DECLARED:'尚未執行',PENDING:'等待執行',SKIPPED:'本件已跳過',NOT_FOUND:'未找到目標',FAULT:'執行故障',STALE:'結果已過期'};
 export class NodeOutputView{
- constructor(owner){this.owner=owner;this.data=owner.project.data;this.mode='output';this.schemeNodeId=null;this.page=0;this.signature=null;this.lastPixelFrame=null;}
+ constructor(owner){this.owner=owner;this.data=owner.project.data;this.mode='output';this.schemeNodeId=null;this.page=0;this.signature=null;this.lastPixelFrame=null;this.syncCamera=true;}
  target(){const v=this.owner,run=v.project.data.algorithmRuns?.find(r=>r.runId===v.board()?.programBinding?.runId);return this.schemeNodeId||run?.schemeNodeId||this.owner.project.purposeScheme?.operatorGraph?.nodes?.at(-1)?.id||null;}
  focus(schemeNodeId,mode='output'){if(this.schemeNodeId!==schemeNodeId){this.page=0;this.lastPixelFrame=null;}this.schemeNodeId=schemeNodeId;this.mode=mode;}
  setMode(mode){this.mode=mode;this.owner.render();window.dispatchEvent(new Event('agentcv-workspace-view-changed'));}
@@ -23,9 +23,14 @@ export class NodeOutputView{
  }
  createSurface(area){
   const v=this.owner,p=v.project,section=el('section',undefined,'node-output-view'),header=el('header'),identity=el('div'),title=el('strong'),name=el('small'),status=el('small'),gallery=el('div',undefined,'node-output-gallery'),card=el('article',undefined,'node-output-card'),heading=el('header',undefined,'node-image-heading'),outputName=el('span'),empty=el('div',undefined,'node-output-empty'),actions=el('div',undefined,'node-output-actions'),pager=el('nav',undefined,'node-output-pages'),history=el('div'),renderer=new ImageRenderer({label:'本步輸出'}),image=renderer.image,viewport=renderer.viewport;
-  section.setAttribute('aria-label','目前工件的即時輸出');identity.append(title,name,status);header.append(identity);heading.append(el('strong','本步輸出'),outputName);image.draggable=false;empty.setAttribute('role','status');renderer.viewport.append(empty);const ask=v.button('圈選／詢問',()=>this.toCanvas(this.currentModel,this.currentArtifact,{ask:true}));actions.append(ask);viewport.oncontextmenu=e=>{e.preventDefault();if(!ask.disabled)v.perform(()=>this.toCanvas(this.currentModel,this.currentArtifact,{ask:true}));};card.append(heading,renderer.root,actions);gallery.append(card);
+  section.setAttribute('aria-label','目前工件的即時輸出');identity.append(title,name,status);
+  const syncToggle=v.button('雙視窗同步縮放',()=>{this.syncCamera=!this.syncCamera;syncToggle.setAttribute('aria-pressed',String(this.syncCamera));},'node-sync-camera');syncToggle.setAttribute('aria-pressed',String(this.syncCamera));
+  header.append(identity,syncToggle);heading.append(el('strong','本步輸出'),outputName);image.draggable=false;empty.setAttribute('role','status');renderer.viewport.append(empty);const ask=v.button('圈選／詢問',()=>this.toCanvas(this.currentModel,this.currentArtifact,{ask:true}));actions.append(ask);viewport.oncontextmenu=e=>{e.preventDefault();if(!ask.disabled)v.perform(()=>this.toCanvas(this.currentModel,this.currentArtifact,{ask:true}));};card.append(heading,renderer.root,actions);gallery.append(card);
   section.append(header,gallery,pager,history);area.append(section);
   this.surface={section,title,name,status,outputName,get image(){return renderer.image;},empty,ask,pager,history,renderer,reset:()=>renderer.fit(),hasFrame:false,epoch:p.epoch,boardId:v.boardId};this.surface.input=mountInputPane(v,{},gallery);
+  const mirrorCamera=(from,to)=>{if(!this.syncCamera||!from.source||!to.source)return;const fs=from.size(),ts=to.size();if(!fs.width||!ts.width)return;const ratio=fs.width/ts.width;to.view={scale:from.view.scale*ratio,x:from.view.x,y:from.view.y,fitted:from.view.fitted};to.paint();};
+  renderer.onUserCameraChange=()=>mirrorCamera(renderer,this.surface.input.renderer);
+  this.surface.input.renderer.onUserCameraChange=()=>mirrorCamera(this.surface.input.renderer,renderer);
  }
 
  resolveModel(){return resolveNodeOutput(this.owner.project,{schemeNodeId:this.target()});}

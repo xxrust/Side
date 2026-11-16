@@ -55,9 +55,9 @@ export class ProgramFlowView{
    this.empty=el('p','在圖上圈畫並詢問 Agent。實際執行後，程序、分支與輸出會出現在這裡。','program-empty');this.empty.onclick=()=>this.map.expand();this.host.addEventListener('click',event=>{if(event.target===this.host)this.map.expand();});
    this.actions=el('div',undefined,'program-flow-actions');
    const selected=()=>programFlowNode(this.flow,this.selectedId)||programFlowNode(this.flow,this.flow?.roots?.[0]);
-   this.canvasButton=iconButton(this.button('',()=>{const node=selected();if(node)return this.openNode(node.id);}), 'images','節點畫板');
-   this.evidenceButton=iconButton(this.button('',()=>{if(this.detailsOpen){this.detailsOpen=false;this.evidenceNodeId=null;v.render();}else{const node=selected();if(node)this.openEvidence(node.id);}}), 'info','節點文檔');
-   this.codeButton=iconButton(this.button('',()=>{const node=selected();if(node?.runId)return v.onOpenAlgorithmRecord?.({runId:node.runId});if(node?.boundary)return this.openBoundary(node);if(node?.definition)return this.openDefinition(node);}), 'file','程式與紀錄');
+   this.canvasButton=iconButton(this.button('',()=>{const node=selected();if(node)return this.openNode(node.id);}), 'images','節點畫板');this.canvasButton.append(el('span','畫板','flow-action-label'));
+   this.evidenceButton=iconButton(this.button('',()=>{if(this.detailsOpen){this.detailsOpen=false;this.evidenceNodeId=null;v.render();}else{const node=selected();if(node)this.openEvidence(node.id);}}), 'info','節點文檔');this.evidenceButton.append(el('span','文檔','flow-action-label'));
+   this.codeButton=iconButton(this.button('',()=>{const node=selected();if(node?.runId)return v.onOpenAlgorithmRecord?.({runId:node.runId});if(node?.boundary)return this.openBoundary(node);if(node?.definition)return this.openDefinition(node);}), 'file','程式與紀錄');this.codeButton.append(el('span','程式','flow-action-label'));
    this.actions.append(this.canvasButton,this.evidenceButton,this.codeButton);this.host.append(this.projectToggle,this.graphHeading,this.empty,this.map.element,this.actions);
   }else if(this.map.element.parentElement!==this.host)this.host.insertBefore(this.map.element,this.actions);
   this.navigation=false;this.projectToggle.hidden=true;this.host.classList.remove('project-navigation');steps.hidden=true;
@@ -129,6 +129,12 @@ export class ProgramFlowView{
 
  focusAsset(asset){const result=programFlowForAsset(this.owner.project,asset);if(result.unavailable)throw Error(result.unavailable);const node=result.nodes?.[0];if(!node)throw Error('此圖沒有保存的程序紀錄。');return this.openNode(node.id);}
  renderContext(area,node){
+  // A completed run can carry PRODUCT:UNKNOWN as its product judgement. That
+  // is a valid algorithm result, not an execution state. Keep the execution
+  // indicator green whenever a measured duration proves the node ran.
+  if(['UNKNOWN','DECLARED'].includes(node.status)&&Number.isFinite(node.durationMs)){
+   node={...node,status:'SUCCEEDED',reason:node.reason||'已保存實測耗時；產品判定另見分類結果'};
+  }
   const state=this.localGraph||(this.localGraph={expanded:false,x:10,y:10,inPage:0,outPage:0});
   if(state.nodeId!==node.id){state.nodeId=node.id;state.inPage=0;state.outPage=0;}
   const box=el('section',undefined,'program-node-context'+(state.expanded?' is-expanded':''));box.setAttribute('aria-label','目前程序的輸入輸出與分支');
@@ -165,8 +171,10 @@ export class ProgramFlowView{
   if(!area||!this.owner.embedded||this.owner.historicalSnapshot)return;
   const existing=area.querySelector('.program-evidence-panel'),outputActive=this.owner.outputView?.mode==='output'&&!!this.owner.outputView?.surface?.section?.isConnected;
   if(!this.detailsOpen&&outputActive){existing?.remove();return;}
-  if(!flowCurrent)this.refreshFlow();const node=programFlowNode(this.flow,this.selectedId)||programFlowNode(this.flow,this.flow?.roots?.[0]);if(!node)return;
-  if(this.owner.board()?.programBinding&&!outputActive&&!area.querySelector('.program-node-context'))this.renderContext(area,node);
+  if(!flowCurrent)this.refreshFlow();const rawNode=programFlowNode(this.flow,this.selectedId)||programFlowNode(this.flow,this.flow?.roots?.[0]);if(!rawNode)return;const node=['UNKNOWN','DECLARED'].includes(rawNode.status)&&Number.isFinite(rawNode.durationMs)?{...rawNode,status:'SUCCEEDED',reason:rawNode.reason||'已保存實測耗時；產品判定另見分類結果'}:rawNode;
+  const contextSignature=JSON.stringify([node.id,node.status,node.runId,node.durationMs,node.reason]);const context=area.querySelector('.program-node-context');
+  if(context&&context.dataset.flowSignature!==contextSignature)context.remove();
+  if(this.owner.board()?.programBinding&&!outputActive&&!area.querySelector('.program-node-context')){this.renderContext(area,node);const created=area.querySelector('.program-node-context');if(created)created.dataset.flowSignature=contextSignature;}
   if(!this.detailsOpen){existing?.remove();return;}
   const evidenceNode=this.evidenceNodeId&&(programFlowNode(this.flow,this.evidenceNodeId)||programFlowNode(buildProgramFlow(this.owner.project),this.evidenceNodeId));
   if(this.evidenceNodeId&&!evidenceNode){existing?.remove();this.detailsOpen=false;this.evidenceNodeId=null;return;}
