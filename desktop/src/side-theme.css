@@ -90,8 +90,8 @@ body.side-workbench #flowRailToggle,body.side-workbench #flowRailHandle{backgrou
 body.side-workbench .statistics-completion-ring rect{stroke:var(--side-green);filter:none}
 body.side-workbench .program-flow-rail{gap:6px;color:var(--side-ink)}
 body.side-workbench .program-flow-heading{font-size:12px;letter-spacing:.03em;color:var(--side-ink)}
-body.side-workbench .program-flow-actions{border-color:var(--side-line);gap:6px;padding-top:6px}
-body.side-workbench .program-flow-actions button{height:30px}
+body.side-workbench .program-flow-actions{border-color:var(--side-line);gap:4px;padding-top:6px}
+body.side-workbench .program-flow-actions button{height:29px}
 
 /* Program Flow DAG: neutral blueprint surface, preserving semantic execution states */
 body.side-workbench :is(.program-flow-map-surface,.program-flow-map-dialog){background:var(--side-surface);border-color:var(--side-line)}
@@ -296,18 +296,22 @@ body.side-workbench .approval-banner-actions button{font-size:11px;padding:5px 1
 body.side-workbench .settings-approval-box{display:grid;gap:6px;margin-top:8px;padding-top:10px;border-top:1px solid var(--side-line)}
 body.side-workbench .settings-approval-toggle{display:flex;align-items:flex-start;gap:8px;font-size:12px;color:var(--side-ink);cursor:pointer}
 body.side-workbench .settings-approval-toggle input{width:16px;height:16px;margin-top:2px;flex:none}
+body.side-workbench dialog .row>:is(select,input:not([type=checkbox]):not([type=radio])){flex:1 1 0;width:auto;min-width:0}
+body.side-workbench dialog .row>button{flex:0 0 auto;white-space:nowrap}
+body.side-workbench #settingsAccount .row>#connectPi,body.side-workbench #settingsAccount .row>#openLogin{flex:1 1 0}
 body.side-workbench #openPurposeScheme.purpose-project-status[data-pending-proposal="1"]{background:#fef3c7!important;color:#92400e!important;border-color:#f59e0b!important}
-body.side-workbench .main-ontology-hub{flex:0 0 auto;display:grid;gap:6px;padding:7px 12px;background:var(--side-surface);border-bottom:1px solid var(--side-line);z-index:8;max-height:175px;overflow-y:auto}
+body.side-workbench .main-ontology-hub{flex:0 0 auto;display:grid;gap:6px;padding:6px 12px;background:var(--side-surface);border-bottom:1px solid var(--side-line);z-index:8;max-height:175px;overflow-y:auto}
 body.side-workbench .main-ontology-hub[hidden]{display:none!important}
-body.side-workbench .main-ontology-row{display:flex;align-items:center;gap:8px;flex-wrap:wrap;min-width:0}
-body.side-workbench .main-ontology-identity{display:flex;align-items:center;gap:6px;flex:0 0 auto}
-body.side-workbench .main-ontology-brand{padding:4px 9px;font-size:12px;font-weight:700;background:var(--side-green-wash);color:var(--side-green);border:1px solid #5eead4;border-radius:6px}
-body.side-workbench .main-ontology-state{font-size:11px;font-weight:600;padding:2px 8px;border-radius:999px;border:1px solid var(--side-line)}
+body.side-workbench .main-ontology-row{display:flex;align-items:center;gap:6px;flex-wrap:nowrap;min-width:0;overflow-x:auto;scrollbar-width:none}
+body.side-workbench .main-ontology-row::-webkit-scrollbar{display:none}
+body.side-workbench .main-ontology-identity{display:flex;align-items:center;gap:5px;flex:0 0 auto}
+body.side-workbench .main-ontology-brand{padding:3px 8px;font-size:11px;font-weight:700;background:var(--side-green-wash);color:var(--side-green);border:1px solid #5eead4;border-radius:6px;white-space:nowrap}
+body.side-workbench .main-ontology-state{font-size:11px;font-weight:600;padding:2px 7px;border-radius:999px;border:1px solid var(--side-line);white-space:nowrap}
 body.side-workbench .main-ontology-state.is-missing{background:#fef2f2;border-color:#fca5a5;color:#b91c1c}
 body.side-workbench .main-ontology-state.is-pending{background:var(--side-warn-soft);border-color:#fcd34d;color:var(--side-warn)}
 body.side-workbench .main-ontology-state.is-ok{background:var(--side-green-wash);border-color:#5eead4;color:var(--side-green)}
-body.side-workbench .main-ontology-chips{display:flex;align-items:center;gap:5px;flex-wrap:wrap;flex:1 1 260px;min-width:0}
-body.side-workbench .main-ontology-chip{display:inline-flex;align-items:center;gap:5px;padding:3px 8px;font-size:11px;border-radius:6px;border:1px solid var(--side-line);background:var(--side-paper);color:var(--side-ink)}
+body.side-workbench .main-ontology-chips{display:flex;align-items:center;gap:4px;flex-wrap:nowrap;flex:1 1 auto;min-width:0}
+body.side-workbench .main-ontology-chip{display:inline-flex;align-items:center;gap:4px;padding:2px 6px;font-size:11px;border-radius:6px;border:1px solid var(--side-line);background:var(--side-paper);color:var(--side-ink);white-space:nowrap;flex:0 0 auto}
 body.side-workbench .main-ontology-chip b{font-weight:650;font-size:10px}
 body.side-workbench .main-ontology-chip.is-missing{border-color:#fecaca;background:#fffafa}
 body.side-workbench .main-ontology-chip.is-missing b{color:#dc2626}
@@ -315,8 +319,8 @@ body.side-workbench .main-ontology-chip.is-pending{border-color:#fde68a;backgrou
 body.side-workbench .main-ontology-chip.is-pending b{color:#b45309}
 body.side-workbench .main-ontology-chip.is-ok{border-color:#99f6e4;background:var(--side-green-wash)}
 body.side-workbench .main-ontology-chip.is-ok b{color:var(--side-green)}
-body.side-workbench .main-ontology-actions{display:flex;align-items:center;gap:6px;margin-left:auto;flex-wrap:wrap}
-body.side-workbench .main-ontology-actions button{padding:4px 10px;font-size:11px;font-weight:600}
+body.side-workbench .main-ontology-actions{display:flex;align-items:center;gap:5px;margin-left:auto;flex:0 0 auto;flex-wrap:nowrap}
+body.side-workbench .main-ontology-actions button{padding:3px 9px;font-size:11px;font-weight:600;white-space:nowrap}
 body.side-workbench .main-ontology-cta.is-confirm{background:var(--side-green);border-color:var(--side-green);color:#fff}
 body.side-workbench .main-consultation-strip{display:grid;gap:5px}
 body.side-workbench .main-consultation-row{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;padding:6px 10px;border:1px solid #fcd34d;border-left:4px solid #d97706;border-radius:7px;background:var(--side-warn-soft)}
@@ -329,11 +333,11 @@ body.side-workbench .main-consultation-buttons button.is-primary{background:var(
 body.side-workbench .main-consultation-more{justify-self:start;padding:2px 8px;font-size:11px;color:var(--side-muted);background:transparent}
 
 /* Option B Dual-Role Agent Switcher & Cute Mascot Showcase */
-body.side-workbench .agent-panel>header.agent-role-header{display:grid;gap:8px;padding:10px 12px;height:auto;min-height:0;background:var(--side-paper);border-bottom:1px solid var(--side-line)}
+body.side-workbench .agent-panel>header.agent-role-header{display:grid;gap:6px;padding:8px 10px;height:auto;min-height:0;background:var(--side-paper);border-bottom:1px solid var(--side-line)}
 body.side-workbench .agent-panel[data-agent-role="ontology"]>header.agent-role-header{background:linear-gradient(180deg,#f0fdfa 0%,#f8fafc 100%)}
 body.side-workbench .agent-panel[data-agent-role="algorithm"]>header.agent-role-header{background:linear-gradient(180deg,#eff6ff 0%,#f8fafc 100%)}
 body.side-workbench .agent-role-tabs{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px}
-body.side-workbench .agent-role-tab{display:flex;align-items:center;gap:8px;padding:6px 8px;min-height:44px;border:1px solid var(--side-line);border-radius:10px;background:var(--side-surface);text-align:left;min-width:0;position:relative;transition:transform 120ms ease,border-color 140ms ease,box-shadow 140ms ease,background 140ms ease}
+body.side-workbench .agent-role-tab{display:flex;align-items:center;gap:6px;padding:5px 7px;min-height:38px;border:1px solid var(--side-line);border-radius:9px;background:var(--side-surface);text-align:left;min-width:0;position:relative;transition:transform 120ms ease,border-color 140ms ease,box-shadow 140ms ease,background 140ms ease}
 body.side-workbench .agent-role-tab:hover{transform:translateY(-1px)}
 body.side-workbench .agent-role-tab-meta{display:grid;gap:1px;min-width:0;flex:1 1 auto}
 body.side-workbench .agent-role-tab-name{font-size:12px;font-weight:700;line-height:1.25;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:var(--side-ink)}
@@ -345,21 +349,25 @@ body.side-workbench #roleTabOntology[aria-selected="true"] .agent-role-tab-sub{c
 body.side-workbench #roleTabAlgorithm[aria-selected="true"]{background:linear-gradient(135deg,#eff6ff 0%,#dbeafe 100%);border-color:#1d4ed8;box-shadow:0 2px 8px #1d4ed81f}
 body.side-workbench #roleTabAlgorithm[aria-selected="true"] .agent-role-tab-name{color:#1d4ed8}
 body.side-workbench #roleTabAlgorithm[aria-selected="true"] .agent-role-tab-sub{color:#1e40af}
-body.side-workbench .agent-role-stage{display:flex;align-items:flex-start;gap:10px;padding:8px 10px;border-radius:10px;background:var(--side-surface);border:1px solid var(--side-line-soft);min-width:0}
+body.side-workbench .agent-role-stage{display:flex;align-items:center;gap:8px;padding:7px 9px;border-radius:9px;background:var(--side-surface);border:1px solid var(--side-line-soft);min-width:0}
 body.side-workbench .agent-panel[data-agent-role="ontology"] .agent-role-stage{border-color:#99f6e4;background:linear-gradient(135deg,#ffffff 0%,#f0fdfa 100%)}
 body.side-workbench .agent-panel[data-agent-role="algorithm"] .agent-role-stage{border-color:#bfdbfe;background:linear-gradient(135deg,#ffffff 0%,#eff6ff 100%)}
-body.side-workbench #agentRoleMascot{flex:0 0 48px;width:48px;height:48px;border-radius:12px;display:grid;place-items:center;background:#f8fafc;border:1px solid var(--side-line-soft);overflow:hidden}
+body.side-workbench #agentRoleMascot{flex:0 0 42px;width:42px;height:42px;border-radius:10px;display:grid;place-items:center;background:#f8fafc;border:1px solid var(--side-line-soft);overflow:hidden}
 body.side-workbench .agent-panel[data-agent-role="ontology"] #agentRoleMascot{background:#ecfdf5;border-color:#99f6e4}
 body.side-workbench .agent-panel[data-agent-role="algorithm"] #agentRoleMascot{background:#eff6ff;border-color:#bfdbfe}
 body.side-workbench .role-mascot{display:inline-flex;align-items:center;justify-content:center;flex:none;line-height:0}
 body.side-workbench .role-mascot img{display:block;width:100%;height:100%;object-fit:contain;user-select:none}
-body.side-workbench .agent-role-meta{display:grid;gap:3px;min-width:0;flex:1 1 auto}
+body.side-workbench .agent-role-meta{display:grid;gap:2px;min-width:0;flex:1 1 auto}
 body.side-workbench .agent-role-title-row{display:flex;align-items:center;justify-content:space-between;gap:4px 6px;flex-wrap:wrap;min-width:0}
-body.side-workbench #agentRoleTitle{font-size:13px;font-weight:750;color:var(--side-ink);line-height:1.25}
+body.side-workbench #agentRoleTitle{font-size:13px;font-weight:750;color:var(--side-ink);line-height:1.2}
 body.side-workbench .agent-panel[data-agent-role="ontology"] #agentRoleTitle{color:#0f766e}
 body.side-workbench .agent-panel[data-agent-role="algorithm"] #agentRoleTitle{color:#1d4ed8}
-body.side-workbench #agentRoleTagline{font-size:11px;line-height:1.35;color:var(--side-muted);white-space:normal}
-body.side-workbench .agent-role-meta .connection{justify-self:start;padding:2px 0 0;border:0;background:transparent;box-shadow:none;font-size:11px;max-width:100%;overflow:hidden;text-overflow:ellipsis;text-align:left}
+body.side-workbench #agentRoleTagline{font-size:10.5px;line-height:1.3;color:var(--side-muted);white-space:normal}
+body.side-workbench .agent-role-meta .connection{justify-self:start;display:inline-flex;align-items:center;gap:5px;margin-top:2px;padding:2px 8px;border:1px solid var(--side-line);border-radius:999px;background:var(--side-paper);box-shadow:none;font-size:10.5px;color:var(--side-muted);max-width:100%;overflow:hidden;text-overflow:ellipsis;text-align:left}
+body.side-workbench .agent-role-meta .connection::before{content:'';width:6px;height:6px;border-radius:50%;flex:none;background:#94a3b8}
+body.side-workbench .agent-role-meta .connection:hover{background:var(--side-wash);border-color:#94a3b8;color:var(--side-ink)}
+body.side-workbench .agent-role-meta .connection.connected{background:var(--side-ok-soft);border-color:#86efac;color:var(--side-ok)}
+body.side-workbench .agent-role-meta .connection.connected::before{background:#16a34a}
 body.side-workbench .agent-role-handoff{margin-top:0;padding:3px 8px;font-size:10px;font-weight:650;border-radius:999px;border:1px solid #94a3b8;background:var(--side-paper);color:var(--side-ink);white-space:nowrap}
 body.side-workbench .agent-panel[data-agent-role="ontology"] .agent-role-handoff{border-color:#3b82f6;color:#1d4ed8;background:#eff6ff}
 body.side-workbench .agent-panel[data-agent-role="ontology"] .agent-role-handoff:hover{background:#dbeafe}
