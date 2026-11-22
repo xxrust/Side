@@ -12,11 +12,11 @@ try{
  await page.waitForFunction(()=>window.flowLoad==='loaded'&&AgentCVDesktop.inquiryView.opened&&!AgentCVDesktop.inquiryView.workflowPending);
  const nodeButton=page.locator('[data-program-node$="::segment#1"]');await nodeButton.click();await page.waitForFunction(()=>AgentCVDesktop.inquiryView.board()?.programBinding?.nodeId.endsWith('::segment#1'));
  const before=await page.evaluate(()=>{const v=AgentCVDesktop.inquiryView;v.zoom=.83;v.pan={x:33,y:74};v.paint();return {board:v.boardId,zoom:v.zoom,pan:{...v.pan},page:AgentCVDesktop.page};});
- await page.getByLabel('選擇下游分支',{exact:true}).selectOption({label:'邊緣分支 · 已執行'});await page.waitForFunction(()=>AgentCVDesktop.inquiryView.board()?.programBinding?.nodeId.endsWith('::edges#1'));
- await page.getByLabel('選擇前提節點',{exact:true}).selectOption({label:'Otsu 分割 · 已執行'});await page.waitForFunction(()=>AgentCVDesktop.inquiryView.board()?.programBinding?.nodeId.endsWith('::segment#1'));
+ await page.getByLabel('选择下游分支',{exact:true}).selectOption({label:'边缘分支 · 已执行'});await page.waitForFunction(()=>AgentCVDesktop.inquiryView.board()?.programBinding?.nodeId.endsWith('::edges#1'));
+ await page.getByLabel('选择前提节点',{exact:true}).selectOption({label:'Otsu 分割 · 已执行'});await page.waitForFunction(()=>AgentCVDesktop.inquiryView.board()?.programBinding?.nodeId.endsWith('::segment#1'));
  const after=await page.evaluate(()=>{const v=AgentCVDesktop.inquiryView;return {board:v.boardId,zoom:v.zoom,pan:{...v.pan},page:AgentCVDesktop.page};});if(JSON.stringify(before)!==JSON.stringify(after))throw Error('Node switching did not retain camera and page');report.retainedCamera=true;
  await page.evaluate(()=>AgentCVDesktop.inquiryView.fit());await page.screenshot({path:out+'/program-node-canvas.png'});
- await page.getByRole('button',{name:'三項依據',exact:true}).click();await page.getByRole('button',{name:'為何用這組參數',exact:true}).click();await page.getByRole('button',{name:'適用邊界',exact:true}).click();await page.getByRole('button',{name:'為何用此方法',exact:true}).click();
+ await page.getByRole('button',{name:'三项依据',exact:true}).click();await page.getByRole('button',{name:'为何用这组参数',exact:true}).click();await page.getByRole('button',{name:'适用边界',exact:true}).click();await page.getByRole('button',{name:'为何用此方法',exact:true}).click();
  for(const size of [{width:1440,height:920},{width:1180,height:760}]){
   await page.setViewportSize(size);await page.waitForTimeout(120);
   const bounds=await page.evaluate(()=>{const f=document.querySelector('.program-flow-rail'),p=document.querySelector('.program-evidence-panel'),body=p.querySelector('.program-evidence-body'),canvas=AgentCVDesktop.inquiryView.canvas,rect=p.getBoundingClientRect();return {rail:{height:f.clientHeight,content:f.scrollHeight},evidence:{height:body.clientHeight,content:body.scrollHeight,left:rect.left,right:rect.right,top:rect.top,bottom:rect.bottom},canvas:{width:canvas.clientWidth,height:canvas.clientHeight}};});

@@ -1,0 +1,146 @@
+{
+  "schema": "agentcv-acquisition-manifest-contract-1",
+  "version": "1.0.0",
+  "status": "active",
+  "purpose": "Define the decoupled acquisition and scene manifest contract bridging upstream 3D-to-2D simulation (Blender) and real camera capture into AgentCV, enforcing Sim-to-Real domain isolation while keeping one shared project ontology.",
+  "scope": {
+    "currentBenchmarkWorkpiece": "lid-pkg",
+    "currentInspectionFocus": "dimensional-and-geometric-relation",
+    "deferredInPhase1": [
+      "surface-appearance-defects"
+    ],
+    "algorithmPriority": "traditional-cv-first (deterministic geometry, edge/contour fitting, morphology, template matching before deep learning)"
+  },
+  "manifestSchema": {
+    "schema": "agentcv-acquisition-manifest-1",
+    "manifestId": "non-empty stable string identifier",
+    "projectRef": "optional string referencing the target project or workpiece family (e.g. lid-pkg)",
+    "evidenceDomain": [
+      "real_capture",
+      "blender_sim",
+      "field_live"
+    ],
+    "createdAt": "ISO-8601 timestamp",
+    "sourceTool": "optional producer identifier (e.g. blender-4.x, station-camera-sdk)",
+    "items": [
+      {
+        "imageId": "optional AgentCV image ID once imported",
+        "fileName": "relative image filename or identifier",
+        "sha256": "64-hex lowercase SHA-256 of encoded image bytes",
+        "evidenceDomain": "optional item-level override; defaults to manifest evidenceDomain",
+        "acquisitionContext": {
+          "camera": "camera model / intrinsics ref / resolution",
+          "lens": "optional focal length / magnification / working distance",
+          "lighting": "lighting type, angle, intensity, wavelength, polarization",
+          "calibration": {
+            "status": [
+              "VALID",
+              "THEORETICAL",
+              "UNKNOWN"
+            ],
+            "mmPerPixelX": "optional positive number",
+            "mmPerPixelY": "optional positive number",
+            "ref": "optional calibration record reference"
+          },
+          "station": "optional physical station or Blender scene name",
+          "batch": "optional batch or render sweep ID",
+          "notes": "optional plain-language notes"
+        },
+        "conditionIds": [
+          "optional ProjectUnderstanding.conditions IDs covered by this image"
+        ],
+        "nuisanceTags": [
+          "optional non-defect visual nuisance tags (e.g. specular-glare, shadow-edge, texture-drift)"
+        ],
+        "observabilityHints": [
+          {
+            "aboutId": "ProjectUnderstanding object or quantity ID",
+            "visibility": [
+              "visible",
+              "estimated",
+              "ambiguous",
+              "not_observed"
+            ],
+            "visualProxy": "optional plain-language description of the 2D pixel cue (e.g. bright metallic outer edge)",
+            "occlusionRatio": "optional number in [0, 1]"
+          }
+        ],
+        "simulationGroundTruth": {
+          "allowedOnlyWhen": "evidenceDomain === 'blender_sim'",
+          "scope": "SIMULATION_ONLY_NOT_PRODUCTION_ACCEPTANCE",
+          "cadVersion": "optional 3D workpiece model version",
+          "pose3d": "optional workpiece/part 3D pose offsets",
+          "geometricDeviations": "optional controlled 3D dimensional/alignment deviations (e.g. lidShiftXmm, lidYawDeg)",
+          "injectedDefects": "optional array for future 3D defect injection; omitted or empty for lid-pkg dimensional phase",
+          "objectMaskPath": "optional relative path to 2D projected object mask PNG",
+          "defectMaskPath": "optional relative path to 2D projected defect mask PNG",
+          "expectedCategory": "optional simulation-derived category label (never treated as real human production ground truth)"
+        }
+      }
+    ]
+  },
+  "hardGates": {
+    "simToRealIsolation": "Any baseline or dataset containing evidenceDomain === 'blender_sim' samples is tagged containsSimulation=true. It may be used for optical feasibility, visual proxy verification, traditional CV prototyping, and development regression, but CANNOT pass formal held-out acceptance (partition='acceptance') or software releaseReadiness.",
+    "noSimGtOnRealCapture": "Items with evidenceDomain === 'real_capture' or 'field_live' must NOT carry simulationGroundTruth; reference labels for real images require human-confirmed provenance.",
+    "definitionInstanceSeparation": "Manifest records belong strictly to the instance/acquisition layer and must never be written back into ProjectUnderstanding definitions."
+  },
+  "lidPkgExample": {
+    "schema": "agentcv-acquisition-manifest-1",
+    "manifestId": "lid-pkg-sim-sweep-001",
+    "projectRef": "lid-pkg",
+    "evidenceDomain": "blender_sim",
+    "createdAt": "2026-11-22T00:00:00Z",
+    "sourceTool": "blender-optical-sim-v1",
+    "items": [
+      {
+        "fileName": "lid_pkg_sim_skew_001.png",
+        "sha256": "0000000000000000000000000000000000000000000000000000000000000001",
+        "evidenceDomain": "blender_sim",
+        "acquisitionContext": {
+          "camera": "top-down-telecentric-sim-2448x2048",
+          "lighting": "low-angle-ring-white-25deg",
+          "calibration": {
+            "status": "THEORETICAL",
+            "mmPerPixelX": 0.015,
+            "mmPerPixelY": 0.015,
+            "ref": "blender-ortho-scale"
+          },
+          "station": "blender-scene-lid-pkg-v1",
+          "batch": "sweep-ring-25deg",
+          "notes": "Simulated Lid-Pkg dimensional skew sweep; surface defects excluded in phase 1."
+        },
+        "conditionIds": [],
+        "nuisanceTags": [
+          "metallic-chamfer-glare"
+        ],
+        "observabilityHints": [
+          {
+            "aboutId": "lid",
+            "visibility": "visible",
+            "visualProxy": "top metallic lid outer step edge under 25-deg ring light",
+            "occlusionRatio": 0
+          },
+          {
+            "aboutId": "pkg",
+            "visibility": "estimated",
+            "visualProxy": "outer ceramic package edge partially shadowed near top-left overhang",
+            "occlusionRatio": 0.12
+          }
+        ],
+        "simulationGroundTruth": {
+          "scope": "SIMULATION_ONLY_NOT_PRODUCTION_ACCEPTANCE",
+          "cadVersion": "lid-pkg-cad-r1",
+          "geometricDeviations": {
+            "lidShiftXmm": 0.18,
+            "lidShiftYmm": -0.05,
+            "lidYawDeg": 2.4,
+            "lidOverhangsPkg": true
+          },
+          "injectedDefects": [],
+          "objectMaskPath": "masks/lid_pkg_sim_skew_001_objects.png",
+          "expectedCategory": "SKEW"
+        }
+      }
+    ]
+  }
+}

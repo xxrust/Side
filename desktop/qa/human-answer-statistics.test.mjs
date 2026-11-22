@@ -19,7 +19,7 @@ test('16 human-classified pieces stay labelled when the scheme has no matching c
  assert.equal(metrics.perCategory.GOOD.recall,null);assert.equal(metrics.matched,0);
  const dom=new JSDOM();try{
   const view=renderClassificationStatistics({execution:{processed:16,counts:{regression:metrics}},spec:{categories},document:dom.window.document});
-  assert.match(view.textContent,/已標註但未對應方案分類 16/);assert.match(view.textContent,/未標註 0/);assert.doesNotMatch(view.textContent,/未標註 16/);
+  assert.match(view.textContent,/已标注但未对应方案分类 16/);assert.match(view.textContent,/未标注 0/);assert.doesNotMatch(view.textContent,/未标注 16/);
  }finally{dom.window.close();}
 });
 

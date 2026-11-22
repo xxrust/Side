@@ -6,10 +6,10 @@ page.on('pageerror',e=>errors.push(e.message));
 try{
  await page.goto('http://127.0.0.1:1420');await page.waitForFunction(()=>window.AgentCVDesktop?.startupReady);await page.evaluate(()=>AgentCVDesktop.startupReady);
  await page.evaluate(async project=>{await AgentCVDesktop.loadProject(project,{resume:true});const v=AgentCVDesktop.inquiryView;await v.open();v.projectCards.openProjectPanel('classification');},project);
- const panel=page.locator('.project-floating-panel[data-kind="classification"]');await panel.waitFor({state:'visible'});await panel.getByText('人類已確認目前約定',{exact:true}).waitFor();await panel.screenshot({path:out+'/agreement.png'});
- await panel.getByRole('button',{name:'基準圖片',exact:true}).click();assert.equal(await panel.locator('.pa-sample').count(),2);await panel.screenshot({path:out+'/dataset.png'});
- await panel.getByRole('button',{name:'回歸對比',exact:true}).click();await panel.getByText('固定樣本檢查未通過',{exact:true}).waitFor();await panel.screenshot({path:out+'/regression.png'});
- assert.match(await panel.innerText(),/新退步 0/);assert.match(await panel.innerText(),/答案覆蓋 2\/2/);
+ const panel=page.locator('.project-floating-panel[data-kind="classification"]');await panel.waitFor({state:'visible'});await panel.getByText('人类已确认目前约定',{exact:true}).waitFor();await panel.screenshot({path:out+'/agreement.png'});
+ await panel.getByRole('button',{name:'基准图片',exact:true}).click();assert.equal(await panel.locator('.pa-sample').count(),2);await panel.screenshot({path:out+'/dataset.png'});
+ await panel.getByRole('button',{name:'回归对比',exact:true}).click();await panel.getByText('固定样本检查未通过',{exact:true}).waitFor();await panel.screenshot({path:out+'/regression.png'});
+ assert.match(await panel.innerText(),/新退步 0/);assert.match(await panel.innerText(),/答案覆盖 2\/2/);
  const box=await panel.boundingBox();assert.ok(box.y+box.height<=980);assert.equal(await panel.evaluate(e=>e.scrollHeight>e.clientHeight+2),false);assert.equal(await panel.locator('.project-floating-body').evaluate(e=>e.scrollHeight>e.clientHeight+2),false);
  const saved=await page.evaluate(()=>AgentCVDesktop.project.serialize());await page.evaluate(async data=>{await AgentCVDesktop.loadProject(data,{resume:true});const v=AgentCVDesktop.inquiryView;await v.open();if(v.projectCards.projectPanel)v.projectCards.openProjectPanel('classification');v.projectCards.openProjectPanel('classification');},saved);
  await panel.waitFor({state:'visible'});assert.ok((await page.evaluate(()=>AgentCVDesktop.project.data.acceptanceWorkspace.baselines)).length);assert.deepEqual(errors,[]);

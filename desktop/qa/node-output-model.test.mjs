@@ -28,8 +28,8 @@ test('parameter changes and changed original image identity never reuse old outp
 test('wrong-workpiece saved run links are rejected even when both source images and scheme still exist',()=>{
  const p=current(),unit=p.datasetExecutions.at(-1).units.at(-1),foreign=p.algorithmRuns.find(r=>r.schemeNodeId==='correspondence'&&r.workpieceUnit?.id!==unit.unitId);
  assert.ok(foreign);unit.runIds=unit.runIds.map(id=>p.algorithmRuns.find(r=>r.runId===id)?.schemeNodeId==='correspondence'?foreign.runId:id);
- const result=resolveNodeOutput(p,{schemeNodeId:'correspondence'});assert.equal(result.status,'STALE');assert.deepEqual(result.artifacts,[]);assert.match(result.reason,/綁定不一致/);
+ const result=resolveNodeOutput(p,{schemeNodeId:'correspondence'});assert.equal(result.status,'STALE');assert.deepEqual(result.artifacts,[]);assert.match(result.reason,/绑定不一致/);
 });
 test('current display alias updates output title without invalidating saved evidence',()=>{
- const p=current(),before=resolveNodeOutput(p,{schemeNodeId:'correspondence'});p.purposeScheme.presentation={nodeTitles:{correspondence:'特徵核對'}};const after=resolveNodeOutput(p,{schemeNodeId:'correspondence'});assert.equal(after.title,'特徵核對');assert.equal(after.run.runId,before.run.runId);assert.equal(after.artifacts[0].sha256,before.artifacts[0].sha256);
+ const p=current(),before=resolveNodeOutput(p,{schemeNodeId:'correspondence'});p.purposeScheme.presentation={nodeTitles:{correspondence:'特征核对'}};const after=resolveNodeOutput(p,{schemeNodeId:'correspondence'});assert.equal(after.title,'特征核对');assert.equal(after.run.runId,before.run.runId);assert.equal(after.artifacts[0].sha256,before.artifacts[0].sha256);
 });

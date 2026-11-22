@@ -8,12 +8,12 @@ page.on('pageerror',e=>errors.push(e.message));
 try{
  await page.goto('http://127.0.0.1:1420');await page.waitForFunction(()=>window.AgentCVDesktop?.startupReady);await page.evaluate(()=>AgentCVDesktop.startupReady);
  await page.evaluate(async({project,thread})=>{await AgentCVDesktop.loadProject(project,{resume:true});const v=AgentCVDesktop.inquiryView;await v.open({boardId:thread.boardId});v.outputView.setMode('canvas');v.activeThreadId=thread.id;v.discussionHistoryOpen=true;v.render();v.fit();},{project,thread});
- const entry=page.locator(`.workspace-history-entry[data-thread-id="${thread.id}"]`);await entry.waitFor({state:'visible'});const remove=entry.getByRole('button',{name:'刪除此段圖文討論',exact:true});await remove.waitFor({state:'visible'});
+ const entry=page.locator(`.workspace-history-entry[data-thread-id="${thread.id}"]`);await entry.waitFor({state:'visible'});const remove=entry.getByRole('button',{name:'删除此段图文讨论',exact:true});await remove.waitFor({state:'visible'});
  await page.screenshot({path:out+'/before.png'});await page.locator('.canvas-discussion-history').screenshot({path:out+'/timeline-before.png'});
  await remove.click();await entry.waitFor({state:'detached'});assert.equal(await page.locator('.canvas-discussion-history').evaluate(e=>e.open),true);
  await page.screenshot({path:out+'/deleted.png'});
  await page.evaluate(async()=>{const api=AgentCVDesktop,state=api.project.serialize(),v=api.inquiryView,boardId=v.boardId;await api.loadProject(state,{resume:true});await v.open({boardId});v.outputView.setMode('canvas');v.discussionHistoryOpen=true;v.render();});
- await entry.waitFor({state:'detached'});await page.getByRole('button',{name:'復原刪除',exact:true}).click();await entry.waitFor({state:'visible'});
+ await entry.waitFor({state:'detached'});await page.getByRole('button',{name:'复原删除',exact:true}).click();await entry.waitFor({state:'visible'});
  await page.screenshot({path:out+'/restored.png'});
  assert.deepEqual(errors,[]);fs.writeFileSync(out+'/browser-verification.json',JSON.stringify({status:'PASS',source:'Actual saved image discussion; shared browser UI, not native desktop screenshot.',checks:['delete button visible','deleted card absent','history remains expanded','deletion survives project reload','restore card visible'],errors},null,2));
 }finally{await browser.close();}

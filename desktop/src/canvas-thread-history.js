@@ -15,9 +15,9 @@ export function canvasThreadTurns(thread,chat=[]){
 export function canvasTurnMessages(thread,turn,chat=[]){return turn.status==='SENDING'?[...(turn.messages||[]),...taggedCanvasMessages(chat,thread.id,turn.id)]:turn.messages||[]}
 export function canvasRuntimeDescription(runtime){
  if(!runtime)return '';
- if(runtime.restoredSavedText)return '執行會話已重建，已補入保存文字；圖像與工具狀態仍需重新讀取。';
- if(runtime.sessionReused)return '同一問題，沿用目前執行會話。';
- if(runtime.sessionId)return '本問題使用獨立的執行會話。';
+ if(runtime.restoredSavedText)return '执行会话已重建，已补入保存文字；图像与工具状态仍需重新读取。';
+ if(runtime.sessionReused)return '同一问题，沿用目前执行会话。';
+ if(runtime.sessionId)return '本问题使用独立的执行会话。';
  return '';
 }
 

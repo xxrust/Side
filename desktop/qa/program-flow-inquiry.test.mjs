@@ -24,10 +24,10 @@ test('whole-flow and node questions retain the entire saved graph and exact sche
   assert.ok(whole.graph.nodes.every(n=>'role'in n&&'runId'in n));assert.ok(whole.graph.edges.every(e=>'semantic'in e&&'executed'in e));
   assert.doesNotMatch(JSON.stringify(whole),/data:image|"code":|"base64":/);assert.ok(Object.isFrozen(whole.graph.nodes));
   assert.deepEqual(programFlowAgentReference(JSON.parse(JSON.stringify(node))),node);
-  assert.throws(()=>captureProgramFlowReference(data,{scope:'node',nodeId:'foreign-node'}),/不屬於/);
-  assert.throws(()=>captureProgramFlowReference(data,{nodeId}),/整個流程/);
-  assert.throws(()=>programFlowAgentReference({...whole,scope:'node'}),/範圍不一致/);
-  assert.throws(()=>programFlowAgentReference({...whole,schemeId:'other-scheme'}),/方案或範圍不一致/);
+  assert.throws(()=>captureProgramFlowReference(data,{scope:'node',nodeId:'foreign-node'}),/不属于/);
+  assert.throws(()=>captureProgramFlowReference(data,{nodeId}),/整个流程/);
+  assert.throws(()=>programFlowAgentReference({...whole,scope:'node'}),/范围不一致/);
+  assert.throws(()=>programFlowAgentReference({...whole,schemeId:'other-scheme'}),/方案或范围不一致/);
  }
 });
 
@@ -35,16 +35,16 @@ test('historical run questions are explicitly read-only and never masquerade as 
  const runId=savedPi.algorithmRuns[0].runId,ref=captureProgramFlowReference(savedPi,{runId});
  assert.equal(ref.graph.source,'buildProgramFlow');assert.equal(ref.graph.historical,true);assert.equal(ref.graph.readOnly,true);assert.equal(ref.schemeId,null);
  assert.equal(ref.graph.unavailableReason,'HISTORICAL_EXECUTION');assert.deepEqual(ref.graph.selection.runIds,[runId]);assert.ok(ref.graph.nodes.every(n=>n.runId===runId));
- assert.throws(()=>captureProgramFlowReference({algorithmRuns:[]},{runId:'missing'}),/尚無/);
- const renamed=structuredClone(savedPi);renamed.purposeScheme.operatorGraph.nodes[0].title+=' changed';assert.throws(()=>captureProgramFlowReference(renamed),/方案已改變/);
+ assert.throws(()=>captureProgramFlowReference({algorithmRuns:[]},{runId:'missing'}),/尚无/);
+ const renamed=structuredClone(savedPi);renamed.purposeScheme.operatorGraph.nodes[0].title+=' changed';assert.throws(()=>captureProgramFlowReference(renamed),/方案已改变/);
 });
 
 test('Workspace API freezes per-turn references across actual save/reload and Agent transports the complete graph on the same thread',async()=>{
  const require=createRequire(import.meta.url),{createHarness}=require('./workflow-ui-harness.cjs'),h=await createHarness();
  try{
   await h.api.loadProject(h.w.JSON.parse(JSON.stringify(savedUnit)));
-  const p=h.api.project,board=p.createInquiryBoard({title:'流程問答 QA'}),reference=p.captureProgramFlowReference({boardId:board.id});
-  const thread=p.createCanvasThread({boardId:board.id,question:'檢查整個流程的命名',reference});
+  const p=h.api.project,board=p.createInquiryBoard({title:'流程问答 QA'}),reference=p.captureProgramFlowReference({boardId:board.id});
+  const thread=p.createCanvasThread({boardId:board.id,question:'检查整个流程的命名',reference});
   const turn=p.beginCanvasThreadTurn(thread.id,{question:thread.question,reference});
   p.completeCanvasThreadTurn(thread.id,turn.id,{status:'SENT',messages:[],chatEnd:p.data.chat.length});
   const serialized=p.serialize();p.dirty=false;await h.api.loadProject(h.w.JSON.parse(serialized));
@@ -55,12 +55,12 @@ test('Workspace API freezes per-turn references across actual save/reload and Ag
   const agent=new Agent(p,ui),requests=[];agent.connected=true;agent.model='context-inspection';agent.provider='qa';
   // Capture outbound transport only: no assistant message or execution result.
   agent.wire=async request=>requests.push(request);
-  await agent.send('這個節點呢？',null,{conversation:{threadId:thread.id,turnId:'follow-up'}});
+  await agent.send('这个节点呢？',null,{conversation:{threadId:thread.id,turnId:'follow-up'}});
   assert.equal(agent.visualBoardId(),board.id);assert.equal(requests[0].thread_id,thread.id);assert.deepEqual(requests[0].images,[]);
   const context=agent.context();assert.deepEqual(context.reference.graph,JSON.parse(JSON.stringify(focused.graph)));assert.equal(context.referenceMatchesCurrentImage,null);
   assert.ok(requests[0].message.includes(JSON.stringify(reference.graph)),'reload history includes the original whole-flow graph');
   assert.ok(requests[0].message.includes(JSON.stringify(focused.graph)),'current turn includes the node scope and complete graph');
-  assert.match(requests[0].message,/指定節點/);assert.doesNotMatch(requests[0].message,/data:image|本次視覺問詢固定快照/);
+  assert.match(requests[0].message,/指定节点/);assert.doesNotMatch(requests[0].message,/data:image|本次视觉问询固定快照/);
   assert.equal(p.data.chat.at(-1).visualSnapshot,undefined);assert.deepEqual(p.data.chat.at(-1).reference.graph,JSON.parse(JSON.stringify(focused.graph)));
  }finally{h.close()}
 });

@@ -31,7 +31,7 @@ async function setup(){
  const bytes=await fs.readFile(path.join(root,'../research/opencv-traditional-10-2026-10-25/assets/stuff.jpg'));
  await api.addImages([{name:'opencv-stuff.jpg',dataUrl:'data:image/jpeg;base64,'+bytes.toString('base64')}]);
  const added=p.addInquiryImage(from({id:'concurrent-camera',kind:'original',label:p.image.name,width:p.image.width,height:p.image.height,dataURL:p.image.dataURL,source:{imageId:p.image.id,inputSha256:p.image.sha256,coordinateSpace:'original-image-pixels'}}));
- const annotation=p.addInquiryAnnotation(added.board.id,added.item.id,from({type:'ellipse',points:[{x:40,y:40},{x:110,y:110}],text:'請比較這個區域的實際邊緣'}));
+ const annotation=p.addInquiryAnnotation(added.board.id,added.item.id,from({type:'ellipse',points:[{x:40,y:40},{x:110,y:110}],text:'请比较这个区域的实际边缘'}));
  await api.inquiryView.open({boardId:added.board.id});api.inquiryView.selected=new Set([added.item.id]);
  const thread=api.inquiryView.openLocalQuestion();a.busy=true;a.turn='concurrent-real-pixels';a.turnEpoch=p.epoch;a.turnReference={kind:'visual_inquiry',snapshot:thread.snapshot};a.expectedStamp=a.stamp();
  const responses=[];a.wire=async c=>responses.push(c);
@@ -39,7 +39,7 @@ async function setup(){
  let onRunning; a.ui.runAlgorithm=(args,options)=>{assert.equal(options.stayOnBoard,true);return runAlgorithm(p,args,request=>actualPython(request,onRunning))};
  return {...h,p,a,from,call,added,annotation,thread,setDuringRun:fn=>onRunning=fn};
 }
-function input(p){return bindCurrentAlgorithmRequest({title:'並發變更的真實像素診斷',image_ids:[p.image.id],code:`import time\n(run_directory / 'running.marker').write_text('actual-python-running')\nlimit = time.monotonic() + 8\nwhile not (run_directory / 'continue.marker').exists():\n    if time.monotonic() > limit:\n        raise RuntimeError('test handshake timed out')\n    time.sleep(0.01)\nedges = cv2.Canny(image, 64, 128)\nsave_image('edges', edges, section='tool')\nresult = {'boundaryChecks': [{'id':'pixels_available','status':'PASS' if image.size > 0 else 'FAIL','actual':int(image.size),'threshold':1}]}\n`,parameters_json:'{}',source:algorithmContext(p).source,expected_outputs:[{id:'edges',type:'image',role:'result'}],justification:{tool:{reason:'對實際匯入影像計算梯度邊緣作區域診斷；畫板標記保存人的意圖，輸出不冒充工件識別或正式驗收。',expectedEvidence:[{kind:'artifact',type:'image',id:'edges'}]},parameters:[],boundaries:[{condition:'輸入須包含實際像素且提問所引用的標記語意在計算期間保持一致；未驗證跨圖穩定性。',check:{kind:'gate',id:'pixels_available'},onFailure:'UNKNOWN'}]}},algorithmContext(p))}
+function input(p){return bindCurrentAlgorithmRequest({title:'并发变更的真实像素诊断',image_ids:[p.image.id],code:`import time\n(run_directory / 'running.marker').write_text('actual-python-running')\nlimit = time.monotonic() + 8\nwhile not (run_directory / 'continue.marker').exists():\n    if time.monotonic() > limit:\n        raise RuntimeError('test handshake timed out')\n    time.sleep(0.01)\nedges = cv2.Canny(image, 64, 128)\nsave_image('edges', edges, section='tool')\nresult = {'boundaryChecks': [{'id':'pixels_available','status':'PASS' if image.size > 0 else 'FAIL','actual':int(image.size),'threshold':1}]}\n`,parameters_json:'{}',source:algorithmContext(p).source,expected_outputs:[{id:'edges',type:'image',role:'result'}],justification:{tool:{reason:'对实际导入影像计算梯度边缘作区域诊断；画板标记保存人的意图，输出不冒充工件识别或正式验收。',expectedEvidence:[{kind:'artifact',type:'image',id:'edges'}]},parameters:[],boundaries:[{condition:'输入须包含实际像素且提问所引用的标记语意在计算期间保持一致；未验证跨图稳定性。',check:{kind:'gate',id:'pixels_available'},onFailure:'UNKNOWN'}]}},algorithmContext(p))}
 const liveBoard=h=>h.p.ensureInquiry().boards.find(b=>b.id===h.added.board.id);
 
 test('moving/collapsing a real question bubble and arranging images during Python execution does not invalidate pixels or block publication',async()=>{
@@ -49,7 +49,7 @@ test('moving/collapsing a real question bubble and arranging images during Pytho
    p.mutate('canvas_question_moved',()=>{const thread=p.data.canvasThreads.find(t=>t.id===h.thread.id);thread.x=150;thread.y=110});
    p.mutate('canvas_question_collapsed',()=>{p.data.canvasThreads.find(t=>t.id===h.thread.id).collapsed=true});
    p.updateInquiryItem(h.added.board.id,h.added.item.id,h.from({x:220,y:90,width:800,height:600}));
-   api.inquiryView.pan={x:100,y:35};api.inquiryView.zoom=.75;api.inquiryView.render();a.record('assistant','正在運算，保留畫板。');
+   api.inquiryView.pan={x:100,y:35};api.inquiryView.zoom=.75;api.inquiryView.render();a.record('assistant','正在运算，保留画板。');
   });
   const result=await h.call('run_algorithm',input(p));assert.equal(result.error,undefined);assert.equal(result.status,'SUCCEEDED');assert.ok(p.data.events.length>before);
   const run=p.data.algorithmRuns.at(-1);assert.equal(algorithmRunCurrent(p,run),true);assert.equal(run.inputImpact?.status,undefined);assert.ok(run.intentBinding);

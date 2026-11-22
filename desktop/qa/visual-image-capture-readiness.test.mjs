@@ -37,10 +37,10 @@ test('transparent unknown surfaces cannot become saved references and stale pipe
   const {api,w}=h,{project,pipelineView:view,visualSources:sources}=api;
   await api.addImages([{name:'test-04.png',dataURL:'data:image/png;base64,'+fs.readFileSync(new URL('../../reviews/2026-10-25-blind-operation/operator-packets/T01/test-04.png',import.meta.url)).toString('base64')}]);view.mount(w.document.createElement('section'));await api.go(6);w.requestAnimationFrame=()=>0;project.createPipeline({task:'gear',goal:'inspect'});await project.runPipelineImage();view.select('segment');
   const count=sources.entries.size,assets=project.ensureInquiry().assets.length,blank=w.document.createElement('canvas');
-  await assert.rejects(sources.fromElement(blank),/透明占位圖/);assert.equal(sources.entries.size,count);assert.equal(project.ensureInquiry().assets.length,assets);
+  await assert.rejects(sources.fromElement(blank),/透明占位图/);assert.equal(sources.entries.size,count);assert.equal(project.ensureInquiry().assets.length,assets);
   // Invalidate the run using the application's revision mechanism, then ask
   // for the current newly rendered placeholder rather than a detached canvas.
   project.workflow.pipelinePlan.revision++;view.render();const stale=view.canvases.find(p=>p.type==='result').canvas;
-  assert.equal(alpha(stale),0);await assert.rejects(sources.fromElement(stale),/有效運算結果/);assert.equal(alpha(stale),0);assert.equal(sources.entries.size,count);assert.equal(project.ensureInquiry().assets.length,assets);assert.deepEqual(h.errors,[]);
+  assert.equal(alpha(stale),0);await assert.rejects(sources.fromElement(stale),/有效运算结果/);assert.equal(alpha(stale),0);assert.equal(sources.entries.size,count);assert.equal(project.ensureInquiry().assets.length,assets);assert.deepEqual(h.errors,[]);
  }finally{h.close()}
 });

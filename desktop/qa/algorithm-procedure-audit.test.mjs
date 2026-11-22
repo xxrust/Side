@@ -11,9 +11,9 @@ import {agentTools,systemPrompt} from '../src/agent-contract.js';
 const root=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'..');
 const sourceImage=path.resolve(root,'../research/opencv-traditional-10-2026-10-25/assets/stuff.jpg');
 const imageBytes=await fs.readFile(sourceImage);
-const why={tool:{reason:'原圖直接用Canny找高頻邊界，輸出實際邊緣供本次線索核對，未將邊緣當作工件身份。',expectedEvidence:[{kind:'artifact',type:'image',id:'edges'}]},parameters:[],boundaries:[{condition:'需要原圖有至少一個實際邊緣像素，無邊則保留未知。',check:{kind:'gate',id:'edge_support'},onFailure:'UNKNOWN'}]};
-const code=`with procedure('inspect', name='檢查原圖邊緣', inputs={'image': image_records[0]['id']}, justification=parameters['why']) as p:
-    with step('edges', name='邊緣計算', inputs={'image': image_records[0]['id']}, parameters={'low': 30}, justification=parameters['stepWhy']) as s:
+const why={tool:{reason:'原图直接用Canny找高频边界，输出实际边缘供本次线索核对，未将边缘当作工件身份。',expectedEvidence:[{kind:'artifact',type:'image',id:'edges'}]},parameters:[],boundaries:[{condition:'需要原图有至少一个实际边缘像素，无边则保留未知。',check:{kind:'gate',id:'edge_support'},onFailure:'UNKNOWN'}]};
+const code=`with procedure('inspect', name='检查原图边缘', inputs={'image': image_records[0]['id']}, justification=parameters['why']) as p:
+    with step('edges', name='边缘计算', inputs={'image': image_records[0]['id']}, parameters={'low': 30}, justification=parameters['stepWhy']) as s:
         edges = cv2.Canny(image, 30, 90)
         save_image('edges', edges)
         check = {'id':'edge_support','status':'PASS' if np.count_nonzero(edges)>0 else 'FAIL','actual':int(np.count_nonzero(edges)),'threshold':1}
@@ -29,7 +29,7 @@ async function execute(stepWhy){
  const child=spawn(path.join(root,'runtime/python/bin/python3'),[path.join(root,'scripts/cv-runtime.py'),'--run',requestPath,dir],{cwd:dir,stdio:['ignore','pipe','pipe']});let out='',err='';child.stdout.on('data',v=>out+=v);child.stderr.on('data',v=>err+=v);const exit=await new Promise((resolve,reject)=>{child.on('close',resolve);child.on('error',reject)});assert.equal(exit,0,err);
  const report=JSON.parse(await fs.readFile(JSON.parse(out.trim()).resultFile,'utf8'));return {...report,justification:why};
 }
-function stepRationale(){return {...structuredClone(why),parameters:[{name:'low',source:'agent-proposal',reason:'30是本次顯式試算值，尚未比較其他值，不宣稱最佳；以邊緣圖核對。',verification:{kind:'artifact',type:'image',id:'edges'}}]};}
+function stepRationale(){return {...structuredClone(why),parameters:[{name:'low',source:'agent-proposal',reason:'30是本次显式试算值，尚未比较其他值，不宣称最佳；以边缘图核对。',verification:{kind:'artifact',type:'image',id:'edges'}}]};}
 
 test('real OpenCV steps retain NG separately from execution success and all triads resolve actual artifacts',async()=>{
  const run=await execute(stepRationale());assert.equal(run.status,'SUCCEEDED');assert.equal(run.procedureTrace.nodes[1].judgement,'NG');assert.equal(run.artifacts[0].traceNodeId,'edges#1');

@@ -9,7 +9,7 @@ async function harness(save){
  h.api.project.dirty=true;h.$('closeDialog').showModal();return {...h,calls};
 }
 
-for(const failure of ['原圖資產讀取失敗',new Error('磁碟寫入失敗')])test('save-and-close shows the native failure and can retry: '+String(failure),async()=>{
+for(const failure of ['原图资产读取失败',new Error('磁碟写入失败')])test('save-and-close shows the native failure and can retry: '+String(failure),async()=>{
  let fail=true;const h=await harness(()=>{if(fail)throw failure;return '/tmp/save-close-regression.agentcv';});
  try{
   await h.$('saveAndClose').onclick();

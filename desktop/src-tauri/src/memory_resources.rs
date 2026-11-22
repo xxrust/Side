@@ -53,12 +53,12 @@ pub fn retain_json(scope:&str,run:&str,artifact:&str,value:Value)->Result<Value,
     retain_payload(scope,run,artifact,"application/x-agentcv-native-facts",Payload::Json(Arc::new(value)),size,None)
 }
 fn retain_payload(scope:&str,run:&str,artifact:&str,mime:&str,payload:Payload,size:usize,digest:Option<String>)->Result<Value,String>{
-    if size > 24 * 1024 * 1024 { return Err("內存產物超過24MB".into()); }
+    if size > 24 * 1024 * 1024 { return Err("内存产物超过24MB".into()); }
     let mut r = REGISTRY.get_or_init(Default::default).lock().map_err(|e|e.to_string())?;
     if !r.groups.iter().any(|g|g==scope) { r.groups.push_back(scope.to_owned()); }
     while r.groups.len()>MAX_GROUPS || r.bytes+size>MAX_BYTES {
-        let oldest=r.groups.front().ok_or("內存產物預算不足")?.clone();
-        if oldest==scope { return Err("本工件內存產物超過保留預算".into()); }
+        let oldest=r.groups.front().ok_or("内存产物预算不足")?.clone();
+        if oldest==scope { return Err("本工件内存产物超过保留预算".into()); }
         r.groups.pop_front();
         let mut removed=0; r.blobs.retain(|_,b|{if b.scope==oldest {removed+=b.allocated_bytes;false}else{true}}); r.bytes-=removed;
     }
@@ -74,15 +74,15 @@ fn retain_payload(scope:&str,run:&str,artifact:&str,mime:&str,payload:Payload,si
 
 pub fn read(reference:&Value)->Result<Arc<Vec<u8>>,String>{
     let r=REGISTRY.get_or_init(Default::default).lock().map_err(|e|e.to_string())?;
-    let blob=reference["token"].as_str().and_then(|token|r.blobs.get(token)).ok_or("內存產物已過期，請重新執行")?;
-    if blob.reference!=*reference {return Err("內存產物身份不一致".into());}
-    match &blob.payload{Payload::Bytes(bytes)=>Ok(bytes.clone()),Payload::Json(_)=>Err("內存資源不是編碼位元組".into())}
+    let blob=reference["token"].as_str().and_then(|token|r.blobs.get(token)).ok_or("内存产物已过期，请重新执行")?;
+    if blob.reference!=*reference {return Err("内存产物身份不一致".into());}
+    match &blob.payload{Payload::Bytes(bytes)=>Ok(bytes.clone()),Payload::Json(_)=>Err("内存资源不是编码位元组".into())}
 }
 pub fn read_json(reference:&Value)->Result<Arc<Value>,String>{
     let r=REGISTRY.get_or_init(Default::default).lock().map_err(|e|e.to_string())?;
-    let blob=reference["token"].as_str().and_then(|token|r.blobs.get(token)).ok_or("內存產物已過期，請重新執行")?;
-    if blob.reference!=*reference{return Err("內存產物身份不一致".into());}
-    match &blob.payload{Payload::Json(value)=>Ok(value.clone()),Payload::Bytes(_)=>Err("內存資源不是原生結果樹".into())}
+    let blob=reference["token"].as_str().and_then(|token|r.blobs.get(token)).ok_or("内存产物已过期，请重新执行")?;
+    if blob.reference!=*reference{return Err("内存产物身份不一致".into());}
+    match &blob.payload{Payload::Json(value)=>Ok(value.clone()),Payload::Bytes(_)=>Err("内存资源不是原生结果树".into())}
 }
 
 pub fn url(reference:&Value)->String {

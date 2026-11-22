@@ -22,21 +22,21 @@ export class ProgramFlowMap {
  }
  _surface(expanded){
   const element=document.createElement('div');element.className='program-flow-map-surface';
-  const toolbar=document.createElement('div');toolbar.className='program-flow-map-toolbar';toolbar.setAttribute('role','toolbar');toolbar.setAttribute('aria-label','流程圖檢視');
+  const toolbar=document.createElement('div');toolbar.className='program-flow-map-toolbar';toolbar.setAttribute('role','toolbar');toolbar.setAttribute('aria-label','流程图检视');
   const viewport=document.createElement('div');viewport.className='program-flow-map-viewport';
-  const canvas=svg('svg',{'aria-label':'程式執行流程圖',role:'group'});const defs=svg('defs');const markerId=`program-flow-arrow-${++serial}`;
+  const canvas=svg('svg',{'aria-label':'程序执行流程图',role:'group'});const defs=svg('defs');const markerId=`program-flow-arrow-${++serial}`;
   const marker=svg('marker',{id:markerId,viewBox:'0 0 10 10',refX:9,refY:5,markerWidth:6,markerHeight:6,orient:'auto-start-reverse'});marker.append(svg('path',{d:'M 0 0 L 10 5 L 0 10 z',fill:'currentColor'}));defs.append(marker);
   const world=svg('g');canvas.append(defs,world);viewport.append(canvas);
-  const empty=document.createElement('div');empty.className='program-flow-map-empty';empty.textContent='此運算尚無流程紀錄';viewport.append(empty);
+  const empty=document.createElement('div');empty.className='program-flow-map-empty';empty.textContent='此运算尚无流程记录';viewport.append(empty);
   const legend=document.createElement('div');legend.className='program-flow-map-legend';legend.hidden=true;
-  for(const [symbol,label]of [['▧','圖像輸入／固定參考'],['▥','目的節點（可展開）'],['◇','一次決策；條件在分支上'],['▰','產品分類出口'],['⬡','系統故障出口'],['→','資料／前提傳遞'],['⇢','條件／分類路徑'],['▱','包含框，不代表先後'],['✓','已執行；粗線為本件已記錄'],['○','僅宣告；細線未記錄執行'],['NG','產品品質標記，與執行底色分開']]){const item=document.createElement('div');item.className='flow-grammar-key';item.textContent=symbol+'　'+label;legend.append(item);}
-  for(const [key,label] of [['not-found','執行成功；未找到目標'],['fault','執行故障'],['not-selected','本件未選此分支'],['declared','僅宣告，未執行'],['unknown','尚無執行狀態'],['succeeded','執行成功'],['running','執行中'],['skipped','已略過']]){const item=document.createElement('span');item.className=`program-flow-map-legend-item state-${key}`;item.textContent=label;legend.append(item);}
+  for(const [symbol,label]of [['▧','图像输入／固定参考'],['▥','目的节点（可展开）'],['◇','一次决策；条件在分支上'],['▰','产品分类出口'],['⬡','系统故障出口'],['→','资料／前提传递'],['⇢','条件／分类路径'],['▱','包含框，不代表先后'],['✓','已执行；粗线为本件已记录'],['○','仅宣告；细线未记录执行'],['NG','产品品质标记，与执行底色分开']]){const item=document.createElement('div');item.className='flow-grammar-key';item.textContent=symbol+'　'+label;legend.append(item);}
+  for(const [key,label] of [['not-found','执行成功；未找到目标'],['fault','执行故障'],['not-selected','本件未选此分支'],['declared','仅宣告，未执行'],['unknown','尚无执行状态'],['succeeded','执行成功'],['running','执行中'],['skipped','已略过'],['disabled','已屏蔽（测试变灰）']]){const item=document.createElement('span');item.className=`program-flow-map-legend-item state-${key}`;item.textContent=label;legend.append(item);}
   const surface={element,viewport,canvas,world,empty,legend,markerId,camera:{x:0,y:0,scale:1},needsFit:true,expanded,drag:null};
   const button=(icon,label,action)=>{const b=iconButton(document.createElement('button'),icon,label);b.type='button';b.addEventListener('click',action);toolbar.append(b);return b;};
-  button('zoom-out','縮小流程圖',()=>this._zoom(surface,1/1.25));button('zoom-in','放大流程圖',()=>this._zoom(surface,1.25));
-  button('fit','全圖適配',()=>this._fit(surface));button('fit-selected','定位選中步驟',()=>this._focus(surface));
-  button(expanded?'close':'fullscreen',expanded?'關閉大流程圖':'放大看全圖',()=>expanded?this.collapse():this.expand());
-  const help=button('help','顯示狀態圖例',()=>{legend.hidden=!legend.hidden;help.setAttribute('aria-expanded',String(!legend.hidden));});help.setAttribute('aria-expanded','false');
+  button('zoom-out','缩小流程图',()=>this._zoom(surface,1/1.25));button('zoom-in','放大流程图',()=>this._zoom(surface,1.25));
+  button('fit','全图适配',()=>this._fit(surface));button('fit-selected','定位选中步骤',()=>this._focus(surface));
+  button(expanded?'close':'fullscreen',expanded?'关闭大流程图':'放大看全图',()=>expanded?this.collapse():this.expand());
+  const help=button('help','显示状态图例',()=>{legend.hidden=!legend.hidden;help.setAttribute('aria-expanded',String(!legend.hidden));});help.setAttribute('aria-expanded','false');
   element.append(toolbar,viewport,legend);
   canvas.addEventListener('wheel',event=>{event.preventDefault();const rect=canvas.getBoundingClientRect();this._zoom(surface,Math.exp(-event.deltaY*.0015),{x:event.clientX-rect.left,y:event.clientY-rect.top});},{passive:false});
   canvas.addEventListener('pointerdown',event=>{if(event.button!==0||event.target.closest('[data-program-node]'))return;surface.suppressBlankClick=false;surface.drag={id:event.pointerId,x:event.clientX,y:event.clientY,camera:copyCamera(surface.camera)};canvas.setPointerCapture?.(event.pointerId);viewport.classList.add('is-panning');});
@@ -52,7 +52,7 @@ export class ProgramFlowMap {
   if(this.disposed)return Promise.resolve();
   const nextRun=runId??flow?.nodes?.[0]?.runId??'empty';
   const key=JSON.stringify([nextRun,programFlowLayoutKey(flow)]);
-  const metadata=JSON.stringify([(flow?.nodes||[]).map(({id,title,status,judgement,error,reason,imageIds,durationMs,durationScope,timingPrevious,timingUnitId})=>[id,title,status,judgement,Boolean(error),reason,imageIds,durationMs,durationScope,timingPrevious,timingUnitId]),(flow?.edges||[]).map(e=>[e.id,e.label,e.executed])]),changedMetadata=metadata!==this.metadataKey;this.metadataKey=metadata;this.flow=flow;
+  const metadata=JSON.stringify([(flow?.nodes||[]).map(({id,title,status,disabled,judgement,error,reason,imageIds,durationMs,durationScope,timingPrevious,timingUnitId})=>[id,title,status,Boolean(disabled),judgement,Boolean(error),reason,imageIds,durationMs,durationScope,timingPrevious,timingUnitId]),(flow?.edges||[]).map(e=>[e.id,e.label,e.executed])]),changedMetadata=metadata!==this.metadataKey;this.metadataKey=metadata;this.flow=flow;
   this.selectedId=selectedId;
   if(nextRun===this.runId&&key===this.layoutKey){if(changedMetadata&&this.geometry){this._render(this.main);if(this.expanded)this._render(this.expanded);}else this._selection();return this.ready;}
   if(this.runId!==null&&!this.main.needsFit)this.cameras.set(this.runId,copyCamera(this.main.camera));
@@ -66,7 +66,7 @@ export class ProgramFlowMap {
    if(import.meta.env?.VITE_INSPECTION_QA==='1')globalThis.AgentCVDesktop?.qaExecutionPhase?.('flow-layout-ready');
    if(this.disposed||version!==this.version)return;
    this.geometry=geometry;this._render(this.main);if(this.expanded)this._layoutExpanded();
-  }).catch(error=>{this.cache.delete(key);if(this.disposed||version!==this.version)return;this.geometry=null;this._render(this.main);this.main.empty.textContent='流程圖暫時無法排列';this.onError(error);});
+  }).catch(error=>{this.cache.delete(key);if(this.disposed||version!==this.version)return;this.geometry=null;this._render(this.main);this.main.empty.textContent='流程图暂时无法排列';this.onError(error);});
   return this.ready;
  }
  _layoutExpanded(){
@@ -89,22 +89,22 @@ export class ProgramFlowMap {
   const byId=new Map((this.flow?.nodes||[]).map(node=>[node.id,node]));
   const edgeMetadata=new Map((this.flow?.edges||[]).map(edge=>[edge.id,edge])),positions=new Map(allNodes.map(node=>[node.id,node]));
   const drawNode=(node,isGroup)=>{
-   node={...node,...byId.get(node.id),title:byId.get(node.id)?.title};const state=flowExecutionState(node),timing=flowNodeTiming(node),quality=['OK','NG','UNKNOWN'].includes(node.judgement)?node.judgement:null;
-   const signature=JSON.stringify([this.version,isGroup,node.id,node.x,node.y,node.width,node.height,node.title,node.kind,node.status,state,timing,quality,node.reason,node.imageIds?.[0]]);
+   node={...node,...byId.get(node.id),title:byId.get(node.id)?.title};const state=flowExecutionState(node),timing=flowNodeTiming(node),quality=['OK','NG','UNKNOWN'].includes(node.judgement)?node.judgement:null,disabled=node.status==='DISABLED'||node.disabled===true;
+   const signature=JSON.stringify([this.version,isGroup,node.id,node.x,node.y,node.width,node.height,node.title,node.kind,node.status,disabled,state,timing,quality,node.reason,node.imageIds?.[0]]);
    const previous=previousNodes.get(node.id);
    if(previous?.signature===signature&&!previous.failed){previous.group.setAttribute('aria-current',node.id===this.selectedId?'step':'false');children.push(previous.group);nextNodes.set(node.id,previous);if(previous.preview)surface.previewLoads.push(previous.preview);return;}
-   const group=svg('g',{class:`program-flow-map-node ${isGroup?'is-group':''} state-${state.key} kind-${node.kind}`,transform:`translate(${node.x} ${node.y})`,role:'button',tabindex:0,'data-program-node':node.id,'data-state':state.key,'data-status':node.status||'UNKNOWN','aria-label':`${node.title||'未命名步驟'}，${state.label}`,'aria-current':node.id===this.selectedId?'step':'false'});
+   const group=svg('g',{class:`program-flow-map-node ${isGroup?'is-group':''} state-${state.key} kind-${node.kind}`,transform:`translate(${node.x} ${node.y})`,role:'button',tabindex:0,'data-program-node':node.id,'data-state':state.key,'data-status':node.status||'UNKNOWN','aria-label':`${node.title||'未命名步骤'}，${state.label}`,'aria-current':node.id===this.selectedId?'step':'false'});
    const entry={signature,group};nextNodes.set(node.id,entry);
    const visual=flowVisual(node),w=node.width,h=node.height;
    group.setAttribute('data-shape',isGroup?'container':visual.shape);
-   group.setAttribute('aria-label',`${visual.label} · ${node.title||'未命名步驟'}，${state.label}`);
+   group.setAttribute('aria-label',`${visual.label} · ${node.title||'未命名步骤'}，${state.label}`);
    if(isGroup){group.append(svg('rect',{width:w,height:h,rx:14,class:'program-flow-map-group-background'}));group.append(svg('rect',{class:'program-flow-map-group-header',width:w,height:Math.min(56,h),rx:10}));}
    else group.append(svg('path',{d:flowShapePath(visual.shape,w,h),class:'flow-node-silhouette'}));
    if(!isGroup&&visual.shape==='subprocess')group.append(svg('path',{d:`M 9 0 V ${h} M ${w-9} 0 V ${h}`,class:'flow-subprocess-rails'}));
    const isImage=!isGroup&&visual.shape==='image',isDiamond=!isGroup&&visual.shape==='diamond';
    let headingY=isGroup?21:isImage?h-22:h/2-((timing||quality)?7:0),titleX=w/2,titleWidth=w-(isDiamond?100:42);
    if(isGroup){titleX=32;titleWidth=w-68;}
-   const title=String(node.title||'未命名步驟'),text=svg('text',{x:titleX,y:headingY,'dominant-baseline':'middle','text-anchor':isGroup?'start':'middle'});
+   const title=String(node.title||'未命名步骤'),text=svg('text',{x:titleX,y:headingY,'dominant-baseline':'middle','text-anchor':isGroup?'start':'middle'});
    const lines=this._nameLines(title,Math.max(30,titleWidth),isGroup||isImage?1:2);
    for(let i=0;i<lines.length;i++){const line=svg('tspan',{x:titleX,y:headingY+(i-(lines.length-1)/2)*20});line.textContent=lines[i];text.append(line);}
    const stateX=isGroup?14:isDiamond?w/2:w-15,stateY=isGroup?23:isImage?h-17:isDiamond?18:17;
@@ -113,15 +113,16 @@ export class ProgramFlowMap {
     const frame=svg('rect',{x:14,y:12,width:w-28,height:h-48,rx:4,class:'flow-image-well'});group.append(frame);
     const label=svg('text',{x:23,y:31,class:'flow-image-role'});label.textContent=visual.label;group.append(label);
     const imageId=node.imageIds?.[0];
-    if(imageId&&this.loadImagePreview){const version=this.version;surface.previewLoads.push(entry.preview=Promise.resolve().then(()=>this.loadImagePreview(imageId)).then(value=>{if(this.disposed||version!==this.version||!group.isConnected)return;const url=value?.dataURL;if(!url||!/^data:image\//.test(url)){entry.failed=true;return;}const picture=svg('image',{href:url,x:14,y:12,width:w-28,height:h-48,preserveAspectRatio:'xMidYMid meet','data-image-id':imageId});group.insertBefore(picture,label);label.setAttribute('y','10');label.setAttribute('class','flow-image-role loaded');}).catch(()=>{entry.failed=true;if(group.isConnected){label.textContent=visual.label+' · 預覽未就緒';}}));}
+    if(imageId&&this.loadImagePreview){const version=this.version;surface.previewLoads.push(entry.preview=Promise.resolve().then(()=>this.loadImagePreview(imageId)).then(value=>{if(this.disposed||version!==this.version||!group.isConnected)return;const url=value?.dataURL;if(!url||!/^data:image\//.test(url)){entry.failed=true;return;}const picture=svg('image',{href:url,x:14,y:12,width:w-28,height:h-48,preserveAspectRatio:'xMidYMid meet','data-image-id':imageId});group.insertBefore(picture,label);label.setAttribute('y','10');label.setAttribute('class','flow-image-role loaded');}).catch(()=>{entry.failed=true;if(group.isConnected){label.textContent=visual.label+' · 预览未就绪';}}));}
    }
    if(!isGroup&&visual.shape==='subprocess'){const expand=svg('text',{x:w/2,y:h-9,'text-anchor':'middle',class:'flow-expand-mark'});expand.textContent='⊞';group.append(expand);}
    const footerY=isGroup?42:visual.shape==='subprocess'?h-24:h-10;
    if(timing){const elapsed=svg('text',{x:isGroup?32:quality?w/2-15:w/2,y:footerY,'text-anchor':isGroup?'start':'middle',class:'flow-node-duration','data-duration-ms':timing.durationMs});elapsed.textContent=timing.label;const detail=svg('title');detail.textContent=timing.description;elapsed.append(detail);group.append(elapsed);}
-   if(quality){const badge=svg('text',{x:timing?w-25:w/2,y:footerY,'text-anchor':'middle',class:'flow-quality-mark quality-'+quality.toLowerCase(),'data-quality':quality});badge.textContent=quality;const detail=svg('title');detail.textContent='產品判定：'+quality+'；不代表程式執行故障';badge.append(detail);group.append(badge);}
-   const tooltip=svg('title');tooltip.textContent=`${visual.label} · ${title} · ${state.label}${quality?' · 產品 '+quality:''}${timing?' · '+timing.label+'（'+timing.description+'）':''}${node.reason?' · '+node.reason:''}`;group.append(text,tooltip);
+   else if(disabled&&!isImage){const masked=svg('text',{x:isGroup?32:w/2,y:footerY,'text-anchor':isGroup?'start':'middle',class:'flow-node-disabled-badge'});masked.textContent='已屏蔽（测试）';group.append(masked);}
+   if(quality){const badge=svg('text',{x:timing?w-25:w/2,y:footerY,'text-anchor':'middle',class:'flow-quality-mark quality-'+quality.toLowerCase(),'data-quality':quality});badge.textContent=quality;const detail=svg('title');detail.textContent='产品判定：'+quality+'；不代表程序执行故障';badge.append(detail);group.append(badge);}
+   const tooltip=svg('title');tooltip.textContent=`${visual.label} · ${title} · ${state.label}${quality?' · 产品 '+quality:''}${timing?' · '+timing.label+'（'+timing.description+'）':''}${node.reason?' · '+node.reason:''}`;group.append(text,tooltip);
    const select=()=>{const id=node.id;if(surface.expanded)this.collapse();this.onSelect(id);};
-   group.addEventListener('click',event=>{event.stopPropagation();if(event.target.classList?.contains('program-flow-map-group-background')){if(!surface.expanded)this.expand();return;}if(!surface.expanded){select();return;}this.selectedId=node.id;this._selection();if(!surface.summary){surface.summary=document.createElement('div');surface.summary.className='program-flow-map-summary';surface.element.append(surface.summary);}surface.summary.textContent=title+' · '+state.label+'　｜　雙擊進入節點畫板';});
+   group.addEventListener('click',event=>{event.stopPropagation();if(event.target.classList?.contains('program-flow-map-group-background')){if(!surface.expanded)this.expand();return;}if(!surface.expanded){select();return;}this.selectedId=node.id;this._selection();if(!surface.summary){surface.summary=document.createElement('div');surface.summary.className='program-flow-map-summary';surface.element.append(surface.summary);}surface.summary.textContent=title+' · '+state.label+'　｜　双击进入节点画板';});
    group.addEventListener('contextmenu',event=>this.onContextMenu(node.id,event));
    group.addEventListener('dblclick',event=>{event.stopPropagation();event.preventDefault();if(surface.expanded)select();});
    group.addEventListener('keydown',event=>{if(event.key==='Enter'||event.key===' '){event.preventDefault();event.stopPropagation();select();}});
@@ -136,17 +137,18 @@ export class ProgramFlowMap {
    const meta=edgeMetadata.get(edge.id)||edge,meaning=flowEdgeVisual(meta,byId.get(edge.from),byId.get(edge.to));
    // Reused free labels still reserve their box for later labels. Changing
    // any label invalidates the shared placement context above.
-   let labelBox=null;const signature=JSON.stringify([this.version,meta.label,meta.executed,meaning,byId.get(edge.from)?.title,byId.get(edge.to)?.title]);
+   const edgeDisabled=Boolean(byId.get(edge.from)?.disabled||byId.get(edge.from)?.status==='DISABLED'||byId.get(edge.to)?.disabled||byId.get(edge.to)?.status==='DISABLED');
+   let labelBox=null;const signature=JSON.stringify([this.version,meta.label,meta.executed,edgeDisabled,meaning,byId.get(edge.from)?.title,byId.get(edge.to)?.title]);
    const previous=previousEdges.get(edge.id);
    if(previous?.signature===signature){children.push(...previous.children);if(previous.labelBox)usedLabels.push(previous.labelBox);nextEdges.set(edge.id,previous);continue;}
    const firstChild=children.length;
    const source=positions.get(edge.from),target=positions.get(edge.to),points=edge.points.map(p=>({...p}));
    if(!groups.has(edge.from))points[0]=flowAnchor(source,points[0],points[1]);
    if(!groups.has(edge.to))points[points.length-1]=flowAnchor(target,points.at(-1),points.at(-2));
-   const path=svg('path',{class:'program-flow-map-edge edge-'+meaning.kind+(meta.executed===true?' is-executed':meta.executed===false?' is-declared':''),'data-program-edge':edge.id,'data-edge-kind':meaning.kind,'data-from':edge.from,'data-to':edge.to,d:points.map((p,i)=>`${i?'L':'M'} ${p.x} ${p.y}`).join(' '),'marker-end':`url(#${surface.markerId})`,role:'img','aria-label':`${byId.get(edge.from)?.title} → ${byId.get(edge.to)?.title} · ${meaning.label} · ${meta.label||''} · ${meta.executed?'本件已有紀錄':'未記錄執行'}`});
+   const path=svg('path',{class:'program-flow-map-edge edge-'+meaning.kind+(edgeDisabled?' is-disabled':meta.executed===true?' is-executed':meta.executed===false?' is-declared':''),'data-program-edge':edge.id,'data-edge-kind':meaning.kind,'data-from':edge.from,'data-to':edge.to,d:points.map((p,i)=>`${i?'L':'M'} ${p.x} ${p.y}`).join(' '),'marker-end':`url(#${surface.markerId})`,role:'img','aria-label':`${byId.get(edge.from)?.title} → ${byId.get(edge.to)?.title} · ${meaning.label} · ${meta.label||''} · ${edgeDisabled?'已屏蔽支路':meta.executed?'本件已有记录':'未记录执行'}`});
    const tip=svg('title');tip.textContent=path.getAttribute('aria-label');path.append(tip);children.push(path);
    for(const p of [points[0],points.at(-1)])children.push(svg('circle',{cx:p.x,cy:p.y,r:2.5,class:'flow-port edge-'+meaning.kind}));
-   if(meta.label){const reserved=edge.labelLayout,position=reserved?{x:reserved.x+4,y:reserved.y+13}:labelPosition(edge,meta.label);if(position){labelBox=position.box||null;const label=svg('text',{x:position.x,y:position.y,class:'program-flow-map-edge-label','data-edge-label':edge.id});if(reserved){reserved.lines.forEach((value,i)=>{const line=svg('tspan',{x:position.x,y:position.y+i*15});line.textContent=value;label.append(line);});}else label.textContent=meta.label.length>24?meta.label.slice(0,23)+'…':meta.label;const title=svg('title');title.textContent=meta.label+(meta.executed?' · 本件已有紀錄':' · 方案宣告');label.append(title);children.push(label);}}
+   if(meta.label){const reserved=edge.labelLayout,position=reserved?{x:reserved.x+4,y:reserved.y+13}:labelPosition(edge,meta.label);if(position){labelBox=position.box||null;const label=svg('text',{x:position.x,y:position.y,class:'program-flow-map-edge-label','data-edge-label':edge.id});if(reserved){reserved.lines.forEach((value,i)=>{const line=svg('tspan',{x:position.x,y:position.y+i*15});line.textContent=value;label.append(line);});}else label.textContent=meta.label.length>24?meta.label.slice(0,23)+'…':meta.label;const title=svg('title');title.textContent=meta.label+(meta.executed?' · 本件已有记录':' · 方案宣告');label.append(title);children.push(label);}}
    nextEdges.set(edge.id,{signature,labelBox,children:children.slice(firstChild)});
   }
   for(const node of allNodes)if(!groups.has(node.id))drawNode(node,false);
@@ -203,20 +205,20 @@ export class ProgramFlowMap {
  fit(){this._fit(this.expanded||this.main);}
  async captureImage(){
   await this.ready;const surface=this.expanded||this.main;await surface.layoutReady;await Promise.all(surface.previewLoads||[]);
-  const geometry=surface.geometry||this.geometry;if(!geometry)throw Error('流程圖尚未完成排列');
+  const geometry=surface.geometry||this.geometry;if(!geometry)throw Error('流程图尚未完成排列');
   const clone=surface.canvas.cloneNode(true),originals=[surface.canvas,...surface.canvas.querySelectorAll('*')],copies=[clone,...clone.querySelectorAll('*')];
   const properties=['fill','fill-opacity','stroke','stroke-width','stroke-dasharray','stroke-opacity','stroke-linejoin','paint-order','opacity','color','font-family','font-size','font-weight','text-anchor','dominant-baseline'];
   originals.forEach((node,index)=>{const style=getComputedStyle(node);for(const key of properties)copies[index].style.setProperty(key,style.getPropertyValue(key));});
   clone.children[1].removeAttribute('transform');const width=Math.ceil(geometry.width+32),height=Math.ceil(geometry.height+32),scale=Math.min(1.5,2400/Math.max(width,height));
   clone.setAttribute('viewBox',`-16 -16 ${width} ${height}`);clone.setAttribute('width',width);clone.setAttribute('height',height);clone.style.width=width+'px';clone.style.height=height+'px';
   const url=URL.createObjectURL(new Blob([new XMLSerializer().serializeToString(clone)],{type:'image/svg+xml'}));
-  try{const image=new Image();image.src=url;await image.decode();const output=document.createElement('canvas');output.width=Math.max(1,Math.round(width*scale));output.height=Math.max(1,Math.round(height*scale));const ctx=output.getContext('2d');ctx.fillStyle='#10222b';ctx.fillRect(0,0,output.width,output.height);ctx.drawImage(image,0,0,output.width,output.height);return {dataURL:output.toDataURL('image/png'),label:'本輪引用的流程圖',width:output.width,height:output.height};}finally{URL.revokeObjectURL(url);}
+  try{const image=new Image();image.src=url;await image.decode();const output=document.createElement('canvas');output.width=Math.max(1,Math.round(width*scale));output.height=Math.max(1,Math.round(height*scale));const ctx=output.getContext('2d');ctx.fillStyle='#10222b';ctx.fillRect(0,0,output.width,output.height);ctx.drawImage(image,0,0,output.width,output.height);return {dataURL:output.toDataURL('image/png'),label:'本轮引用的流程图',width:output.width,height:output.height};}finally{URL.revokeObjectURL(url);}
  }
  zoomBy(factor){this._zoom(this.expanded||this.main,factor);}
  focusSelected(){this._focus(this.expanded||this.main);}
  expand(){
   if(this.expanded||this.disposed)return;
-  this.returnFocus=document.activeElement;const dialog=document.createElement('dialog');dialog.className='program-flow-map-dialog';dialog.setAttribute('aria-label','完整程式流程圖');
+  this.returnFocus=document.activeElement;const dialog=document.createElement('dialog');dialog.className='program-flow-map-dialog';dialog.setAttribute('aria-label','完整程序流程图');
   const surface=this._surface(true);surface.runId=this.runId;const saved=this.expandedCameras.get(surface.runId);if(saved){surface.camera=copyCamera(saved);surface.needsFit=false;}this.expanded=surface;this.dialog=dialog;dialog.append(surface.element);document.body.append(dialog);
   dialog.addEventListener('cancel',event=>{event.preventDefault();event.stopPropagation();this.collapse();});dialog.addEventListener('keydown',event=>{if(event.key==='Escape'){event.preventDefault();event.stopPropagation();this.collapse();}});
   dialog.addEventListener('click',event=>{if(event.target===dialog)this.collapse();});

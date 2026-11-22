@@ -35,24 +35,24 @@ const independent=tool=>/^(get_|read_|show_|verify_)/.test(tool)||['search_visua
 export const refreshesAgentInputs=tool=>['get_context','get_project_understanding','get_visual_context','get_canvas_project_context','get_algorithm_context','get_edge_search_context'].includes(tool);
 export function assessAgentChanges(before,after,{tool='',args={}}={}){
  const changes=[],add=(category,path,reason)=>changes.push({category,path,reason});
- if((!before&&!independent(tool))||(before&&before.epoch!==after.epoch))add('project','epoch','專案已切換，舊問題不能套用到新專案');
+ if((!before&&!independent(tool))||(before&&before.epoch!==after.epoch))add('project','epoch','项目已切换，旧问题不能套用到新项目');
  if(before&&before.epoch===after.epoch&&!independent(tool)){
   const imageIds=args.image_ids||args.source?.images?.map(i=>i.imageId)||(args.image_id?[args.image_id]:null),scope=imageIds?.length?new Set(imageIds):null;
   const images=x=>(x.images||[]).filter(i=>!scope||scope.has(i.id));const a=images(before),b=images(after);
-  if(a.length!==b.length||a.some(i=>{const j=b.find(j=>j.id===i.id);return !j||i.sha256!==j.sha256||i.pixels!==j.pixels||i.width!==j.width||i.height!==j.height}))add('image','images','計算輸入的原圖、像素或解析度已改變');
-  if(!scope&&before.activeImageId!==after.activeImageId)add('image-selection','activeImageId','目前工作圖已切換；請指定 image_id / image_ids 或重新取得上下文');
-  const categories=[['profiles','calibration','成像配置或標定已改變'],['targets','roi','工件定義或 ROI 已改變'],['understanding','meaning','共同理解中的檢測含義已改變'],['relations','relations','檢測對象的關係已改變'],['references','references','引用資料已改變']];
-  if(tool!=='run_algorithm')categories.push(['plan','parameters','算法方案或參數已改變'],['checks','specification','判定規格已改變']);
+  if(a.length!==b.length||a.some(i=>{const j=b.find(j=>j.id===i.id);return !j||i.sha256!==j.sha256||i.pixels!==j.pixels||i.width!==j.width||i.height!==j.height}))add('image','images','计算输入的原图、像素或解析度已改变');
+  if(!scope&&before.activeImageId!==after.activeImageId)add('image-selection','activeImageId','目前工作图已切换；请指定 image_id / image_ids 或重新取得上下文');
+  const categories=[['profiles','calibration','成像配置或标定已改变'],['targets','roi','工件定义或 ROI 已改变'],['understanding','meaning','共同理解中的检测含义已改变'],['relations','relations','检测对象的关系已改变'],['references','references','引用资料已改变']];
+  if(tool!=='run_algorithm')categories.push(['plan','parameters','算法方案或参数已改变'],['checks','specification','判定规格已改变']);
   for(const [field,category,reason]of categories)if(before[field]!==after[field])add(category,field,reason);
-  if(!after.boardExists)add('board','boardId','發問來源畫板已移除');
-  if(before.projectSpaces!==after.projectSpaces)add('canvas-project','projectSpaces','畫板圖像源、參考文字或資料適用關係已改變');
-  for(const item of before.marks||[]){const next=after.marks.find(i=>i.id===item.id);if(!next||next.assetId!==item.assetId)add('board-source',`items.${item.id}`,'問題引用的圖像物件已移除或替換');else{if(item.annotations!==next.annotations)add('annotation',`items.${item.id}.annotations`,'問題引用的標記形狀、範圍或說明已改變');if(item.tools!==next.tools)add('geometry',`items.${item.id}.geometryTools`,'問題引用的實算工具 ROI、參數或候選選擇已改變');}}
-  for(const item of before.assets||[]){const next=after.assets.find(i=>i.id===item.id);if(!next||item.pixels!==next.pixels||item.width!==next.width||item.height!==next.height||stable(item.source)!==stable(next.source))add('board-pixels',`assets.${item.assetId}`,'問題引用圖像的實際像素或來源綁定已改變');}
-  if(before.boardRelations!==after.boardRelations)add('board-relations','boardRelations','問題引用的連線關係或距離定義已改變');
+  if(!after.boardExists)add('board','boardId','发问来源画板已移除');
+  if(before.projectSpaces!==after.projectSpaces)add('canvas-project','projectSpaces','画板图像源、参考文字或资料适用关系已改变');
+  for(const item of before.marks||[]){const next=after.marks.find(i=>i.id===item.id);if(!next||next.assetId!==item.assetId)add('board-source',`items.${item.id}`,'问题引用的图像对象已移除或替换');else{if(item.annotations!==next.annotations)add('annotation',`items.${item.id}.annotations`,'问题引用的标记形状、范围或说明已改变');if(item.tools!==next.tools)add('geometry',`items.${item.id}.geometryTools`,'问题引用的实算工具 ROI、参数或候选选择已改变');}}
+  for(const item of before.assets||[]){const next=after.assets.find(i=>i.id===item.id);if(!next||item.pixels!==next.pixels||item.width!==next.width||item.height!==next.height||stable(item.source)!==stable(next.source))add('board-pixels',`assets.${item.assetId}`,'问题引用图像的实际像素或来源绑定已改变');}
+  if(before.boardRelations!==after.boardRelations)add('board-relations','boardRelations','问题引用的连线关系或距离定义已改变');
  }
- return {affected:changes.length>0,changes,ignored:!changes.length&&before?.observedEvents!==after.observedEvents?[{category:'unrelated-or-presentation',reason:independent(tool)?'此工具只讀取或展示明確來源，不覆寫計算輸入；由來源綁定另外核對。':'已核對本工具輸入；新增事件未改變相關原圖、ROI、參數或引用意圖，可以繼續。'}]:[],policy:'按工具輸入依賴核對；對話框位置、收合、圖片排版、視野縮放及聊天紀錄不參與計算失效判斷'};
+ return {affected:changes.length>0,changes,ignored:!changes.length&&before?.observedEvents!==after.observedEvents?[{category:'unrelated-or-presentation',reason:independent(tool)?'此工具只读取或展示明确来源，不覆写计算输入；由来源绑定另外核对。':'已核对本工具输入；新增事件未改变相关原图、ROI、参数或引用意图，可以继续。'}]:[],policy:'按工具输入依赖核对；对话框位置、收合、图片排版、视野缩放及聊天记录不参与计算失效判断'};
 }
-export function assertAgentInputs(before,after,options){const impact=assessAgentChanges(before,after,options);if(impact.affected){const error=Error('計算依據已改變：'+impact.changes.map(c=>c.reason).join('；')+'。請先取得新狀態並核對受影響輸入後重試。');error.code='AGENT_INPUT_CHANGED';error.retryable=true;error.details=impact;error.errors=impact.changes.map(c=>({code:'AGENT_INPUT_CHANGED',path:c.path,message:c.reason,hint:'只刷新並核對受影響的原圖、ROI、參數或意圖，再用新的輸入執行；不必重開對話。'}));throw error;}return impact;}
+export function assertAgentInputs(before,after,options){const impact=assessAgentChanges(before,after,options);if(impact.affected){const error=Error('计算依据已改变：'+impact.changes.map(c=>c.reason).join('；')+'。请先取得新状态并核对受影响输入后重试。');error.code='AGENT_INPUT_CHANGED';error.retryable=true;error.details=impact;error.errors=impact.changes.map(c=>({code:'AGENT_INPUT_CHANGED',path:c.path,message:c.reason,hint:'只刷新并核对受影响的原图、ROI、参数或意图，再用新的输入执行；不必重开对话。'}));throw error;}return impact;}
 
 export function captureBoardIntent(project,scope){const state=captureAgentInputs(project,scope);return {scope,snapshot:stable({boardId:state.boardId,boardExists:state.boardExists,marks:state.marks,boardRelations:state.boardRelations,assets:state.assets.map(({pixels,...asset})=>asset)})};}
 

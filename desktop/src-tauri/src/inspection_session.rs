@@ -117,6 +117,18 @@ impl Graph {
         false
     }
 
+    fn is_disabled(&self, id: &str) -> bool {
+        let mut current = self.by_id.get(id).map(|i| &self.nodes[*i]);
+        let mut seen = BTreeSet::new();
+        while let Some(node) = current {
+            let Some(cid) = node["id"].as_str() else { break; };
+            if !seen.insert(cid) { break; }
+            if node["disabled"].as_bool() == Some(true) { return true; }
+            current = node["parentId"].as_str().filter(|s| !s.is_empty()).and_then(|p| self.by_id.get(p).map(|i| &self.nodes[*i]));
+        }
+        false
+    }
+
     pub fn aggregate(&self, states: &mut BTreeMap<String, Value>) {
         fn visit(graph: &Graph, id: &str, states: &mut BTreeMap<String, Value>, done: &mut BTreeSet<String>) -> String {
             let Some(own) = states.get(id) else { return "PENDING".into(); };
@@ -125,7 +137,7 @@ impl Graph {
             states.get_mut(id).unwrap()["ownStatus"] = json!(own_status);
             let mut observed = Vec::new();
             for child in &graph.children[id] {
-                if states.get(child).is_some_and(|s| s["status"] == "SKIPPED" && s["reason"] == "BRANCH_NOT_SELECTED") { continue; }
+                if states.get(child).is_some_and(|s| s["status"] == "SKIPPED" && matches!(s["reason"].as_str(), Some("BRANCH_NOT_SELECTED" | "NODE_DISABLED"))) { continue; }
                 observed.push((child, visit(graph, child, states, done)));
             }
             let alternatives = list(&graph.nodes[graph.by_id[id]]["prerequisites"]["anyOf"]);
@@ -167,6 +179,18 @@ impl Graph {
         let mut rows = Vec::new(); let mut run_rows = Vec::new();
         for id in &self.order {
             let node = &self.nodes[self.by_id[id]];
+            if cancelled() {
+                let state = json!({"nodeId":id,"status":"SKIPPED","reason":"CANCELLED"});
+                rows.push(id.clone()); states.insert(id.clone(), state);
+                publish(&json!({"phase":"node-completed","nodeId":id,"state":states[id]}));
+                continue;
+            }
+            if self.is_disabled(id) {
+                let state = json!({"nodeId":id,"status":"SKIPPED","reason":"NODE_DISABLED"});
+                rows.push(id.clone()); states.insert(id.clone(), state);
+                publish(&json!({"phase":"node-completed","nodeId":id,"state":states[id]}));
+                continue;
+            }
             let mut blocked = Vec::new();
             let condition = &node["when"];
             let selected = condition["nodeId"].as_str().map(|source| self.prerequisite(source, id, &mut states, &runs));
@@ -179,8 +203,10 @@ impl Graph {
             }
             let alternative_ready = alternatives.is_empty() || alternatives.iter().any(|source|
                 self.prerequisite(source.as_str().unwrap(), id, &mut states, &runs) == "VALID");
-            let reason = if cancelled() { Some("CANCELLED") } else if !when {Some("BRANCH_NOT_SELECTED")}
-                else if !blocked.is_empty() || !alternative_ready {Some("PREREQUISITE_UNAVAILABLE")} else {None};
+            let all_disabled = !blocked.is_empty() && blocked.iter().all(|b|
+                states.get(b).and_then(|s| s["reason"].as_str()) == Some("NODE_DISABLED") || self.is_disabled(b));
+            let reason = if !when {Some("BRANCH_NOT_SELECTED")}
+                else if !blocked.is_empty() || !alternative_ready {Some(if all_disabled {"NODE_DISABLED"} else {"PREREQUISITE_UNAVAILABLE"})} else {None};
             let mut upstream = serde_json::Map::new(); let mut missing = false;
             if reason.is_none() {
                 if let Some(inputs) = node["inputs"].as_object() { for (slot, input) in inputs {
@@ -196,7 +222,7 @@ impl Graph {
             let reason = reason.or(missing.then_some("REQUIRED_ARTIFACT_UNAVAILABLE"));
             let state = if let Some(reason) = reason {
                 let mut state = json!({"nodeId":id,"status":"SKIPPED","reason":reason});
-                if matches!(reason, "BRANCH_NOT_SELECTED" | "PREREQUISITE_UNAVAILABLE") { state["blockedBy"] = json!(blocked); }
+                if matches!(reason, "BRANCH_NOT_SELECTED" | "PREREQUISITE_UNAVAILABLE" | "NODE_DISABLED") { state["blockedBy"] = json!(blocked); }
                 state
             } else {
                 publish(&json!({"phase":"node-started","nodeId":id}));

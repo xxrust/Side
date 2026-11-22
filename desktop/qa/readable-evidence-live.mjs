@@ -18,7 +18,7 @@ try{
  await wait(()=>ready||failure,45000);if(failure)throw Error(failure);
  const runs=await page.evaluate(()=>AgentCVDesktop.project.data.algorithmRuns.map(r=>({id:r.runId,title:r.title,nodes:r.procedureTrace?.nodes.map(n=>({instanceId:n.instanceId,name:n.name}))})));
  for(const [index,run]of runs.entries()){
-  const prior=turns;const prompt=`請依目前已啟用的 cv skill，實際改寫這個既有運算的全部三要素（運算整體及每一個 procedure/step），並用 revise_algorithm_evidence 保存，不是只在對話提供建議。先 read 完整 SKILL.md 與 references/evidence.md，再讀本運算的真實數據及原圖／證據圖。讀者是沒有算法基礎的大學生：讓他清楚看懂要看圖上哪裡、數字的含義、為何選方法、每個參數從哪裡來及比較代價、哪裡已測／未測／不可信。每個專用圖說必須說明該圖如何支持該項主張。缺少的比較、獨立真值或失效試驗必須明說，保留當時未知，不能偽造實驗。這次只重寫解說，不重跑算法、不新增假圖、不變更畫板或刪歷史。可分多次修訂直到此運算所有步驟均完成。運算清單中的目標：${JSON.stringify(run)}。完成後讀回確認並簡短說明剩餘不足。這是第 ${index+1}/${runs.length} 筆，其他筆後續處理。`;
+  const prior=turns;const prompt=`请依目前已启用的 cv skill，实际改写这个既有运算的全部三要素（运算整体及每一个 procedure/step），并用 revise_algorithm_evidence 保存，不是只在对话提供建议。先 read 完整 SKILL.md 与 references/evidence.md，再读本运算的真实数据及原图／证据图。读者是没有算法基础的大学生：让他清楚看懂要看图上哪里、数字的含义、为何选方法、每个参数从哪里来及比较代价、哪里已测／未测／不可信。每个专用图说必须说明该图如何支持该项主张。缺少的比较、独立真值或失效试验必须明说，保留当时未知，不能伪造实验。这次只重写解说，不重跑算法、不新增假图、不变更画板或删历史。可分多次修订直到此运算所有步骤均完成。运算清单中的目标：${JSON.stringify(run)}。完成后读回确认并简短说明剩余不足。这是第 ${index+1}/${runs.length} 笔，其他笔后续处理。`;
   await page.evaluate(async text=>AgentCVDesktop.agent.send(text),prompt);log('prompt',{runId:run.id});await wait(()=>turns>prior||failure,720000);await queue;
   fs.writeFileSync(out+'/revised.agentcv.json',await page.evaluate(()=>AgentCVDesktop.project.serialize()));if(failure)throw Error(failure);
  }

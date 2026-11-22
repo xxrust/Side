@@ -18,7 +18,7 @@ test('Codex native goal is preserved separately from project context',async()=>{
   const {agent,commands}=host();
   await agent.send('/goal Check the visible lid',null,{conversation:{threadId:'goal-test'}});
   assert.equal(commands.at(-1).native_command,'/goal Check the visible lid');
-  assert.ok(commands.at(-1).message.includes('目前專案狀態'));
+  assert.ok(commands.at(-1).message.includes('目前项目状态'));
   assert.equal(commands.at(-1).thread_id,'goal-test');
 });
 test('goal pause and permission reply work during an active turn',async()=>{
@@ -54,7 +54,7 @@ test('ordinary board reference sends metadata without rendering all board pixels
  const board=agent.p.createInquiryBoard({title:"context test"});
  agent.ui.reference=()=>({kind:'visual_inquiry',snapshot:{id:board.id,revision:1,items:[]}});
  agent.ui.visualImages=()=>{throw Error('must not export whole board')};
- await agent.send('請修改參數');
+ await agent.send('请修改参数');
  assert.deepEqual(commands.at(-1).images,[]);
  assert.match(commands.at(-1).message,/get_visual_image/);
 });
@@ -69,12 +69,12 @@ test('Codex repeats only metadata for identical images in the same conversation'
  const {agent,commands}=host();
  agent.models=[{id:agent.model,provider:agent.provider,input:['text','image']}];
  const image='data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aE2kAAAAASUVORK5CYII=';
- await agent.send('第一輪',image);
+ await agent.send('第一轮',image);
  assert.equal(commands.at(-1).images.length,1);
  agent.busy=false;agent.turn=null;
- await agent.send('接續討論',image);
+ await agent.send('接续讨论',image);
  assert.equal(commands.at(-1).images.length,0);
  agent.reset();
- await agent.send('新對話',image);
+ await agent.send('新对话',image);
  assert.equal(commands.at(-1).images.length,1);
 });

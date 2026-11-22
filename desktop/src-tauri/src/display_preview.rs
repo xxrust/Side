@@ -4,7 +4,7 @@ fn axis(source:usize,target:usize)->Vec<(usize,usize,u32)>{
  (0..target).map(|i|{let x=((i as f64+0.5)*source as f64/target as f64-0.5).clamp(0.,(source-1) as f64);let lo=x.floor() as usize;(lo,(lo+1).min(source-1),((x-lo as f64)*256.).round() as u32)}).collect()
 }
 pub fn resize(bytes:&[u8],limit:usize)->Result<Option<(Vec<u8>,usize,usize)>,String>{
- let invalid=||"顯示預覽 BMP 格式無效".to_string();
+ let invalid=||"显示预览 BMP 格式无效".to_string();
  if !(1..=4096).contains(&limit)||bytes.len()<54||bytes.len()>24*1024*1024||&bytes[..2]!=b"BM"||u32_at(bytes,2)!=bytes.len()||u32_at(bytes,14)!=40||bytes[26..28]!=1u16.to_le_bytes()||u32_at(bytes,30)!=0{return Err(invalid());}
  let width=u32_at(bytes,18);let height=u32_at(bytes,22);let bits=u16::from_le_bytes(bytes[28..30].try_into().unwrap());
  if width==0||height==0||width>65536||height>65536||!matches!(bits,8|24){return Err(invalid());}

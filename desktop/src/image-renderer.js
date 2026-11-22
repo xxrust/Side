@@ -8,25 +8,25 @@ const el=(tag,text,cls)=>{const node=document.createElement(tag);if(text!==undef
 const sameSource=(a,b)=>['src','width','height'].every(k=>a?.[k]===b?.[k])&&['src','width','height'].every(k=>a?.preview?.[k]===b?.preview?.[k]);
 function displaySource(source){
  const p=source.preview;if(!p)return source;
- if(!p.src||p.src===source.src||![source.width,source.height,p.width,p.height].every(n=>Number.isSafeInteger(n)&&n>0)||p.width>source.width||p.height>source.height)throw Error('預覽圖身份或尺寸無效');
+ if(!p.src||p.src===source.src||![source.width,source.height,p.width,p.height].every(n=>Number.isSafeInteger(n)&&n>0)||p.width>source.width||p.height>source.height)throw Error('预览图身份或尺寸无效');
  return p;
 }
 
 /** A native-pixel image with a display camera shared by inspection surfaces. */
 export class ImageRenderer{
- constructor({label='圖像渲染框',maxZoom=64,onLoad,onError}={}){
+ constructor({label='图像渲染框',maxZoom=64,onLoad,onError}={}){
   Object.assign(this,{maxZoom,onLoad,onError,source:null,fitPadding:20,drag:null});
   this.view={scale:1,x:0,y:0,fitted:true};
   this.root=el('section',undefined,'image-renderer');this.root.setAttribute('aria-label',label);
   this.viewport=el('div',undefined,'image-renderer-viewport');this.viewport.tabIndex=0;this.viewport.setAttribute('role','img');this.viewport.setAttribute('aria-label',label);
   this.image=el('img');this.image.crossOrigin='anonymous';this.image.draggable=false;this.image.alt=label;this.viewport.append(this.image);this.root.append(this.viewport);
-  this.controls=el('nav',undefined,'image-renderer-controls');this.controls.setAttribute('aria-label','圖像檢視工具');
+  this.controls=el('nav',undefined,'image-renderer-controls');this.controls.setAttribute('aria-label','图像检视工具');
   const button=(icon,text,fn)=>{const b=iconButton(el('button'),icon,text);b.type='button';b.onclick=()=>{fn();this.onUserCameraChange?.(this.view,this.size());};this.controls.append(b);return b;};
-  this.zoomOut=button('zoom-out','縮小',()=>this.zoomBy(.8));this.zoomLabel=el('output','—','image-renderer-zoom');this.controls.append(this.zoomLabel);
-  this.zoomIn=button('zoom-in','放大',()=>this.zoomBy(1.25));this.fitButton=button('fit','適合畫面',()=>this.fit());
+  this.zoomOut=button('zoom-out','缩小',()=>this.zoomBy(.8));this.zoomLabel=el('output','—','image-renderer-zoom');this.controls.append(this.zoomLabel);
+  this.zoomIn=button('zoom-in','放大',()=>this.zoomBy(1.25));this.fitButton=button('fit','适合画面',()=>this.fit());
   this.actualButton=el('button','1:1');this.actualButton.type='button';this.actualButton.title='原始尺寸 1:1';this.actualButton.setAttribute('aria-label','原始尺寸 1:1');this.actualButton.onclick=()=>{this.actual();this.onUserCameraChange?.(this.view,this.size());};this.controls.append(this.actualButton);
   this.maxButton=iconButton(el('button'),'fullscreen','最大化');this.maxButton.type='button';this.maxButton.onclick=()=>this.toggleMaximize();this.controls.append(this.maxButton);this.root.append(this.controls);
-  this.rgb=el('output','RGB —','image-rgb-readout');this.rgb.setAttribute('aria-label','游標像素 RGB');this.viewport.append(this.rgb);
+  this.rgb=el('output','RGB —','image-rgb-readout');this.rgb.setAttribute('aria-label','光标像素 RGB');this.viewport.append(this.rgb);
   this.sampleCanvas=document.createElement('canvas');this.sampleCanvas.width=this.sampleCanvas.height=1;
   this.sampleContext=this.sampleCanvas.getContext('2d',{willReadFrequently:true});
   this.viewport.addEventListener('pointerleave',()=>this.resetRGB());
@@ -60,7 +60,7 @@ export class ImageRenderer{
    if(this.committedImage!==this.image||this.committedSrc!==this.source.src){if(this.view.fitted)this.fit();else this.paint();}
    this.onLoad?.(this.source);
   };
-  this.image.onerror=()=>{if(this.source)this.onError?.(Error('圖片解碼失敗'));};
+  this.image.onerror=()=>{if(this.source)this.onError?.(Error('图片解码失败'));};
  }
  // Decode on a detached element. The visible element and its camera remain
  // untouched until all members of an input/output pair can commit together.
@@ -74,14 +74,14 @@ export class ImageRenderer{
   else if(this.preparingSource&&sameSource(this.preparingSource.source,source))image=this.preparingSource.frame?.image;
   if(!image){const preview=takeVerifiedNativePreview(display,{readyOnly:true});if(preview){image=preview.image;qaFrame('preview-transferred',source);}}
   if(!image?.complete||!image.naturalWidth||!image.naturalHeight)return null;
-  if(source.preview&&image.getAttribute('src')===source.preview.src&&(image.naturalWidth!==display.width||image.naturalHeight!==display.height))throw Error('預覽圖像素尺寸與宣告不一致');
+  if(source.preview&&image.getAttribute('src')===source.preview.src&&(image.naturalWidth!==display.width||image.naturalHeight!==display.height))throw Error('预览图像素尺寸与宣告不一致');
   image.draggable=false;image.alt=source.alt||this.image.alt;
   const frame={source:{...source,width:source.width||image.naturalWidth,height:source.height||image.naturalHeight},image,preview:!!source.preview&&image.getAttribute('src')===source.preview.src};
   this.preparingSource={source:{...source},frame,promise:Promise.resolve(frame)};
   return frame;
  }
  async prepareSource(source){
-  if(!source?.src)throw Error('缺少待載入圖像');
+  if(!source?.src)throw Error('缺少待载入图像');
   displaySource(source);
   if(sameSource(this.source,source)&&this.image.complete&&this.image.naturalWidth)return {source,image:this.image,preview:this.previewActive};
   // Selection/progress updates can ask for the same pair before its first
@@ -106,13 +106,13 @@ export class ImageRenderer{
   image.draggable=false;image.alt=source.alt||this.image.alt;
   try{if(prefetched)await prefetched.ready;else{image.src=display.src;await image.decode();}}
   catch(error){image.removeAttribute('src');throw error;}
-  if(!image.naturalWidth||!image.naturalHeight)throw Error('圖片解碼後沒有有效像素');
-  if(source.preview&&(image.naturalWidth!==display.width||image.naturalHeight!==display.height))throw Error('預覽圖像素尺寸與宣告不一致');
+  if(!image.naturalWidth||!image.naturalHeight)throw Error('图片解码后没有有效像素');
+  if(source.preview&&(image.naturalWidth!==display.width||image.naturalHeight!==display.height))throw Error('预览图像素尺寸与宣告不一致');
   qaFrame('decode-ready',source);
   return {source:{...source,width:source.width||image.naturalWidth,height:source.height||image.naturalHeight},image,preview:!!source.preview};
  }
  commitSource(frame,{deferFit=false}={}){
-  if(!frame?.image?.naturalWidth)throw Error('圖像尚未準備完成');
+  if(!frame?.image?.naturalWidth)throw Error('图像尚未准备完成');
   const changed=!sameSource(this.source,frame.source);
   if(changed){this.sourceGeneration=(this.sourceGeneration||0)+1;this.originalPending=null;this.originalFailure=null;}
   if(this.image!==frame.image){
@@ -155,7 +155,7 @@ export class ImageRenderer{
   if(point.x<0||point.y<0||point.x>=bounds.width||point.y>=bounds.height||x<0||y<0||x>=size.width||y>=size.height){this.resetRGB();return;}
   const px=Math.floor(x/size.width*image.naturalWidth),py=Math.floor(y/size.height*image.naturalHeight);
   this.rgb.dataset.coords=`X:${px} Y:${py}`;
-  if(this.previewActive){this.rgb.textContent='RGB — 載入原圖';void this.ensureOriginal();return;}
+  if(this.previewActive){this.rgb.textContent='RGB — 载入原图';void this.ensureOriginal();return;}
   try{
    context.clearRect(0,0,1,1);context.drawImage(image,px,py,1,1,0,0,1,1);
    const d=context.getImageData(0,0,1,1).data;this.rgb.textContent=`RGB ${d[0]}, ${d[1]}, ${d[2]}`;
@@ -171,10 +171,10 @@ export class ImageRenderer{
    try{
     image.src=source.src;await image.decode();
     if(!current()){image.removeAttribute('src');return false;}
-    if(image.naturalWidth!==source.width||image.naturalHeight!==source.height)throw Error('原圖像素尺寸與宣告不一致');
+    if(image.naturalWidth!==source.width||image.naturalHeight!==source.height)throw Error('原图像素尺寸与宣告不一致');
     const old=this.image;old.onload=old.onerror=null;image.className=old.className;image.hidden=old.hidden;old.replaceWith(image);
     this.image=image;this.previewActive=false;this.committedImage=image;this.committedSrc=source.src;this.bindImage();this.resetRGB();this.paint();return true;
-   }catch(error){image.removeAttribute('src');if(current()){this.originalFailure=error;this.rgb.textContent='RGB — 原圖載入失敗';this.onError?.(error);}return false;}
+   }catch(error){image.removeAttribute('src');if(current()){this.originalFailure=error;this.rgb.textContent='RGB — 原图载入失败';this.onError?.(error);}return false;}
    finally{if(this.originalPending===pending)this.originalPending=null;}
   });
   this.originalPending=pending;return pending;
@@ -238,7 +238,7 @@ export class ImageRenderer{
   const dialog=el('dialog',undefined,'image-renderer-fullscreen');dialog.setAttribute('aria-label',this.root.getAttribute('aria-label'));this.maximizeDialog=dialog;
   dialog.addEventListener('cancel',event=>{event.preventDefault();this.restoreMaximize();});dialog.addEventListener('close',()=>this.restoreMaximize());
   dialog.append(this.root);document.body.append(dialog);this.root.classList.add('is-maximized');dialog.showModal();
-  this.fitPadding=0;iconButton(this.maxButton,'fullscreen','恢復大小');this.maxButton.setAttribute('aria-expanded','true');this.fit();this.viewport.focus({preventScroll:true});
+  this.fitPadding=0;iconButton(this.maxButton,'fullscreen','恢复大小');this.maxButton.setAttribute('aria-expanded','true');this.fit();this.viewport.focus({preventScroll:true});
  }
  destroy(){this.pendingCommit=null;this.preparingSource=null;this.resize?.disconnect();this.restoreMaximize();this.source=null;this.image.onload=this.image.onerror=null;this.root.remove();}
 }

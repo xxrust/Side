@@ -10,8 +10,8 @@ with procedure('locate', '定位工件', outputs={'mask':'binary foreground'}) a
         save_image('mask',mask)
         s.set_output('mask',mask)
     p.set_output('mask',mask)
-with procedure('inspect', '連通區分析', depends_on=['locate'], inputs={'mask':mask}, outputs={'blob':'component visualization'}) as p:
-    with step('components', '連通區', inputs={'mask':mask}) as s:
+with procedure('inspect', '连通区分析', depends_on=['locate'], inputs={'mask':mask}, outputs={'blob':'component visualization'}) as p:
+    with step('components', '连通区', inputs={'mask':mask}) as s:
         count,labels=cv2.connectedComponents(mask)
         colored=cv2.applyColorMap((labels%256).astype(np.uint8),cv2.COLORMAP_JET)
         save_image('blob',colored)

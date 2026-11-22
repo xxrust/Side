@@ -8,10 +8,10 @@ test('automatic context indexes datasets and histories instead of embedding thei
 
 test('explicit question references survive automatic project summarization in full',()=>{
  // Declared graph structure and user-selected table content, not computed CV results.
- const graph={selectedNodeId:'node-27',nodes:Array.from({length:40},(_,i)=>({id:'node-'+i,title:'步驟 '+i})),edges:Array.from({length:39},(_,i)=>({from:'node-'+i,to:'node-'+(i+1)}))};
+ const graph={selectedNodeId:'node-27',nodes:Array.from({length:40},(_,i)=>({id:'node-'+i,title:'步骤 '+i})),edges:Array.from({length:39},(_,i)=>({from:'node-'+i,to:'node-'+(i+1)}))};
  for(const reference of [
-  {kind:'program_flow',scope:'node',title:'步驟 27',graph},
-  {kind:'chat_sheet',headers:['量測名稱','公差'],rows:[['線距','由工程師確認']]},
+  {kind:'program_flow',scope:'node',title:'步骤 27',graph},
+  {kind:'chat_sheet',headers:['量测名称','公差'],rows:[['线距','由工程师确认']]},
   {kind:'visual_inquiry',snapshot:{id:'board',items:[{id:'selected-image',annotationCount:2}]}}
  ]){const c={reference},summary=agentPromptContext(c);assert.deepEqual(summary.reference,reference);assert.deepEqual(c.reference,reference);}
  assert.equal(agentPromptContext({reference:null}).reference,undefined);

@@ -17,5 +17,5 @@ test('current workpiece evidence loads from process memory when durable pixels a
  assert.equal(model.state,'READY');
  assert.equal(await model.loadImage(model.reasons[0].images[0]),png);
  beginWorkpieceArtifactPixels(project,'unit-next');
- await assert.rejects(model.loadImage(model.reasons[0].images[0]),/尚無可讀取的持久資產/);
+ await assert.rejects(model.loadImage(model.reasons[0].images[0]),/尚无可读取的持久资产/);
 });

@@ -40,7 +40,7 @@ function appendInline(parent,text,options,depth=0){
       if(end>=0){flush();const value=text.slice(i+run.length,end).replace(/\n/g,' ');parent.append(make(doc,'code',/^ .* $/.test(value)&&value.trim()?value.slice(1,-1):value));i=end+run.length;continue}
     }
     // Images stay text, so a reply cannot fetch a remote URL while rendering.
-    if(text[i]==='!'&&text[i+1]==='['){const close=text.indexOf(']',i+2);if(close>=0&&text[close+1]==='('){const end=linkEnd(text,close+2);if(end>=0){buffer+=`[圖片：${text.slice(i+2,close)}]`;i=end+1;continue}}}
+    if(text[i]==='!'&&text[i+1]==='['){const close=text.indexOf(']',i+2);if(close>=0&&text[close+1]==='('){const end=linkEnd(text,close+2);if(end>=0){buffer+=`[图片：${text.slice(i+2,close)}]`;i=end+1;continue}}}
     if(options.links!==false&&text[i]==='['){
       const close=text.indexOf(']',i+1);
       if(close>=0&&text[close+1]==='('){const end=linkEnd(text,close+2);if(end>=0){

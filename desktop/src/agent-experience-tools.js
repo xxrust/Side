@@ -7,7 +7,7 @@ export async function executeExperienceTool(agent,name,args){
  if(name==='record_engineering_experience'){const record=recordEngineeringExperience(p,JSON.parse(args.experience_json));agent.ui.refresh();return record;}
  if(name==='search_engineering_experience')return library.search({query:args.query||'',offset:args.offset??0,limit:args.limit??12});
  if(name==='read_engineering_experience'){const saved=await library.get(args.experience_id);return {...saved,applicability:experienceApplicability(p,saved.entry)};}
- if(name==='save_engineering_experience'){const entry=experienceState(p).records.find(e=>e.id===args.record_id);if(!entry)throw Error('本專案沒有此經驗紀錄');return library.save(entry);}
+ if(name==='save_engineering_experience'){const entry=experienceState(p).records.find(e=>e.id===args.record_id);if(!entry)throw Error('本项目没有此经验记录');return library.save(entry);}
  if(name==='reference_engineering_experience'){const saved=await library.get(args.experience_id),result=importEngineeringExperience(p,saved.entry,{libraryId:saved.id,sha256:saved.sha256});agent.ui.refresh();return result;}
- throw Error('未知工程經驗工具：'+name);
+ throw Error('未知工程经验工具：'+name);
 }

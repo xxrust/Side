@@ -19,20 +19,20 @@ test('nonparallel lines require an explicit definition rather than silently retu
 });
 test('point-point and point-line use explicitly named annotation anchors',()=>{
  let f=fixture([label('a',1,2),label('b',4,6)]);near(measureAnnotationDistance(f.board,assets,f.keys).value,5);
- f=fixture([label('a',40,7),line('b',{x:0,y:2},{x:10,y:2})]);const r=measureAnnotationDistance(f.board,assets,f.keys);near(r.value,5);assert.equal(r.mode,'point-line');assert.match(r.definition,/延長線/);assert.deepEqual(r.endpoints,[{x:40,y:7},{x:40,y:2}]);
+ f=fixture([label('a',40,7),line('b',{x:0,y:2},{x:10,y:2})]);const r=measureAnnotationDistance(f.board,assets,f.keys);near(r.value,5);assert.equal(r.mode,'point-line');assert.match(r.definition,/延长线/);assert.deepEqual(r.endpoints,[{x:40,y:7},{x:40,y:2}]);
 });
 test('different assets, stale annotations and unsupported geometry are rejected',()=>{
  const {board,keys}=fixture([label('a',1,2),label('b',4,6)]);board.items.push({id:'other',assetId:'other-raw',annotations:[label('a',1,2)]});
- assert.throws(()=>measureAnnotationDistance(board,assets,new Set([annotationKey('item','a'),annotationKey('other','a')])),/共同座標/);
+ assert.throws(()=>measureAnnotationDistance(board,assets,new Set([annotationKey('item','a'),annotationKey('other','a')])),/共同坐标/);
  assert.throws(()=>selectedAnnotations(board,new Set([annotationKey('item','gone')])),/已移除/);
- board.items[0].annotations[1].type='rect';assert.throws(()=>measureAnnotationDistance(board,assets,keys),/輪廓距離尚未定義/);
+ board.items[0].annotations[1].type='rect';assert.throws(()=>measureAnnotationDistance(board,assets,keys),/轮廓距离尚未定义/);
 });
 test('keys remain unambiguous with colons; selection order is stable',()=>{
  const board={items:[{id:'i:x',assetId:'raw',annotations:[label('a:y',0,0)]},{id:'i',assetId:'raw',annotations:[label('x:a:y',1,1)]}]};
  const a=annotationKey('i:x','a:y'),b=annotationKey('i','x:a:y');assert.notEqual(a,b);assert.deepEqual(selectedAnnotations(board,new Set([b,a])).map(r=>r.key),[b,a]);
 });
 test('incomplete geometry, zero-length line, missing assets and wrong selection count are rejected',()=>{
- let f=fixture([line('a',{x:0,y:0},{x:0,y:0}),label('b',2,2)]);assert.throws(()=>measureAnnotationDistance(f.board,assets,f.keys),/長度為零/);
- f=fixture([label('a',NaN,0),label('b',2,2)]);assert.throws(()=>measureAnnotationDistance(f.board,assets,f.keys),/座標不完整/);
- f=fixture([label('a',0,0),label('b',2,2)]);assert.throws(()=>measureAnnotationDistance(f.board,[],f.keys),/來源圖像不存在/);assert.throws(()=>measureAnnotationDistance(f.board,assets,new Set()),/兩個不同標記/);
+ let f=fixture([line('a',{x:0,y:0},{x:0,y:0}),label('b',2,2)]);assert.throws(()=>measureAnnotationDistance(f.board,assets,f.keys),/长度为零/);
+ f=fixture([label('a',NaN,0),label('b',2,2)]);assert.throws(()=>measureAnnotationDistance(f.board,assets,f.keys),/坐标不完整/);
+ f=fixture([label('a',0,0),label('b',2,2)]);assert.throws(()=>measureAnnotationDistance(f.board,[],f.keys),/来源图像不存在/);assert.throws(()=>measureAnnotationDistance(f.board,assets,new Set()),/两个不同标记/);
 });

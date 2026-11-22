@@ -7,12 +7,12 @@ import {programScope} from '../src/program-scope.js';
 // These are model-only records: they assert provenance and graph semantics,
 // never serve as image/algorithm acceptance evidence.
 const image={imageId:'camera-1',imageSha256:'original-sha'};
-const record=()=>({runId:'run-a',title:'實際程序',status:'SUCCEEDED',codeSha256:'code-a',sourceBinding:{images:[image]},artifacts:[{id:'location',type:'image',sha256:'location-sha',traceNodeId:'locate#1'},{id:'defect',type:'image',sha256:'defect-sha',traceNodeId:'defects#1'}],procedureTrace:{schema:'agentcv-procedure-trace-1',nodes:[
- {id:'inspect',instanceId:'inspect#1',name:'檢測',kind:'procedure',parentInstanceId:null,status:'SUCCEEDED',judgement:'NG'},
+const record=()=>({runId:'run-a',title:'实际程序',status:'SUCCEEDED',codeSha256:'code-a',sourceBinding:{images:[image]},artifacts:[{id:'location',type:'image',sha256:'location-sha',traceNodeId:'locate#1'},{id:'defect',type:'image',sha256:'defect-sha',traceNodeId:'defects#1'}],procedureTrace:{schema:'agentcv-procedure-trace-1',nodes:[
+ {id:'inspect',instanceId:'inspect#1',name:'检测',kind:'procedure',parentInstanceId:null,status:'SUCCEEDED',judgement:'NG'},
  {id:'locate',instanceId:'locate#1',name:'定位',kind:'step',parentInstanceId:'inspect#1',status:'SUCCEEDED',judgement:'OK',artifactIds:['location'],justification:{tool:{reason:'保存的方法理由'}}},
  {id:'measure',instanceId:'measure#1',name:'尺寸',kind:'step',parentInstanceId:'inspect#1',status:'SUCCEEDED',judgement:'NG',dependsOn:['locate'],dependencyInstances:['locate#1']},
  {id:'defects',instanceId:'defects#1',name:'表面',kind:'step',parentInstanceId:'inspect#1',status:'SUCCEEDED',judgement:'OK',dependsOn:['locate'],dependencyInstances:['locate#1'],artifactIds:['defect']},
- {id:'retry',instanceId:'retry#1',name:'備用定位',kind:'step',parentInstanceId:'inspect#1',status:'SKIPPED',judgement:null,skipReason:'主路徑定位成功',condition:{enabled:false}}
+ {id:'retry',instanceId:'retry#1',name:'备用定位',kind:'step',parentInstanceId:'inspect#1',status:'SKIPPED',judgement:null,skipReason:'主路径定位成功',condition:{enabled:false}}
  ]}});
 
 test('builds nested true dependencies, shared prerequisites, skipped branches, and separates NG from execution failure',()=>{

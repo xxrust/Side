@@ -1,8 +1,8 @@
 {
   "schema": "agentcv-build-contract-1",
-  "version": "0.17.0",
-  "contractSha256": "f3096b7971d1f0daddfc49c2ccb385904a6351b979a356a51e657a26411413d7",
-  "toolCount": 98,
+  "version": "0.17.1",
+  "contractSha256": "f3a523c624f1663dd754b6758df21d8f45e4ff7cbe7506f0b4ab395fb8fef1f8",
+  "toolCount": 99,
   "tools": [
     "get_project_resources",
     "get_release_status",
@@ -35,6 +35,7 @@
     "get_purpose_scheme_capabilities",
     "set_node_documentation",
     "rename_flow_node",
+    "set_flow_node_disabled",
     "get_purpose_scheme",
     "validate_purpose_scheme",
     "set_purpose_scheme",
@@ -103,63 +104,63 @@
     "set_canvas_layer_visibility",
     "run_current"
   ],
-  "systemPromptSha256": "0853edcfdea60cbd56fdcab88a56a111dabd004876ebb452ff3d8995c9241c3d",
+  "systemPromptSha256": "baf48232d383412e49d01c962bbe4bb6da4a7985d60574ab7a4b056dd3aec01d",
   "skills": [
     {
       "path": "agent-packages/agentcv-cv/skills/cv/references/canvas.md",
-      "sha256": "fc3a445e7d574358086a06d10ac15933a26a8c35e3477a1bb88a7d73378b1bf1"
+      "sha256": "674efbd4bf6f1bec00cac2d6450d840db43084a5fcb689d536b2daa9913a898a"
     },
     {
       "path": "agent-packages/agentcv-cv/skills/cv/references/common-understanding.md",
-      "sha256": "9b88b1a7501c819ee6d9002ecaf115c5cef394ae3b4d970606bd3194a136c3b2"
+      "sha256": "b275d45461af90e718dfa75a9c074da70146c20589058b9c1907c59f6d260612"
     },
     {
       "path": "agent-packages/agentcv-cv/skills/cv/references/data-contracts.md",
-      "sha256": "63c3b74121c80b0d83b73791c1c5aae02c490816a5cb4f6f38ab8123def785ea"
+      "sha256": "7cf40b0d2c4db3851d5559d9caeb015351fc0892dc2860dda6388f43e96507c9"
     },
     {
       "path": "agent-packages/agentcv-cv/skills/cv/references/engineering-model.md",
-      "sha256": "2455ff6a0b7bc4594bdf24f7f70703fddd3625cd1b2e35e48438fd65e17fcd48"
+      "sha256": "a71ffe769f7b6ad185ac85589f430a1891c5dffe62516df337f86c17e878a642"
     },
     {
       "path": "agent-packages/agentcv-cv/skills/cv/references/evidence.md",
-      "sha256": "65dc6baf0b549cca484a5b2e26eab7915a9fb8d6e26ebb7c39ac28b2b276aad0"
+      "sha256": "b2f1abb00f3dec7e99b9e0381404ec2972a3c17cb16114e411dc2b841801db6f"
     },
     {
       "path": "agent-packages/agentcv-cv/skills/cv/references/execution.md",
-      "sha256": "245179f6c02e262999184d203d081d3acedb6537fcf3c7dcc0be42fc67dcfc3b"
+      "sha256": "868a506402642667edf3f738c79229f5bf2f6d89e996583036935b058f1db5b6"
     },
     {
       "path": "agent-packages/agentcv-cv/skills/cv/references/node-documentation-example.md",
-      "sha256": "8c1d84903b3cbbfa0d83ff6e53f02cf01e78d9f78d5fd922197bc781f3cf58e5"
+      "sha256": "1176b059b6c489879a87eac26b60ebd33fadba0611031474212cf0cb2be80bc3"
     },
     {
       "path": "agent-packages/agentcv-cv/skills/cv/references/project-acceptance.md",
-      "sha256": "8c9f368222e7fa6025edd80173229d18a29ba7f199561e8f4f6cb0fb110d6588"
+      "sha256": "9436379ade09196f5b244df90905c43d742c71d6889074842ba30b52cbc9e336"
     },
     {
       "path": "agent-packages/agentcv-cv/skills/cv/references/project-workflow.md",
-      "sha256": "6df6f02e97ed049d71238af03f79d0fcd168325590c420f3b3e3c6b9d7128119"
+      "sha256": "08a75350a49fab7b46b3fc913fe3a1be0617d723edd9427ab89878b1f8b45dbf"
     },
     {
       "path": "agent-packages/agentcv-cv/skills/cv/references/release-and-field.md",
-      "sha256": "eb1a9f1e60503b2f432db8f09776f525f56503080af87c0edc8d9032d5e90469"
+      "sha256": "60ce994519ca8118decfb8fb5f3c4261ec48a34f62078ef2283893705d2d6c91"
     },
     {
       "path": "agent-packages/agentcv-cv/skills/cv/references/structured-layers.md",
-      "sha256": "be8367d41dc29ca48dbc9e8aebfc27685fa3d53dc2c5a41d1379474ab216ca86"
+      "sha256": "5e3773191f19e05fe45f3a225ebe27950df8dbfba6abc347126f6a4f4419c75d"
     },
     {
       "path": "agent-packages/agentcv-cv/skills/cv/references/validation.md",
-      "sha256": "4c2b8d009a1f94133bd656b6b3c6985e3717df02ec117b5244a08307f6015a59"
+      "sha256": "a5483f11c99c87ff7df2f500ddd2aa133130c40292b28d17988b90bb0ee698aa"
     },
     {
       "path": "agent-packages/agentcv-cv/skills/cv/references/visual-explanations.md",
-      "sha256": "c595a22ec8954722f59bd59916dcadd479395685c027fc17f9a1c73306c68ff1"
+      "sha256": "28d95d81eada54ad130ead23fc9bef4338125fdeac8876cccfbff5a7463d57c3"
     },
     {
       "path": "agent-packages/agentcv-cv/skills/cv/SKILL.md",
-      "sha256": "de60f50594334494e59d250d4698e8659afa4e358d556458f06e237bcbdaccf1"
+      "sha256": "1809d9301ce8f1b93b733bdc2262a1054581d3e009f649179855b5ba78d2334b"
     }
   ]
 }

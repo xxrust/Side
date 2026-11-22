@@ -1,7 +1,7 @@
 // Observations about the supplied pixels, before choosing preprocessing.
 // These are representation facts, not a judgement of segmentation correctness.
 export function inspectRgbaInput(rgba,gray=null) {
-  if(gray!==null&&(!(gray instanceof Float32Array)||gray.length!==rgba.length/4))throw Error('灰階輸出尺寸不一致');
+  if(gray!==null&&(!(gray instanceof Float32Array)||gray.length!==rgba.length/4))throw Error('灰阶输出尺寸不一致');
   const histogram=Array(256).fill(0);let colorPixels=0,nonOpaquePixels=0;
   for(let i=0;i<rgba.length;i+=4){
     const r=rgba[i],g=rgba[i+1],b=rgba[i+2],color=r!==g||r!==b,intensity=r*.299+g*.587+b*.114;

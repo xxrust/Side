@@ -39,8 +39,8 @@ export function migrateNativePlans(data){
  let count=0;
  for(const node of nodes){
   if(node?.nativePlan||node?.executionBackend==='rust-native')continue;
-  if(node?.title!=='兩層邊界'||typeof node.code!=='string'||!node.code.includes('SIDES')||!node.code.includes('pose_from_edges'))continue;
-  node.nativePlan=twoBoundaryNativePlan(node.parameters||{});node.executionBackend='rust-native';node.executionNote='保留原 Python 來源供回復；本節點實際執行使用 Rust typed pipeline。';count++;
+  if(node?.title!=='两层边界'||typeof node.code!=='string'||!node.code.includes('SIDES')||!node.code.includes('pose_from_edges'))continue;
+  node.nativePlan=twoBoundaryNativePlan(node.parameters||{});node.executionBackend='rust-native';node.executionNote='保留原 Python 来源供回复；本节点实际执行使用 Rust typed pipeline。';count++;
  }
  return {changed:count>0,count};
 }

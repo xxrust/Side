@@ -45,25 +45,25 @@ test('drawn marks remain discussion annotations and cannot create real measureme
  const h=await setup();try{
   const view=await lines(h),distance=view.panel.querySelector('[data-intent-action="distance"]');assert.equal(distance,null);assert.equal(view.board().measurements?.length||0,0);
   view.panel.querySelector('[data-intent-action="ask"]').click();await h.tick();
-  const thread=view.currentLocalThread();assert.ok(view.panel.querySelector('[aria-label="畫板原位問答"]'));assert.equal(thread.selection.length,2);assert.equal(thread.snapshot.selection.annotationKeys.length,2);assert.equal(thread.snapshot.relations.length,0);
+  const thread=view.currentLocalThread();assert.ok(view.panel.querySelector('[aria-label="画板原位问答"]'));assert.equal(thread.selection.length,2);assert.equal(thread.snapshot.selection.annotationKeys.length,2);assert.equal(thread.snapshot.relations.length,0);
   assert.equal(h.$('chatInput').value,'');assert.equal(h.api.project.data.chat.length,0);assert.deepEqual(h.errors,[]);
  }finally{h.close()}
 });
 test('disconnected Pi preserves the question and selection and produces no fake answer',async()=>{
  const h=await setup();try{
-  const view=await lines(h);await view.ask();const thread=view.currentLocalThread(),input=view.panel.querySelector('[aria-label="畫板問題"]');input.value='比較這兩條邊，先核對定位前提';input.dispatchEvent(new h.w.Event('input',{bubbles:true}));
-  await assert.rejects(()=>view.sendLocalQuestion(),/連接 Pi/);
-  const current=view.currentLocalThread();assert.equal(current.status,'DRAFT');assert.equal(current.question,'比較這兩條邊，先核對定位前提');assert.equal(view.panel.querySelector('[aria-label="畫板問題"]').value,current.question);assert.equal(thread.snapshot.selection.annotationKeys.length,2);assert.equal(h.api.project.data.chat.length,0);
-  assert.match(view.panel.querySelector('.intent-local-reply').textContent,/連接 Pi/);assert.ok(h.$('settingsDialog').open);assert.deepEqual(h.errors,[]);
+  const view=await lines(h);await view.ask();const thread=view.currentLocalThread(),input=view.panel.querySelector('[aria-label="画板问题"]');input.value='比较这两条边，先核对定位前提';input.dispatchEvent(new h.w.Event('input',{bubbles:true}));
+  await assert.rejects(()=>view.sendLocalQuestion(),/连接 Pi/);
+  const current=view.currentLocalThread();assert.equal(current.status,'DRAFT');assert.equal(current.question,'比较这两条边，先核对定位前提');assert.equal(view.panel.querySelector('[aria-label="画板问题"]').value,current.question);assert.equal(thread.snapshot.selection.annotationKeys.length,2);assert.equal(h.api.project.data.chat.length,0);
+  assert.match(view.panel.querySelector('.intent-local-reply').textContent,/连接 Pi/);assert.ok(h.$('settingsDialog').open);assert.deepEqual(h.errors,[]);
  }finally{h.close()}
 });
 test('actual Agent.send prompt contains selected keys, relation semantics, frozen marks and pixels',async()=>{
  const h=await setup();try{
   const view=await lines(h);view.addDistance();await view.ask();const thread=view.currentLocalThread();
-  const input=view.panel.querySelector('[aria-label="畫板問題"]');input.value='量測的是哪兩條標記？';input.dispatchEvent(new h.w.Event('input',{bubbles:true}));
+  const input=view.panel.querySelector('[aria-label="画板问题"]');input.value='量测的是哪两条标记？';input.dispatchEvent(new h.w.Event('input',{bubbles:true}));
   const agent=h.api.agent,wire=[];agent.connected=true;agent.model='qa-vision';agent.provider='qa';agent.models=[{id:'qa-vision',provider:'qa',input:['text','image']}];agent.wire=async value=>{wire.push(value);if(value.type==='prompt')setTimeout(()=>agent.event({type:'turn_end',turn:value.id}),0)};
   await view.sendLocalQuestion();const prompt=wire.find(v=>v.type==='prompt');assert.ok(prompt);assert.ok(prompt.images.length>=2);assert.ok(prompt.images.every(i=>i.type==='image'&&i.data.length>0));
-  const frozen=JSON.parse(prompt.message.split('本次視覺問詢固定快照：')[1]);assert.deepEqual(frozen.selection.annotationKeys,[...view.annotationSelections]);assert.equal(frozen.relations[0].result.provenance.kind,'hand-drawn');assert.equal(frozen.items[0].annotations.length,2);
+  const frozen=JSON.parse(prompt.message.split('本次视觉问询固定快照：')[1]);assert.deepEqual(frozen.selection.annotationKeys,[...view.annotationSelections]);assert.equal(frozen.relations[0].result.provenance.kind,'hand-drawn');assert.equal(frozen.items[0].annotations.length,2);
   assert.equal(view.currentLocalThread().status,'SENT');assert.equal(h.api.project.data.chat.filter(m=>m.role==='assistant').length,0);agent.busy=false;assert.deepEqual(h.errors,[]);
  }finally{h.close()}
 });
@@ -78,12 +78,12 @@ test('threads, fixed selection, relations and original pixels survive workspace 
 test('switching projects during either asynchronous image export never sends the old question',async()=>{
  for(const phase of ['composite','individual']){
   const h=await setup();try{
-   const view=await lines(h);await view.ask();const thread=view.currentLocalThread();view.questionDrafts.set(thread.id,'不能送進另一個專案的問題');
+   const view=await lines(h);await view.ask();const thread=view.currentLocalThread();view.questionDrafts.set(thread.id,'不能送进另一个项目的问题');
    const image=await view.composite({snapshot:thread.snapshot}),images=await view.exportImages({snapshot:thread.snapshot});
    let release,entered;const started=new Promise(resolve=>{entered=resolve}),blocked=new Promise(resolve=>{release=resolve});let sends=0;view.onSend=async()=>{sends++};
    view.composite=async()=>{if(phase==='composite'){entered();await blocked}return image};
    view.exportImages=async()=>{if(phase==='individual'){entered();await blocked}return images};
-   const pending=assert.rejects(()=>view.sendLocalQuestion(),/專案或問題已切換.*未發送/);await started;await h.click('newProject');await confirmVisibleProjectSwitch(h);const newEpoch=h.api.project.epoch;release();await pending;
+   const pending=assert.rejects(()=>view.sendLocalQuestion(),/项目或问题已切换.*未发送/);await started;await h.click('newProject');await confirmVisibleProjectSwitch(h);const newEpoch=h.api.project.epoch;release();await pending;
    assert.equal(sends,0,phase);assert.equal(h.api.project.epoch,newEpoch);assert.equal(h.api.project.data.chat.length,0);assert.equal(h.api.project.data.canvasThreads,undefined);assert.equal(thread.status,'DRAFT');assert.deepEqual(h.errors,[]);
   }finally{h.close()}
  }
@@ -91,10 +91,10 @@ test('switching projects during either asynchronous image export never sends the
 test('historical snapshots cannot edit live questions or inherit live selection and distance overlays',async()=>{
  const h=await setup();try{
   const view=await lines(h),historical=view.snapshot(); // Captured before a distance or question existed.
-  view.addDistance();await view.ask();const live=view.currentLocalThread();view.questionDrafts.set(live.id,'目前畫板的問題');view.flushQuestionDrafts();
+  view.addDistance();await view.ask();const live=view.currentLocalThread();view.questionDrafts.set(live.id,'目前画板的问题');view.flushQuestionDrafts();
   const before=JSON.stringify(h.api.project.data.canvasThreads);assert.equal(view.annotationSelections.size,2);await view.openSnapshot(historical);
-  assert.equal(view.annotationSelections.size,0);assert.equal(view.geometry.selection,null);assert.equal(view.panel.querySelector('[aria-label="畫板問題"]'),null);assert.equal(view.panel.querySelector('[data-intent-action="send"]'),null);
-  await assert.rejects(()=>view.ask(),/歷史快照.*複製/);await assert.rejects(()=>view.sendLocalQuestion(),/歷史快照.*複製/);assert.equal(JSON.stringify(h.api.project.data.canvasThreads),before);
+  assert.equal(view.annotationSelections.size,0);assert.equal(view.geometry.selection,null);assert.equal(view.panel.querySelector('[aria-label="画板问题"]'),null);assert.equal(view.panel.querySelector('[data-intent-action="send"]'),null);
+  await assert.rejects(()=>view.ask(),/历史快照.*复制/);await assert.rejects(()=>view.sendLocalQuestion(),/历史快照.*复制/);assert.equal(JSON.stringify(h.api.project.data.canvasThreads),before);
   const c=h.w.document.createElement('canvas');c.width=600;c.height=400;const ctx=c.getContext('2d'),labels=[],original=ctx.fillText;ctx.fillText=(value,...args)=>{labels.push(value);return original.call(ctx,value,...args)};
   try{view.paintRelations(ctx)}finally{ctx.fillText=original}
   assert.equal(h.api.project.data.canvasRelations.length,1);assert.deepEqual(labels,[],'A later live relation must never appear in an older image snapshot');assert.deepEqual(h.errors,[]);
@@ -104,7 +104,7 @@ test('Workspace.load rejects malformed collaboration roots before replacing the 
  const h=await setup();try{
   const view=await lines(h);view.addDistance();await view.ask();const project=h.api.project,original=project.data,before=JSON.stringify(project.data),epoch=project.epoch;
   const invalid=JSON.parse(before);invalid.canvasThreads={unexpected:'object instead of array'};
-  await assert.rejects(()=>project.load(invalid,h.api.decode),/canvasThreads.*必須是陣列.*未允許替換目前專案/);
+  await assert.rejects(()=>project.load(invalid,h.api.decode),/canvasThreads.*必须是数组.*未允许替换目前项目/);
   assert.equal(project.data,original);assert.equal(project.epoch,epoch);assert.equal(JSON.stringify(project.data),before);assert.equal(project.loading,false);assert.ok(view.opened);assert.equal(view.currentLocalThread().id,original.canvasThreads[0].id);assert.deepEqual(h.errors,[]);
  }finally{h.close()}
 });

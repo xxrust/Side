@@ -65,7 +65,7 @@ test('explicit-position add_visual_image preserves the new board selection and v
 
 test('publishResults rejects an output deleted by the human during loadImage without writing dangling relations',async()=>{
  const h=setup();
- const pending=h.controller.publishResults({pipeline_run_id:runId,board_id:h.boardId},guard);const rejected=assert.rejects(pending,/發布期間被移除/);await h.entered.promise;
+ const pending=h.controller.publishResults({pipeline_run_id:runId,board_id:h.boardId},guard);const rejected=assert.rejects(pending,/发布期间被移除/);await h.entered.promise;
  const item=h.project.ensureInquiry().boards.find(b=>b.id===h.boardId).items.find(item=>item.assetId===edges.id);assert.ok(item);h.project.removeInquiryItem(h.boardId,item.id);h.release.resolve();await rejected;
  const board=h.project.ensureInquiry().boards.find(b=>b.id===h.boardId);assert.ok(!board.items.some(candidate=>candidate.id===item.id));assert.deepEqual(h.project.data.canvasRelations||[],[]);assert.ok(!h.project.data.events.some(event=>event.action==='agent_image_relation_added'));assert.deepEqual(h.fits,[]);
 });

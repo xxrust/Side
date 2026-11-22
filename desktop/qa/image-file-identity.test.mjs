@@ -36,7 +36,7 @@ test('a portable encoded hash verifies unchanged bytes but rejects an actual val
   const old=p.data,oldPixels=p.pixels,oldId=p.image.id;
   const edited=Buffer.concat([bytes.subarray(0,2),Buffer.from([0xff,0xfe,0,4,65,66]),bytes.subarray(2)]),changed=structuredClone(portable);changed.images[0].dataURL='data:image/jpeg;base64,'+edited.toString('base64');
   const actual=await h.api.decode(changed.images[0].dataURL);assert.equal(actual.width,640);assert.equal(actual.height,480);assert.equal(actual.sha256,p.image.sha256,'metadata edit does not change the actual decoded pixels');
-  await assert.rejects(p.load(h.w.JSON.parse(JSON.stringify(changed)),h.api.decode),/檔案內容雜湊不一致/);
+  await assert.rejects(p.load(h.w.JSON.parse(JSON.stringify(changed)),h.api.decode),/文件内容哈希不一致/);
   assert.equal(p.data,old);assert.equal(p.pixels,oldPixels);assert.equal(p.image.id,oldId);
  }finally{h.close();}
 });

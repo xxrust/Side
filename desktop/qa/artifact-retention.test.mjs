@@ -13,7 +13,7 @@ test('1000-piece diagnostic retention keeps facts for every unit but bounds imag
   assert.equal(durable.runs[0].artifacts.length,15);
   assert.ok(durable.runs[0].artifacts.every(a=>a.pixelRetention==='full'||a.pixelRetention==='metadata-only'));
  }
- assert.equal(retained,11*15,'首件、每100件樣本與最後一件保留完整像素');
+ assert.equal(retained,11*15,'首件、每100件样本与最后一件保留完整像素');
  assert.equal(metadataOnly,989*15);
 });
 

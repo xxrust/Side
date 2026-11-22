@@ -19,7 +19,7 @@ function pixels({inverted=false,brokenOuter=false}={}){
  }
  return {width,height,gray,sha256:'generated-independent-nested-boundaries'};
 }
-function policies(extra={}){return Object.fromEntries(EDGE_SIDES.map(side=>[side,{intent:'scan',selection:'first',scanDirection:'outside-in',contrastPolarity:'any',source:'agent',stage:'TRIAL',reason:'沿工程師明確方向採用第一條品質合格邊；保留其他線的排序與未採用原因。',...extra}]))}
+function policies(extra={}){return Object.fromEntries(EDGE_SIDES.map(side=>[side,{intent:'scan',selection:'first',scanDirection:'outside-in',contrastPolarity:'any',source:'agent',stage:'TRIAL',reason:'沿工程师明确方向采用第一条品质合格边；保留其他线的排序与未采用原因。',...extra}]))}
 function run(policy={},options={}){return measureTarget(pixels(options),{status:'LOCATED',bounds:inner},{threshold:18,maxAngle:15,searchBand:28,edgeIntents:policies(policy)})}
 function edgePosition(result,side){const g=result.edges[side].selected.geometry;return ['top','bottom'].includes(side)?(g.from.y+g.to.y)/2:(g.from.x+g.to.x)/2}
 function assertMeasured(result,box){assert.equal(result.status,'MEASURED',JSON.stringify(Object.fromEntries(Object.entries(result.edges).map(([s,e])=>[s,{status:e.status,reason:e.reason,assessment:e.parameter_assessment}]))));assert.ok(Math.abs(result.width-box.width)<1,`width ${result.width} vs ${box.width}`);assert.ok(Math.abs(result.height-box.height)<1,`height ${result.height} vs ${box.height}`)}

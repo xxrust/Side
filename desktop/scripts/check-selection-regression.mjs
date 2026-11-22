@@ -10,4 +10,4 @@ const result=spawnSync(process.execPath,['--test','qa/node-output-memory.test.mj
  cwd:desktop,stdio:'inherit',env:{...process.env,AGENTCV_QA_PYTHON:python}
 });
 if(result.error)throw result.error;
-if(result.status!==0)throw Error('切圖回歸驗證失敗；未產生交付版本。請修復執行中切圖、自動切圖與延遲圖像測試。');
+if(result.status!==0)throw Error('切图回归验证失败；未产生交付版本。请修复执行中切图、自动切图与延迟图像测试。');

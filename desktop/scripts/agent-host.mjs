@@ -11,6 +11,7 @@ async function main() {
   process.env.AGENTCV_RESOURCE_DIR ||= fileURLToPath(new URL('../agent-packages/',import.meta.url));
   process.env.AGENTCV_RESOURCES_API ||= fileURLToPath(new URL('./agent-resources.mjs',import.meta.url));
   process.env.AGENTCV_TOOL_CONTRACT ||= fileURLToPath(new URL('./agent-contract.json',import.meta.url));
+  if (profile.activeAdapter.id==='agy') { await import('./agy-bridge.mjs'); return; }
   if (profile.activeAdapter.id==='codex') { await import('./codex-bridge.mjs'); return; }
   if (profile.activeAdapter.id==='pi') { await import('./pi-bridge.mjs'); return; }
   const adapter=profile.activeAdapter;

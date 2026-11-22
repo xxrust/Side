@@ -28,5 +28,5 @@ test('foreign unit, changed pixels, and fault cannot reuse a normal product evid
  await assert.rejects(loadSourceDecisionEvidence(p,{imageId:box.id,sourceId:source.id},{...records,read:()=>records.read(ref)}),/不一致/);
  const changed={data:structuredClone(project)};changed.data.images.find(i=>i.id===box.id).contentSha256='changed';assert.equal((await loadSourceDecisionEvidence(changed,{imageId:box.id,sourceId:source.id},records)).state,'UNAVAILABLE');
  const fault=JSON.parse(await fs.readFile(path.resolve(root,'../codex-audit-logs/20261030-graphic-abstraction/fault-path/2026-10-30T00-47-57.681Z/fault-injection.agentcv.json'),'utf8')),unit=fault.datasetExecutions.at(-1).units[0],runs=fault.algorithmRuns.filter(r=>unit.runIds.includes(r.runId));
- const m=buildDecisionEvidence(fault.purposeScheme,unit,runs);assert.equal(m.status,'FAULT');assert.equal(m.reasons[0].kind,'fault');assert.match(m.reasons[0].note,/不是本件分類結果/);
+ const m=buildDecisionEvidence(fault.purposeScheme,unit,runs);assert.equal(m.status,'FAULT');assert.equal(m.reasons[0].kind,'fault');assert.match(m.reasons[0].note,/不是本件分类结果/);
 });

@@ -24,12 +24,12 @@ export class RasterCache extends Map{
  delete(id){const value=super.get(id);if(value)this.bytes-=rasterBytes(value);return super.delete(id);}
  clear(){super.clear();this.bytes=0;}
  set(id,value){
-  const bytes=rasterBytes(value);if(bytes>this.maxBytes)throw Error(`圖片解碼需要約 ${Math.ceil(bytes/1048576)} MB，超過目前像素快取預算；請調整資源預算。`);
+  const bytes=rasterBytes(value);if(bytes>this.maxBytes)throw Error(`图片解码需要约 ${Math.ceil(bytes/1048576)} MB，超过目前像素缓存预算；请调整资源预算。`);
   const old=super.get(id),nextBytes=this.bytes-(old?rasterBytes(old):0)+bytes;
   const candidates=[...super.keys()].filter(key=>key!==id&&!this.isPinned(key));let needed=nextBytes,entries=this.size-(old?1:0)+1;
   const evict=[];for(const key of candidates){if(needed<=this.maxBytes&&entries<=this.maxEntries)break;needed-=rasterBytes(super.get(key));entries--;evict.push(key);}
   // A workpiece can use several cameras. Never silently evict a leased input.
-  if(needed>this.maxBytes)throw Error('目前工件的必要圖像加上顯示圖超過像素快取預算；請調整資源預算。');
+  if(needed>this.maxBytes)throw Error('目前工件的必要图像加上显示图超过像素缓存预算；请调整资源预算。');
   for(const key of evict){this.delete(key);this.evictions++;}if(old)this.delete(id);super.set(id,value);this.bytes+=bytes;return this;
  }
  trim(){for(const key of [...super.keys()]){if(this.size<=this.maxEntries&&this.bytes<=this.maxBytes)break;if(!this.isPinned(key)){this.delete(key);this.evictions++;}}}
@@ -39,53 +39,53 @@ export class DatasetImageStore{
  configure(options={}){if(options.readAssetBytes)this.readAssetBytes=options.readAssetBytes;if(options.decodeBytes)this.decodeBytes=options.decodeBytes;if(options.readAsset)this.readAsset=options.readAsset;if(options.decode)this.decode=options.decode;this.thumbnailer=options.thumbnailer||this.thumbnailer||createImageThumbnail;if(!this.cache)this.cache=new RasterCache({maxEntries:options.cacheEntries,maxBytes:options.cacheBytes,isPinned:id=>this.pinned(id)});else{this.cache.maxEntries=positive(options.cacheEntries,this.cache.maxEntries);this.cache.maxBytes=positive(options.cacheBytes,this.cache.maxBytes);this.cache.trim();}return this;}
  pinned(id){return this.project.data?.activeId===id||(this.leases.get(id)||0)>0;}
  reset({keepCache=false}={}){this.generation++;this.pending.clear();this.leases.clear();this.thumbnails.clear();this.thumbnailPending.clear();this.thumbnailBytes=0;if(!keepCache)this.cache.clear();else for(const [id,raster]of this.cache){const image=this.project.imageRecord(id);if(!image||image.contentSha256&&raster.contentSha256!==image.contentSha256||!image.contentSha256&&raster.sha256!==image.sha256)this.cache.delete(id);}this.loads=0;}
- pin(ids){const generation=this.generation,distinct=[...new Set(ids)];for(const id of distinct){if(!this.project.imageRecord(id))throw Error('必要圖像不存在：'+id);}for(const id of distinct)this.leases.set(id,(this.leases.get(id)||0)+1);let released=false;return()=>{if(released)return;released=true;if(generation!==this.generation)return;for(const id of distinct){const n=(this.leases.get(id)||0)-1;if(n>0)this.leases.set(id,n);else this.leases.delete(id);}this.cache.trim();};}
+ pin(ids){const generation=this.generation,distinct=[...new Set(ids)];for(const id of distinct){if(!this.project.imageRecord(id))throw Error('必要图像不存在：'+id);}for(const id of distinct)this.leases.set(id,(this.leases.get(id)||0)+1);let released=false;return()=>{if(released)return;released=true;if(generation!==this.generation)return;for(const id of distinct){const n=(this.leases.get(id)||0)-1;if(n>0)this.leases.set(id,n);else this.leases.delete(id);}this.cache.trim();};}
  async read(record){
-  if(!record)throw Error('圖片不存在');let url=record.dataURL;
-  if(!url&&record.assetRef){if(!validImageAssetRef(record.assetRef))throw Error('圖片資產引用格式錯誤');if(!this.readAsset)throw Error('尚未連接圖像資產讀取器');const result=await this.readAsset(copy(record.assetRef),{imageId:record.id});url=typeof result==='string'?result:result?.dataURL||result?.dataUrl;}
-  if(typeof url!=='string'||!url)throw Error('原圖沒有可讀取的內容');
-  if(url.startsWith('data:image/')){const digest=await encodedImageSha256(url),expected=record.contentSha256||record.assetRef?.sha256;if(expected&&expected!==digest)throw Error(`原圖檔案內容雜湊不一致：${record.name||record.id}`);}
+  if(!record)throw Error('图片不存在');let url=record.dataURL;
+  if(!url&&record.assetRef){if(!validImageAssetRef(record.assetRef))throw Error('图片资产引用格式错误');if(!this.readAsset)throw Error('尚未连接图像资产读取器');const result=await this.readAsset(copy(record.assetRef),{imageId:record.id});url=typeof result==='string'?result:result?.dataURL||result?.dataUrl;}
+  if(typeof url!=='string'||!url)throw Error('原图没有可读取的内容');
+  if(url.startsWith('data:image/')){const digest=await encodedImageSha256(url),expected=record.contentSha256||record.assetRef?.sha256;if(expected&&expected!==digest)throw Error(`原图文件内容哈希不一致：${record.name||record.id}`);}
   return url;
  }
  async readDisplay(record){
-  if(!record)throw Error('圖片不存在');
+  if(!record)throw Error('图片不存在');
   if(record.dataURL||!record.assetRef||!this.readAssetBytes)return {src:await this.read(record),dispose(){}};
-  if(!validImageAssetRef(record.assetRef))throw Error('圖片資產引用格式錯誤');
+  if(!validImageAssetRef(record.assetRef))throw Error('图片资产引用格式错误');
   const generation=this.generation,epoch=this.project.epoch,ref=copy(record.assetRef);
   const current=()=>generation===this.generation&&epoch===this.project.epoch&&this.project.imageRecord(record.id)===record;
   const bytes=await this.readAssetBytes(ref,{imageId:record.id});
-  if(!(bytes instanceof ArrayBuffer)||bytes.byteLength!==ref.size)throw Error('原圖位元組長度與引用不一致');
+  if(!(bytes instanceof ArrayBuffer)||bytes.byteLength!==ref.size)throw Error('原图位元组长度与引用不一致');
   // Snapshot before awaiting the digest: the displayed bytes are exactly the
   // ones verified here, even if a custom reader reuses its ArrayBuffer.
   const blob=new Blob([bytes],{type:ref.mime});
   const hash=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',bytes))).map(b=>b.toString(16).padStart(2,'0')).join('');
-  if(hash!==ref.sha256||record.contentSha256&&hash!==record.contentSha256)throw Error('原圖檔案內容雜湊不一致');
-  if(!current())throw Error('專案已改變，未載入舊圖片');
+  if(hash!==ref.sha256||record.contentSha256&&hash!==record.contentSha256)throw Error('原图文件内容哈希不一致');
+  if(!current())throw Error('项目已改变，未载入旧图片');
   const src=URL.createObjectURL(blob);let disposed=false;
-  return {src,snapshot:()=>new Promise((resolve,reject)=>{const reader=new FileReader();reader.onload=()=>resolve(reader.result);reader.onerror=()=>reject(reader.error||Error('無法讀取引用原圖'));reader.readAsDataURL(blob);}),dispose(){if(!disposed){disposed=true;URL.revokeObjectURL(src);}}};
+  return {src,snapshot:()=>new Promise((resolve,reject)=>{const reader=new FileReader();reader.onload=()=>resolve(reader.result);reader.onerror=()=>reject(reader.error||Error('无法读取引用原图'));reader.readAsDataURL(blob);}),dispose(){if(!disposed){disposed=true;URL.revokeObjectURL(src);}}};
  }
  ensure(id){
   const cached=this.cache.get(id);if(cached)return Promise.resolve(cached);if(this.pending.has(id))return this.pending.get(id);
-  const record=this.project.imageRecord(id),generation=this.generation,epoch=this.project.epoch;if(!record)return Promise.reject(Error('圖片不存在：'+id));if(!this.decode)return Promise.reject(Error('尚未連接圖像解碼器'));
+  const record=this.project.imageRecord(id),generation=this.generation,epoch=this.project.epoch;if(!record)return Promise.reject(Error('图片不存在：'+id));if(!this.decode)return Promise.reject(Error('尚未连接图像解码器'));
   const current=()=>generation===this.generation&&epoch===this.project.epoch&&this.project.imageRecord(id)===record;
-  const task=this.tail.catch(()=>{}).then(async()=>{if(!current())throw Error('專案已改變，未載入舊圖片');const again=this.cache.get(id);if(again)return again;let raster;
+  const task=this.tail.catch(()=>{}).then(async()=>{if(!current())throw Error('项目已改变，未载入旧图片');const again=this.cache.get(id);if(again)return again;let raster;
    if(!record.dataURL&&record.assetRef&&this.readAssetBytes&&this.decodeBytes){
-    if(!validImageAssetRef(record.assetRef))throw Error('圖片資產引用格式錯誤');
+    if(!validImageAssetRef(record.assetRef))throw Error('图片资产引用格式错误');
     const ref=copy(record.assetRef),bytes=await this.readAssetBytes(ref,{imageId:id});
-    if(!current())throw Error('專案已改變，未載入舊圖片');
-    if(!(bytes instanceof ArrayBuffer)||bytes.byteLength!==ref.size)throw Error('原圖位元組長度與引用不一致');
+    if(!current())throw Error('项目已改变，未载入旧图片');
+    if(!(bytes instanceof ArrayBuffer)||bytes.byteLength!==ref.size)throw Error('原图位元组长度与引用不一致');
     raster=await this.decodeBytes(bytes,{mime:ref.mime,expectedSha256:record.contentSha256||ref.sha256});
-   }else{const url=await this.read(record);if(!current())throw Error('專案已改變，未載入舊圖片');raster=await this.decode(url);}
-   if(!current())throw Error('專案已改變，未套用舊圖片像素');this.project.acceptDecodedImage(record,raster);this.cache.set(id,raster);this.loads++;return raster;});
+   }else{const url=await this.read(record);if(!current())throw Error('项目已改变，未载入旧图片');raster=await this.decode(url);}
+   if(!current())throw Error('项目已改变，未套用旧图片像素');this.project.acceptDecodedImage(record,raster);this.cache.set(id,raster);this.loads++;return raster;});
   this.tail=task;this.pending.set(id,task);task.then(()=>{if(this.pending.get(id)===task)this.pending.delete(id);},()=>{if(this.pending.get(id)===task)this.pending.delete(id);});return task;
  }
  thumbnail(id,{maxDimension=256}={}){
-  const record=this.project.imageRecord(id);if(!record)return Promise.reject(Error('圖片不存在'));const key=id+':'+maxDimension,generation=this.generation;
+  const record=this.project.imageRecord(id);if(!record)return Promise.reject(Error('图片不存在'));const key=id+':'+maxDimension,generation=this.generation;
   if(this.thumbnails.has(key)){const value=this.thumbnails.get(key);this.thumbnails.delete(key);this.thumbnails.set(key,value);return Promise.resolve(value);}
   if(this.thumbnailPending.has(key))return this.thumbnailPending.get(key);
   const task=this.thumbnailTail.catch(()=>{}).then(async()=>{
-   if(generation!==this.generation||this.project.imageRecord(id)!==record)throw Error('專案已改變，未讀取舊縮圖');
-   const rendered=await this.thumbnailer(await this.read(record),{maxDimension});if(generation!==this.generation||this.project.imageRecord(id)!==record)throw Error('專案已改變，未套用舊縮圖');
+   if(generation!==this.generation||this.project.imageRecord(id)!==record)throw Error('项目已改变，未读取旧缩图');
+   const rendered=await this.thumbnailer(await this.read(record),{maxDimension});if(generation!==this.generation||this.project.imageRecord(id)!==record)throw Error('项目已改变，未套用旧缩图');
    const value={...rendered,imageId:id,contentSha256:record.contentSha256||record.assetRef?.sha256,role:'thumbnail',coordinateSpace:'thumbnail-pixels',scaleX:rendered.width/record.width,scaleY:rendered.height/record.height};const bytes=value.dataURL.length*2;
    while(this.thumbnails.size&&(this.thumbnails.size>=64||this.thumbnailBytes+bytes>16*1024*1024)){const first=this.thumbnails.keys().next().value;this.thumbnailBytes-=this.thumbnails.get(first).dataURL.length*2;this.thumbnails.delete(first);}
    if(bytes<=16*1024*1024){this.thumbnails.set(key,value);this.thumbnailBytes+=bytes;}return value;

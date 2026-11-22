@@ -11,8 +11,8 @@ import {captureTrialSnapshot,completeTrialSnapshot} from '../src/solution-versio
 const canonical=value=>JSON.parse(JSON.stringify(value,function(k,v){return k==='dataUrl'&&typeof v==='string'&&v.startsWith('data:')&&this.dataURL===v?undefined:v;}));
 const fixture=JSON.parse(await fs.readFile(new URL('../../reviews/2026-10-27-program-flow/actual-pi-workspace-portable.agentcv.json',import.meta.url),'utf8'));
 test('actual Pi trial snapshot keeps pre-computation inputs while merging only its actual result',()=>{
- const baseline=structuredClone(fixture),project={data:baseline,epoch:3},capture=captureTrialSnapshot(project,JSON.stringify(baseline),{label:'真實 Pi 重播',type:'program'}),run=baseline.algorithmRuns.at(-1);
- const originalName=baseline.images[0].name;project.data.images[0].name='運算途中另改的名稱';project.data.workflow.revision=9001;
+ const baseline=structuredClone(fixture),project={data:baseline,epoch:3},capture=captureTrialSnapshot(project,JSON.stringify(baseline),{label:'真实 Pi 重播',type:'program'}),run=baseline.algorithmRuns.at(-1);
+ const originalName=baseline.images[0].name;project.data.images[0].name='运算途中另改的名称';project.data.workflow.revision=9001;
  const receipt=completeTrialSnapshot(capture,{run}),saved=JSON.parse(receipt.content);
  assert.equal(saved.images[0].name,originalName);assert.notEqual(saved.workflow.revision,9001);assert.deepEqual(saved.algorithmRuns.at(-1),canonical(run));assert.equal(saved.historyTrial.id,run.runId);assert.equal(saved.historyTrial.status,run.status);
 });
@@ -27,11 +27,11 @@ test('pipeline result merge does not carry later image labels or unrelated board
 const {realHistoryProject}=await import('./real-history-project.mjs');
 const completed=await realHistoryProject();
 const actualAcceptance=completed.purposeAcceptance,actualRuns=actualAcceptance.runIds.map(id=>completed.algorithmRuns.find(r=>r.runId===id));
-function schemeCapture(){const before=structuredClone(completed);before.algorithmRuns=before.algorithmRuns.filter(r=>!actualAcceptance.runIds.includes(r.runId));const live={data:before,epoch:7};return {live,capture:captureTrialSnapshot(live,before,{type:'purpose-scheme',label:'真實雙節點整圖試算'})};}
+function schemeCapture(){const before=structuredClone(completed);before.algorithmRuns=before.algorithmRuns.filter(r=>!actualAcceptance.runIds.includes(r.runId));const live={data:before,epoch:7};return {live,capture:captureTrialSnapshot(live,before,{type:'purpose-scheme',label:'真实双节点整图试算'})};}
 test('complete real two-node scheme trial restores both dependencies, original pixels and actual result images without later edits',async()=>{
  assert.equal(actualRuns.length,2);assert.ok(actualRuns.every(r=>r.status==='SUCCEEDED'));
  const {live,capture}=schemeCapture(),originalName=capture.snapshot.images[0].name;
- live.data.images[0].name='run finished後的無關修改';live.data.purposeScheme.purposeCard.items[0].label='不應混入Git快照的後改目的';live.data.workflow.revision+=1000;
+ live.data.images[0].name='run finished后的无关修改';live.data.purposeScheme.purposeCard.items[0].label='不应混入Git快照的后改目的';live.data.workflow.revision+=1000;
  const receipt=completeTrialSnapshot(capture,{runs:actualRuns,purposeAcceptance:actualAcceptance}),saved=JSON.parse(receipt.content),restored=new Workspace();await restored.load(saved,decodeBenchmarkImage);
  assert.equal(saved.images[0].name,originalName);assert.notEqual(saved.purposeScheme.purposeCard.items[0].label,live.data.purposeScheme.purposeCard.items[0].label);assert.deepEqual(saved.algorithmRuns.slice(-2),canonical(actualRuns));assert.deepEqual(saved.purposeAcceptance,actualAcceptance);assert.equal(saved.purposeAcceptance.status,'PASS');
  assert.deepEqual(saved.historyTrial.runIds,actualAcceptance.runIds);assert.equal(receipt.runId,actualRuns.at(-1).runId);assert.equal(saved.historyTrial.id,actualRuns.at(-1).runId);assert.equal(saved.historyTrial.status,'SUCCEEDED');

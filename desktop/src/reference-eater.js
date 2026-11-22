@@ -16,13 +16,13 @@ function track(event){
 }
 function startTracking(){if(tracking)return;tracking=true;document.addEventListener('pointermove',track,{passive:true});window.addEventListener('blur',resetGaze);document.addEventListener('pointerout',event=>{if(!event.relatedTarget)resetGaze()});document.addEventListener('visibilitychange',()=>{if(document.hidden)resetGaze()});}
 const copy={
- hungry:['可以分我一口資料嗎？','把圖紙、規格或工件介紹拖到這裡。'],
- ready:['啊——是給我的嗎？','放開檔案，加入這個參考資料空間。'],
- choosing:['我在這裡等你。','選好資料，我就準備開動。'],
- eating:['啊嗚！','正在讀取並保存資料……'],
- happy:['收好了，謝謝你的投餵！','原件已加入專案；解析狀態請看資料內容。'],
- full:['資料已收好','可以繼續拖入，或加入更多資料。'],
- error:['這一口還沒收好。','請再試一次。'],
+ hungry:['可以分我一口资料吗？','把图纸、规格或工件介绍拖到这里。'],
+ ready:['啊——是给我的吗？','放开文件，加入这个参考资料空间。'],
+ choosing:['我在这里等你。','选好资料，我就准备开动。'],
+ eating:['啊呜！','正在读取并保存资料……'],
+ happy:['收好了，谢谢你的投喂！','原件已加入项目；解析状态请看资料内容。'],
+ full:['资料已收好','可以继续拖入，或加入更多资料。'],
+ error:['这一口还没收好。','请再试一次。'],
 };
 export class ReferenceEater{
  constructor(){
@@ -68,7 +68,7 @@ export class ReferenceEater{
     this.set('happy');this.timer=setTimeout(()=>{this.node.dataset.compact=String(this.hasData);this.set(this.hasData?'full':'hungry');},1300);
    }
    else this.set(this.hasData?'full':'hungry');
-  }catch(error){this.set('error',error?.message||'讀取失敗，請重新加入資料。');}
+  }catch(error){this.set('error',error?.message||'读取失败，请重新加入资料。');}
   finally{this.busy=false;if(this.button)this.button.disabled=false;}
  }
  importing(){if(this.busy){this.eatingAt=performance.now();this.set('eating');let snack=this.creature.querySelector('.snack');if(!snack){snack=document.createElement('span');snack.className='snack';snack.textContent='≋';snack.setAttribute('aria-hidden','true');this.creature.append(snack);}snack.style.animation='none';void snack.offsetWidth;snack.style.animation='';}}

@@ -6,16 +6,16 @@ const stable=x=>JSON.stringify(x,(_,v)=>record(v)?Object.fromEntries(Object.entr
 const same=(a,b)=>stable(a)===stable(b);
 const frames=c=>[c?.coordinates,c?.from,c?.to].filter(Boolean);
 const transport=c=>['image','mask'].includes(c.kind)?'image':c.kind==='file'?'file':'evidence';
-const issue=(code,path,message)=>({code,path,message,hint:'讀取 dataContract 與 canonicalSchema；修正來源、型別、座標系或單位，validate_purpose_scheme 通過後重新執行。不可只改標籤冒充座標轉換。'});
+const issue=(code,path,message)=>({code,path,message,hint:'读取 dataContract 与 canonicalSchema；修正来源、型别、坐标系或单位，validate_purpose_scheme 通过后重新执行。不可只改标签冒充坐标转换。'});
 
 export function dataContractIssues(contract,path='dataContract'){
  if(validateContract(contract))return [];
- return [issue('DATA_CONTRACT_INVALID',path,'資料契約格式不完整或不支援。'),...validateContract.errors.map(e=>issue('DATA_CONTRACT_INVALID',path+e.instancePath.replaceAll('/','.'),e.message))];
+ return [issue('DATA_CONTRACT_INVALID',path,'资料契约格式不完整或不支持。'),...validateContract.errors.map(e=>issue('DATA_CONTRACT_INVALID',path+e.instancePath.replaceAll('/','.'),e.message))];
 }
 
 export function compileDataContracts(scheme){
  const errors=[],warnings=[],nodes=scheme.operatorGraph?.nodes||[],byId=new Map(nodes.map(n=>[n.id,n])),strict=scheme.execution?.dataContracts==='required';
- const missing=(path)=>{(strict?errors:warnings).push(issue('DATA_CONTRACT_MISSING',path,'此端口沒有語義契約，無法驗證型別、座標系與單位。'));};
+ const missing=(path)=>{(strict?errors:warnings).push(issue('DATA_CONTRACT_MISSING',path,'此端口没有语义契约，无法验证型别、坐标系与单位。'));};
  const check=(c,path,node)=>{
   if(!c){missing(path);return false;}
   const invalid=dataContractIssues(c,path);errors.push(...invalid);if(invalid.length)return false;
@@ -27,8 +27,8 @@ export function compileDataContracts(scheme){
     valid=artifact?.type==='image'&&(f.nodeId===node.id||Object.values(node.inputs||{}).some(i=>
      (i.nodeId===f.nodeId&&i.artifactId===f.artifactId)||frames(byId.get(i.nodeId)?.expected_outputs?.find(o=>o.id===i.artifactId)?.dataContract).some(c=>same(c.frame,f))));
    }
-   if(!valid)errors.push(issue('COORDINATE_FRAME_UNAVAILABLE',path,'座標系必須引用本件具名輸入、固定參考，或本節點／明確圖像輸入的實際圖像產物。'));
-   if(['image','mask'].includes(c.kind)&&coordinates.unit!=='px')errors.push(issue('IMAGE_COORDINATES_REQUIRE_PIXELS',path,'圖像柵格座標使用 px；物理座標需明確量測或幾何轉換。'));
+   if(!valid)errors.push(issue('COORDINATE_FRAME_UNAVAILABLE',path,'坐标系必须引用本件具名输入、固定参考，或本节点／明确图像输入的实际图像产物。'));
+   if(['image','mask'].includes(c.kind)&&coordinates.unit!=='px')errors.push(issue('IMAGE_COORDINATES_REQUIRE_PIXELS',path,'图像栅格坐标使用 px；物理坐标需明确量测或几何转换。'));
   }
   return true;
  };
@@ -36,11 +36,11 @@ export function compileDataContracts(scheme){
   const base=`operatorGraph.nodes.${index}`;
   for(const [i,output]of (node.expected_outputs||[]).entries()){
    const path=`${base}.expected_outputs.${i}.dataContract`;
-   if(check(output.dataContract,path,node)&&transport(output.dataContract)!==output.type)errors.push(issue('DATA_TRANSPORT_MISMATCH',path,`契約 ${output.dataContract.kind} 必須以 ${transport(output.dataContract)} 保存。`));
+   if(check(output.dataContract,path,node)&&transport(output.dataContract)!==output.type)errors.push(issue('DATA_TRANSPORT_MISMATCH',path,`契约 ${output.dataContract.kind} 必须以 ${transport(output.dataContract)} 保存。`));
   }
   for(const [slot,input]of Object.entries(node.inputs||{})){
    const path=`${base}.inputs.${slot}.dataContract`,producer=byId.get(input.nodeId)?.expected_outputs?.find(o=>o.id===input.artifactId);
-   if(check(input.dataContract,path,node)&&!same(input.dataContract,producer?.dataContract))errors.push(issue('DATA_CONTRACT_MISMATCH',path,'輸入契約與上游輸出不同；沒有隱式型別、單位或座標轉換。'));
+   if(check(input.dataContract,path,node)&&!same(input.dataContract,producer?.dataContract))errors.push(issue('DATA_CONTRACT_MISMATCH',path,'输入契约与上游输出不同；没有隐式型别、单位或坐标转换。'));
   }
  }
  return {errors,warnings};
@@ -75,38 +75,38 @@ export function auditDataContracts(run,expected,{scheme,upstream}={}){
   const path=`expected_outputs.${index}`,invalid=dataContractIssues(c,path+'.dataContract');errors.push(...invalid);if(invalid.length)continue;
   if(run.status!=='SUCCEEDED'||run.execution?.status==='FAULT')continue;
   const a=run.artifacts?.find(a=>a.id===output.id),add=(code,message)=>errors.push(issue(code,path,message));
-  if(!a){if(run.result?.valid!==false)add('DATA_OUTPUT_MISSING',`缺少宣告的產物 ${output.id}。`);continue;}
-  if((a.type==='json'?'evidence':a.type)!==transport(c)){add('DATA_OUTPUT_TYPE_MISMATCH',`${output.id} 的實際儲存型別不符合 ${c.kind}。`);continue;}
+  if(!a){if(run.result?.valid!==false)add('DATA_OUTPUT_MISSING',`缺少宣告的产物 ${output.id}。`);continue;}
+  if((a.type==='json'?'evidence':a.type)!==transport(c)){add('DATA_OUTPUT_TYPE_MISMATCH',`${output.id} 的实际储存型别不符合 ${c.kind}。`);continue;}
   if(a.collection!==undefined){
    const consumed=scheme?.operatorGraph?.nodes?.some(node=>Object.values(node.inputs||{}).some(input=>input.nodeId===run.schemeNodeId&&input.artifactId===a.id));
-   if(c.kind!=='json'||!isUncapturedArtifact(a)||consumed){add('DATA_OUTPUT_NOT_CAPTURED','必要或未經核對的產物不可省略採集。');continue;}
+   if(c.kind!=='json'||!isUncapturedArtifact(a)||consumed){add('DATA_OUTPUT_NOT_CAPTURED','必要或未经核对的产物不可省略采集。');continue;}
    bindings[output.id]={dataContract:c,frames:[],collection:a.collection};continue;
   }
   const resolved=frames(c).map(coord=>frameBinding(coord,run,scheme,upstream));
-  if(resolved.some(b=>!b))add('DATA_FRAME_UNRESOLVED',`${output.id} 的座標系未能綁定本次真實圖像。`);
+  if(resolved.some(b=>!b))add('DATA_FRAME_UNRESOLVED',`${output.id} 的坐标系未能绑定本次真实图像。`);
   bindings[output.id]={dataContract:c,frames:resolved.filter(Boolean)};
   const data=a.data;
   if(['image','mask'].includes(c.kind)){
-   if(!Number.isInteger(a.width)||a.width<1||!Number.isInteger(a.height)||a.height<1)add('DATA_IMAGE_INVALID','實際圖像沒有有效尺寸。');
-   const b=resolved[0];if(b&&(a.width!==b.width||a.height!==b.height))add('DATA_IMAGE_FRAME_SIZE_MISMATCH','圖像尺寸與宣告的像素座標系不一致；縮放／裁切產物應有自己的座標系。');
-   if(c.kind==='mask'&&(a.channels!==1||a.binary!==true))add('DATA_MASK_INVALID','mask 必須由實際單通道二值像素產生；請檢查分割結果與執行核心版本。');
+   if(!Number.isInteger(a.width)||a.width<1||!Number.isInteger(a.height)||a.height<1)add('DATA_IMAGE_INVALID','实际图像没有有效尺寸。');
+   const b=resolved[0];if(b&&(a.width!==b.width||a.height!==b.height))add('DATA_IMAGE_FRAME_SIZE_MISMATCH','图像尺寸与宣告的像素坐标系不一致；缩放／裁切产物应有自己的坐标系。');
+   if(c.kind==='mask'&&(a.channels!==1||a.binary!==true))add('DATA_MASK_INVALID','mask 必须由实际单通道二值像素产生；请检查分割结果与执行核心版本。');
   }else if(c.kind==='measurement'){
-   if(!record(data)||!finite(data.value))add('DATA_MEASUREMENT_INVALID','量測產物需為 {value:有限數值, unit:宣告單位}。');
-   if(data?.unit!==c.unit)add('DATA_UNIT_MISMATCH','實際量測單位與端口契約不一致。');
+   if(!record(data)||!finite(data.value))add('DATA_MEASUREMENT_INVALID','量测产物需为 {value:有限数值, unit:宣告单位}。');
+   if(data?.unit!==c.unit)add('DATA_UNIT_MISMATCH','实际量测单位与端口契约不一致。');
   }else if(['points','contours','roi'].includes(c.kind)){
-   if(!same(data?.coordinates,c.coordinates))add('DATA_COORDINATES_MISMATCH','幾何資料的 coordinates 與端口契約不一致。');
-   if(c.kind==='contours'?!Array.isArray(data?.contours)||!data.contours.every(v=>points(v,1)):!points(data?.points,c.kind==='roi'?3:0))add('DATA_GEOMETRY_INVALID','幾何資料須使用有限 {x,y} 點；ROI 至少三點，每條輪廓至少一點。');
+   if(!same(data?.coordinates,c.coordinates))add('DATA_COORDINATES_MISMATCH','几何资料的 coordinates 与端口契约不一致。');
+   if(c.kind==='contours'?!Array.isArray(data?.contours)||!data.contours.every(v=>points(v,1)):!points(data?.points,c.kind==='roi'?3:0))add('DATA_GEOMETRY_INVALID','几何资料须使用有限 {x,y} 点；ROI 至少三点，每条轮廓至少一点。');
   }else if(c.kind==='homography'){
-   if(!same(data?.from,c.from)||!same(data?.to,c.to))add('DATA_COORDINATES_MISMATCH','變換 from/to 座標系與端口契約不一致。');
+   if(!same(data?.from,c.from)||!same(data?.to,c.to))add('DATA_COORDINATES_MISMATCH','变换 from/to 坐标系与端口契约不一致。');
    const m=data?.matrix;
-   if(!Array.isArray(m)||m.length!==3||!m.every(r=>Array.isArray(r)&&r.length===3&&r.every(finite)))add('DATA_TRANSFORM_INVALID','平面投影 matrix 必須為有限數值的 3×3 矩陣。');
+   if(!Array.isArray(m)||m.length!==3||!m.every(r=>Array.isArray(r)&&r.length===3&&r.every(finite)))add('DATA_TRANSFORM_INVALID','平面投影 matrix 必须为有限数值的 3×3 矩阵。');
    else {
     const scale=Math.max(...m.flat().map(Math.abs)),n=m.map(r=>r.map(v=>v/scale));
     const det=n[0][0]*(n[1][1]*n[2][2]-n[1][2]*n[2][1])-n[0][1]*(n[1][0]*n[2][2]-n[1][2]*n[2][0])+n[0][2]*(n[1][0]*n[2][1]-n[1][1]*n[2][0]);
-    if(!scale||det===0)add('DATA_TRANSFORM_DEGENERATE','此矩陣退化，不能表示可逆平面映射；未取得映射應回報正常 NOT_FOUND。');
+    if(!scale||det===0)add('DATA_TRANSFORM_DEGENERATE','此矩阵退化，不能表示可逆平面映射；未取得映射应回报正常 NOT_FOUND。');
    }
    // This is a representation check, not evidence that the fitted mapping is accurate.
-  }else if(c.kind==='classification'&&!c.categories.includes(data?.categoryId))add('DATA_CATEGORY_INVALID','分類產物 categoryId 不在契約類別內。');
+  }else if(c.kind==='classification'&&!c.categories.includes(data?.categoryId))add('DATA_CATEGORY_INVALID','分类产物 categoryId 不在契约类别内。');
  }
- return {schema:'agentcv-data-contract-audit-1',valid:errors.length===0,errors,bindings,checked:expected.filter(o=>o.dataContract).length,untyped:expected.filter(o=>!o.dataContract).length,scope:'實際端口資料、來源綁定、有限數值與格式檢查；不證明算法精度或幾何轉換正確性。'};
+ return {schema:'agentcv-data-contract-audit-1',valid:errors.length===0,errors,bindings,checked:expected.filter(o=>o.dataContract).length,untyped:expected.filter(o=>!o.dataContract).length,scope:'实际端口资料、来源绑定、有限数值与格式检查；不证明算法精度或几何转换正确性。'};
 }

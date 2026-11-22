@@ -35,6 +35,6 @@ test('terminal results cannot route again or own decision logic',()=>{
   if(defect==='edge')bad.edges.push({from:exit.id,to:'scheme::classification'});
   if(defect==='rules')exit.rules=spec.rules;
   if(defect==='model')exit.decisionModel=classificationDecisionModel(spec);
-  assert.throws(()=>assertClassificationFlow(bad,spec),/結果出口不得/);
+  assert.throws(()=>assertClassificationFlow(bad,spec),/结果出口不得/);
  }
 });

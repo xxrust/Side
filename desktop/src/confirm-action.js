@@ -1,7 +1,7 @@
 // WKWebView may cancel window.confirm without presenting a dialog. Keep this
 // decision in the document so desktop and browser users see the same controls.
 let pending;
-export function confirmAction(message,{title='確認切換專案',confirmLabel='繼續',cancelLabel='取消'}={}){
+export function confirmAction(message,{title='确认切换项目',confirmLabel='继续',cancelLabel='取消'}={}){
  if(pending)return pending;
  const previous=document.activeElement,dialog=document.createElement('dialog');dialog.className='confirm-action-dialog';dialog.setAttribute('aria-label',title);
  const heading=document.createElement('h2');heading.textContent=title;

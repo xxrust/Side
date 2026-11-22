@@ -99,7 +99,7 @@ test('input display leases retain the visible original until replacement and rel
   const pane=h.w.Renderer.mountInputPane(view,{},gallery),a=await pane.prepare({imageId:'a'},{});pane.update({imageId:'a'},{prepared:a});
   const b=await pane.prepare({imageId:'b'},{});assert.deepEqual(disposed,[],'visible A remains usable while B is prepared');
   pane.update({imageId:'b'},{prepared:b});assert.deepEqual(disposed,['a']);
-  const stale=pane.prepare({imageId:'c'},{}),rejected=assert.rejects(stale,/過期/);const d=await pane.prepare({imageId:'d'},{});resolveC();await rejected;assert.deepEqual(disposed,['a','c']);
+  const stale=pane.prepare({imageId:'c'},{}),rejected=assert.rejects(stale,/过期/);const d=await pane.prepare({imageId:'d'},{});resolveC();await rejected;assert.deepEqual(disposed,['a','c']);
   pane.destroy();assert.deepEqual(disposed,['a','c','b','d']);assert.equal(d.frame.source.role,'input');
  }finally{h.dom.window.close();}
 });
@@ -136,7 +136,7 @@ test('preview RGB never reports downsampled values as original pixels',async()=>
   h.release();const r=h.renderer,frame=await r.prepareSource(previewSource(h));r.commitSource(frame,{deferFit:true});
   r.view={scale:.25,x:0,y:0,fitted:false};r.bounds=()=>({width:10,height:10});r.localPoint=()=>({x:.1,y:.1});
   let sampled=0;r.sampleContext={clearRect(){sampled++;},drawImage(){},getImageData(){return {data:[1,2,3]};}};
-  r.sampleRGB({});assert.equal(sampled,0);assert.match(r.rgb.textContent,/載入原圖/);
+  r.sampleRGB({});assert.equal(sampled,0);assert.match(r.rgb.textContent,/载入原图/);
   await r.ensureOriginal();r.sampleRGB({});assert.equal(sampled,1);assert.equal(r.rgb.textContent,'RGB 1, 2, 3');
  }finally{h.dom.window.close();}
 });
@@ -160,7 +160,7 @@ test('wrong original dimensions retain visible preview and report failure once',
  }finally{h.dom.window.close();}
 });
 test('preview descriptor dimensions must match actual decoded pixels',async()=>{
- const h=setup();try{h.release();const s=previewSource(h);await assert.rejects(h.renderer.prepareSource({...s,preview:{...s.preview,width:2}}),/尺寸與宣告不一致/);await assert.rejects(h.renderer.prepareSource({...s,preview:{...s.preview,width:3}}),/身份或尺寸無效/);}finally{h.dom.window.close();}
+ const h=setup();try{h.release();const s=previewSource(h);await assert.rejects(h.renderer.prepareSource({...s,preview:{...s.preview,width:2}}),/尺寸与宣告不一致/);await assert.rejects(h.renderer.prepareSource({...s,preview:{...s.preview,width:3}}),/身份或尺寸无效/);}finally{h.dom.window.close();}
 });
 
 test('preview upgrades at device-pixel density and ready access retains the full frame',async()=>{

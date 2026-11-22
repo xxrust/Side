@@ -28,7 +28,7 @@ export function assembleWorkpieceRecord({recordFields,faults,cancelled,result,ru
  return {...recordFields,execution:{status:cancelled?'CANCELLED':faults.length?'FAULT':'COMPLETED',faults},result,evidenceReady:runs.length>0&&!cancelled&&!faults.length&&runs.every(r=>r.evidenceAudit?.status==='READY_FOR_REVIEW'&&r.evidenceAudit?.procedureStatus==='READY_FOR_REVIEW'),observations,nodeStates,timing,at};
 }
 export function workpieceObservations(scheme,nodeStates,runMap){
- return scheme.classificationSpec.metrics.map(metric=>{const bindings=scheme.metricBindings.filter(b=>b.metric===metric.id),candidates=bindings.map(b=>{const run=runMap.get(b.nodeId),s=nodeStates.find(s=>s.nodeId===b.nodeId)?.status||state(run),value=path(run?.result,b.path);return {metric:metric.id,value:s==='VALID'&&value!==undefined&&value!==null?value:null,valid:s==='VALID'&&value!==undefined&&value!==null,status:s==='VALID'&&value!==undefined&&value!==null?'MEASURED':s==='UNKNOWN'?'UNKNOWN':s==='NOT_FOUND'?'NOT_FOUND':s==='SKIPPED'?'SKIPPED':'MISSING',nodeId:b.nodeId,runId:run?.runId};});return candidates.find(c=>c.valid)||candidates.find(c=>c.status==='UNKNOWN')||candidates.find(c=>c.status==='NOT_FOUND')||candidates[0]||{metric:metric.id,status:'MISSING'};});
+ return scheme.classificationSpec.metrics.map(metric=>{const bindings=scheme.metricBindings.filter(b=>b.metric===metric.id),candidates=bindings.map(b=>{const run=runMap.get(b.nodeId),nodeState=nodeStates.find(s=>s.nodeId===b.nodeId),s=nodeState?.status||state(run),disabled=s==='SKIPPED'&&nodeState?.reason==='NODE_DISABLED',value=path(run?.result,b.path);return {metric:metric.id,value:s==='VALID'&&value!==undefined&&value!==null?value:null,valid:s==='VALID'&&value!==undefined&&value!==null,status:s==='VALID'&&value!==undefined&&value!==null?'MEASURED':s==='UNKNOWN'?'UNKNOWN':s==='NOT_FOUND'?'NOT_FOUND':disabled?'DISABLED':s==='SKIPPED'?'SKIPPED':'MISSING',nodeId:b.nodeId,runId:run?.runId};});return candidates.find(c=>c.valid)||candidates.find(c=>c.status==='UNKNOWN')||candidates.find(c=>c.status==='NOT_FOUND')||candidates.find(c=>c.status!=='DISABLED')||candidates[0]||{metric:metric.id,status:'MISSING'};});
 }
 const datasetLocks=new WeakSet();
 const id=()=>globalThis.crypto?.randomUUID?.()||`inspection-${Date.now()}-${Math.random().toString(16).slice(2)}`;
@@ -70,13 +70,13 @@ function defaultWorkpieceCount(project,sourceId){
  return Math.max(0,total-removed);
 }
 export async function runDatasetScheme(project,execute,options={}){
- if(options.expectedSchemeFingerprint&&schemeFingerprint(project.data.purposeScheme)!==options.expectedSchemeFingerprint)throw Error('目前方案與指定診斷紀錄不同；未以新方案冒充同條件重跑');
+ if(options.expectedSchemeFingerprint&&schemeFingerprint(project.data.purposeScheme)!==options.expectedSchemeFingerprint)throw Error('目前方案与指定诊断记录不同；未以新方案冒充同条件重跑');
  if(options.baselineId)options={...options,...baselineRunOptions(project,options.baselineId,{actor:options.baselineActor})};
  qaPhase('runner-validation-start');
  const compilation=validateProjectScheme(project,project.data.purposeScheme,{mode:'scheme'});
  qaPhase('runner-validation-complete');
- if(!compilation.ok){const error=Error('方案未編譯：先讀errors/questions補齊分類、前提、依據。');error.code='SCHEME_COMPILE_FAILED';error.audit=compilation;throw error;}
- if(project.data.purposeScheme?.execution?.unit!=='workpiece')throw Error('逐件runner需要execution.unit=workpiece；舊方案請使用legacy入口。');
+ if(!compilation.ok){const error=Error('方案未编译：先读errors/questions补齐分类、前提、依据。');error.code='SCHEME_COMPILE_FAILED';error.audit=compilation;throw error;}
+ if(project.data.purposeScheme?.execution?.unit!=='workpiece')throw Error('逐件runner需要execution.unit=workpiece；旧方案请使用legacy入口。');
  if(schemeRequiresPhysicalCalibration(project.data.purposeScheme)){
   const refs=new Set(Object.values(project.data.purposeScheme?.execution?.referenceInputs||{}));
   const sourceSets=(project.data.visualInquiry?.boards||[]).flatMap(board=>board.projectSpaces?.sources||[]);
@@ -86,9 +86,9 @@ export async function runDatasetScheme(project,execute,options={}){
       ? new Set(sourceSets.find(source=>source.id===options.sourceId)?.imageIds||((project.data.images||[]).filter(image=>image.sourceId===options.sourceId).map(image=>image.id)))
       : new Set(defaultSourceImageIds(project,null)||((project.data.images||[]).map(image=>image.id)));
   const invalid=(project.data.images||[]).filter(image=>scopedIds.has(image.id)&&!refs.has(image.id)).map(image=>({imageId:image.id,name:image.name,calibration:project.scale(image.id)})).filter(row=>row.calibration?.status!=='VALID');
-  if(invalid.length){const error=Error('方案需要已確認的實測標定；目前至少一張輸入仍是 UNKNOWN 或只有理論比例，已阻止毫米判定。');error.code='CALIBRATION_REQUIRED';error.details={required:'VALID',invalid};throw error;}
+  if(invalid.length){const error=Error('方案需要已确认的实测标定；目前至少一张输入仍是 UNKNOWN 或只有理论比例，已阻止毫米判定。');error.code='CALIBRATION_REQUIRED';error.details={required:'VALID',invalid};throw error;}
  }
- if(datasetLocks.has(project))throw Error('本專案已有逐件檢測正在執行，請先完成或取消。');
+ if(datasetLocks.has(project))throw Error('本项目已有逐件检测正在执行，请先完成或取消。');
  datasetLocks.add(project);let inputUnits;
  try{
  const scheme=clone(project.data.purposeScheme),basis=schemeFingerprint(scheme),epoch=project.epoch,selectionRevision=project.imageSelection??0,workflowRevision=project.workflow.revision,byNode=new Map(scheme.operatorGraph.nodes.map(n=>[n.id,n])),nodes=compilation.order.map(id=>byNode.get(id));
@@ -105,11 +105,11 @@ export async function runDatasetScheme(project,execute,options={}){
  // batch entry point opts into the bounded diagnostic policy explicitly.
  const artifactRetention=normalizeArtifactRetention(options.artifactRetention,options.artifactRetention?DEFAULT_BATCH_ARTIFACT_RETENTION:{...DEFAULT_BATCH_ARTIFACT_RETENTION,mode:'all'});
  const resumeEntry=options.resumeExecutionId?(project.data.datasetExecutions||[]).find(candidate=>candidate.id===options.resumeExecutionId):null;
- if(options.resumeExecutionId&&(!resumeEntry||resumeEntry.schemeFingerprint!==basis||resumeEntry.sourceId!==(options.sourceId||null)))throw Error('指定的資料集執行不存在，或與目前方案／圖像源不一致，不能續跑。');
+ if(options.resumeExecutionId&&(!resumeEntry||resumeEntry.schemeFingerprint!==basis||resumeEntry.sourceId!==(options.sourceId||null)))throw Error('指定的资料集执行不存在，或与目前方案／图像源不一致，不能续跑。');
  const entry=resumeEntry?(isImmutableJson(resumeEntry)?{...clone({...resumeEntry,units:undefined,schemeSnapshot:undefined}),units:resumeEntry.units.slice(),schemeSnapshot:resumeEntry.schemeSnapshot}:projectSnapshot(resumeEntry)):{schema:'agentcv-dataset-execution-1',evidenceContract:'per-operator-triad-and-timing-1',timingRequirement:clone(scheme.execution?.timingRequirement||null),id:id(),schemeFingerprint:basis,sourceId:options.sourceId||null,status:'RUNNING',processed:0,total,units:[],artifactRetention,artifactRetentionSummary:{units:0,imageArtifacts:0,retainedImageArtifacts:0,metadataOnlyImageArtifacts:0,fullPixelUnits:0},counts:{execution:{COMPLETED:0,FAULT:0,CANCELLED:0},categories:Object.fromEntries(scheme.classificationSpec.categories.map(c=>[c.id,0])),exits:{FAULT:0,CANCELLED:0,...Object.fromEntries(scheme.classificationSpec.categories.map(c=>['PRODUCT:'+c.id,0]))},evidence:{ready:0,notReady:0},regression:createClassificationMetrics(scheme.classificationSpec.categories)},startedAt:new Date().toISOString(),retention:options.saveUnitResult?'durable-unit-records':'project-memory',cancellationPolicy:'between-node; active worker finishes or its configured timeout terminates it',humanConfirmed:false,delivered:false};
  if(resumeEntry){entry.status='RUNNING';entry.total=entry.total??total;entry.startedAt=new Date().toISOString();delete entry.finishedAt;delete entry.error;delete entry.activeUnit;entry.retention=options.saveUnitResult?'durable-unit-records':entry.retention;}
  const inventoryIds=Array.isArray(options.units)?options.units.flatMap(unit=>unit?.imageIds||[]):options.sourceId?((project.data.visualInquiry?.boards||[]).flatMap(board=>board.projectSpaces?.sources||[]).find(source=>source.id===options.sourceId)?.imageIds||[]):(defaultSourceImageIds(project,null)||project.data.images.map(image=>image.id));
- entry.sourceInventory={sourceId:options.sourceId||null,total:inventoryIds.length,eligibleTotal:total,attemptedImageIds:[...new Set(entry.units.flatMap(unit=>unit.imageIds||[]))],unattemptedImageIds:inventoryIds.filter(imageId=>!entry.units.some(unit=>(unit.imageIds||[]).includes(imageId))),excludedCount:Math.max(0,inventoryIds.length-(total??0)),note:inventoryIds.length>(total??0)?'來源中有圖片未納入本次執行；平台必須明示未執行，不得當作沒有分類或已驗證。':'來源圖片全部納入本次執行。'};
+ entry.sourceInventory={sourceId:options.sourceId||null,total:inventoryIds.length,eligibleTotal:total,attemptedImageIds:[...new Set(entry.units.flatMap(unit=>unit.imageIds||[]))],unattemptedImageIds:inventoryIds.filter(imageId=>!entry.units.some(unit=>(unit.imageIds||[]).includes(imageId))),excludedCount:Math.max(0,inventoryIds.length-(total??0)),note:inventoryIds.length>(total??0)?'来源中有图片未纳入本次执行；平台必须明示未执行，不得当作没有分类或已验证。':'来源图片全部纳入本次执行。'};
  // One user-level undo boundary. Internal node records are durable observations,
  // not a reason to clone the entire dataset into undo once per workpiece.
  entry.schemeSnapshot=immutableJson(scheme);
@@ -117,11 +117,11 @@ export async function runDatasetScheme(project,execute,options={}){
  if(options.baselineId){entry.baselineId=options.baselineId;entry.acceptanceAgreementId=currentAgreement(project)?.id||null;entry.baselineActor=options.baselineActor;}
  inputUnits=createWorkpieceInputPrefetch(project,unitsFrom(project,options),{enabled:options.prefetchInputs===true&&(!options.units||Array.isArray(options.units)),deferPreparation:options.deferInputPrefetch,signal:options.signal,isCurrent:()=>project.epoch===epoch&&project.workflow.revision===workflowRevision&&schemeFingerprint(project.data.purposeScheme)===basis});
  if(!resumeEntry)await inputUnits.prime();
- if(project.epoch!==epoch||project.workflow.revision!==workflowRevision||schemeFingerprint(project.data.purposeScheme)!==basis)throw Error('方案／專案在批次準備期間改變；停止派發。');
+ if(project.epoch!==epoch||project.workflow.revision!==workflowRevision||schemeFingerprint(project.data.purposeScheme)!==basis)throw Error('方案／项目在批次准备期间改变；停止派发。');
  qaPhase('runner-checkpoint-start');project.checkpoint();qaPhase('runner-checkpoint-complete');
  if(programPreparation){
   entry.programPreparation=await programPreparation;qaPhase('runner-program-preparation-complete');
-  if(project.epoch!==epoch||project.workflow.revision!==workflowRevision||schemeFingerprint(project.data.purposeScheme)!==basis)throw Error('方案／專案在程式準備期間改變；停止派發。');
+  if(project.epoch!==epoch||project.workflow.revision!==workflowRevision||schemeFingerprint(project.data.purposeScheme)!==basis)throw Error('方案／项目在程序准备期间改变；停止派发。');
  }
 
  project.data.datasetExecutions||=[];if(resumeEntry)project.data.datasetExecutions[project.data.datasetExecutions.indexOf(resumeEntry)]=entry;else project.data.datasetExecutions.push(entry);
@@ -132,12 +132,12 @@ export async function runDatasetScheme(project,execute,options={}){
   for await(const unit of inputUnits){
    if(resumeEntry&&entry.units.some(saved=>saved.unitId===unit.id))continue;
    if(options.signal?.aborted){entry.status='CANCELLED';break;}
-   if(project.epoch!==epoch||project.workflow.revision!==workflowRevision||schemeFingerprint(project.data.purposeScheme)!==basis||!auditSchemeUnderstanding(project,scheme).ok)throw Error('方案／專案或檢測含義在批次執行期間改變；已保存單件仍保留，停止派發。');
+   if(project.epoch!==epoch||project.workflow.revision!==workflowRevision||schemeFingerprint(project.data.purposeScheme)!==basis||!auditSchemeUnderstanding(project,scheme).ok)throw Error('方案／项目或检测含义在批次执行期间改变；已保存单件仍保留，停止派发。');
    const imageIds=unit.imageIds||Object.values(unit.views||{});
    if(import.meta.env?.VITE_INSPECTION_QA==='1')globalThis.AgentCVDesktop?.qaWorkpieceStarted?.({executionId:entry.id,unitId:unit.id,imageIds});
-   if(!unit.id||!Array.isArray(imageIds)||!imageIds.length||new Set(imageIds).size!==imageIds.length)throw Error('單件需要穩定id及不重複imageIds；多視圖只能屬於同一工件。');
-   if(scheme.execution.inputSlots.length>1){if(!unit.views||scheme.execution.inputSlots.some(s=>s.required&&!unit.views[s.id])||Object.values(unit.views).some(imageId=>!imageIds.includes(imageId)))throw Error('同件多視圖需views:{slotId:imageId}，不得把資料集誤當多視圖。');}
-   else if(imageIds.length!==1)throw Error('單視圖方案每件只能一張圖；多視圖須先聲明inputSlots並提供views。');
+   if(!unit.id||!Array.isArray(imageIds)||!imageIds.length||new Set(imageIds).size!==imageIds.length)throw Error('单件需要稳定id及不重复imageIds；多视图只能属于同一工件。');
+   if(scheme.execution.inputSlots.length>1){if(!unit.views||scheme.execution.inputSlots.some(s=>s.required&&!unit.views[s.id])||Object.values(unit.views).some(imageId=>!imageIds.includes(imageId)))throw Error('同件多视图需views:{slotId:imageId}，不得把资料集误当多视图。');}
+   else if(imageIds.length!==1)throw Error('单视图方案每件只能一张图；多视图须先声明inputSlots并提供views。');
    // Keep the completed display until the next unit has a verified replacement.
    beginWorkpieceArtifactPixels(project,unit.id,{preserveDisplay:true});
    const referenceInputs=scheme.execution.referenceInputs||{},referenceIds=[...new Set(Object.values(referenceInputs))],inputIds=[...new Set([...imageIds,...referenceIds])];
@@ -150,14 +150,14 @@ export async function runDatasetScheme(project,execute,options={}){
    qaPhase('runner-unit-start');publish('unit-started');
    try{
    const inputReadStart=performance.now();
-   try{if(referenceIds.some(id=>imageIds.includes(id)))throw Error('固定參考圖不可同時當作本件待檢圖；請分開referenceInputs與工件圖像源。');releaseInputs=project.pinImages?.(inputIds)||(()=>{});
+   try{if(referenceIds.some(id=>imageIds.includes(id)))throw Error('固定参考图不可同时当作本件待检图；请分开referenceInputs与工件图像源。');releaseInputs=project.pinImages?.(inputIds)||(()=>{});
     if(options.parallelInputVerification===true&&options.executeSession&&options.fileBackedInputs===true&&project.ensureImagePixels&&nodes.every(n=>!n.nativePlan)&&inputIds.some(id=>!project.pixels.has(id)))pendingInputs=beginPendingInputPreparation(project,inputIds);
     const load=async()=>{if(project.ensureImagePixels)for(const imageId of inputIds)await project.ensureImagePixels(imageId);};
     if(pendingInputs){
      const expected=algorithmContext(project,{imageIds:inputIds,inputPreparation:pendingInputs.token}).source;
      inputVerification=load().then(()=>{
       const actual=algorithmContext(project,{imageIds:inputIds}).source;
-      if(!jsonDataEqual(actual,expected))throw Error('原圖核驗後身分改變，未採用預先派發結果');
+      if(!jsonDataEqual(actual,expected))throw Error('原图核验后身分改变，未采用预先派发结果');
       inputVerificationMs=performance.now()-inputReadStart;qaPhase('runner-input-ready');return actual;
      }).catch(error=>{inputVerificationError=error;throw error;});
      inputVerification.catch(()=>{});
@@ -227,9 +227,9 @@ export async function runDatasetScheme(project,execute,options={}){
    const spans=runs.map(r=>({nodeId:r.schemeNodeId,runId:r.runId,programMs:r.durationMs,backend:r.backend||r.executionBackend||'python-extension',host:r.timing?.hostPhases||null,native:r.timing?.native||null}));
    const classificationMs=performance.now()-classificationStart-(publishMs-publishBeforeClassification);
    record.timing.totalMs=performance.now()-unitStart;
-   const dispatchLabel=runs.some(r=>r.backend==='rust-native')?'派發與算法執行（Rust 原生／Python fallback）':'派發與 Python 執行';
-   const parts=[{key:'input',label:'原圖讀取與準備',ms:inputReadMs},{key:'preparation',label:'節點輸入與契約核對',ms:spans.reduce((sum,s)=>sum+(s.host?.preparationMs||0),0)},{key:'dispatch',label:dispatchLabel,ms:spans.reduce((sum,s)=>sum+(s.host?.dispatchMs||0),0)},{key:'audit',label:'結果與依據檢查',ms:spans.reduce((sum,s)=>sum+(s.host?.auditMs||0),0)},{key:'listeners',label:'同步事件與畫面更新',ms:publishMs+spans.reduce((sum,s)=>sum+(s.host?.publishMs||0),0)},{key:'classification',label:'分類及證據整理',ms:classificationMs}];
-   parts.push({key:'scheduling',label:'流程編排與其餘主機處理',ms:record.timing.totalMs-parts.reduce((sum,p)=>sum+p.ms,0)});
+   const dispatchLabel=runs.some(r=>r.backend==='rust-native')?'派发与算法执行（Rust 原生／Python fallback）':'派发与 Python 执行';
+   const parts=[{key:'input',label:'原图读取与准备',ms:inputReadMs},{key:'preparation',label:'节点输入与契约核对',ms:spans.reduce((sum,s)=>sum+(s.host?.preparationMs||0),0)},{key:'dispatch',label:dispatchLabel,ms:spans.reduce((sum,s)=>sum+(s.host?.dispatchMs||0),0)},{key:'audit',label:'结果与依据检查',ms:spans.reduce((sum,s)=>sum+(s.host?.auditMs||0),0)},{key:'listeners',label:'同步事件与画面更新',ms:publishMs+spans.reduce((sum,s)=>sum+(s.host?.publishMs||0),0)},{key:'classification',label:'分类及证据整理',ms:classificationMs}];
+   parts.push({key:'scheduling',label:'流程编排与其余主机处理',ms:record.timing.totalMs-parts.reduce((sum,p)=>sum+p.ms,0)});
    record.timing.breakdown={schema:'agentcv-workpiece-timing-1',clock:'monotonic',totalMs:record.timing.totalMs,parts,nodes:spans,scope:'exclusive spans sum to unit decision wall time; native/process/program are nested breakdowns of dispatch, never added again'};
    // Keep the returned in-memory pixels independently of temporary run files.
    // Native commit may already have cleaned those files; live memory handles
@@ -268,12 +268,12 @@ export async function runDatasetScheme(project,execute,options={}){
   if(entry.status==='RUNNING')entry.status=entry.counts.execution.FAULT?'COMPLETED_WITH_FAULTS':'COMPLETED';
  }catch(error){entry.status='FAULT';entry.error={type:error?.name||'Error',message:String(error?.message??error)};throw error;}
  finally{delete entry.activeUnit;clearWorkpieceExecution(project);releaseSession();entry.finishedAt=new Date().toISOString();emit();}
- return {compilation,execution:readDatasetExecution(project,entry.id,{offset:Math.max(0,entry.units.length-32),limit:32}),runs:(project.data.algorithmRuns||[]).filter(r=>latestUnitRunIds.includes(r.runId)),acceptance:null,scope:'逐件正常分類與執行故障分開；有人工真值才計回歸，未發布。'};
+ return {compilation,execution:readDatasetExecution(project,entry.id,{offset:Math.max(0,entry.units.length-32),limit:32}),runs:(project.data.algorithmRuns||[]).filter(r=>latestUnitRunIds.includes(r.runId)),acceptance:null,scope:'逐件正常分类与执行故障分开；有人工真值才计回归，未发布。'};
  }finally{inputUnits?.dispose();datasetLocks.delete(project);}
 }
 
 export function readDatasetExecution(project,executionId,{offset=0,limit=32}={}){
- if(!Number.isSafeInteger(offset)||offset<0||!Number.isSafeInteger(limit)||limit<1||limit>200)throw Error('單件結果分頁limit需1–200，offset不可負。');
- const entry=(project.data.datasetExecutions||[]).find(e=>e.id===executionId);if(!entry)throw Error('找不到這次真實資料集執行。');
+ if(!Number.isSafeInteger(offset)||offset<0||!Number.isSafeInteger(limit)||limit<1||limit>200)throw Error('单件结果分页limit需1–200，offset不可负。');
+ const entry=(project.data.datasetExecutions||[]).find(e=>e.id===executionId);if(!entry)throw Error('找不到这次真实资料集执行。');
  return {...clone({...entry,units:undefined,schemeSnapshot:undefined}),units:clone(entry.units.slice(offset,offset+limit)),unitCount:entry.units.length,offset,limit,truncatedUnits:entry.units.length>limit,readWith:'get_dataset_execution(execution_id,offset,limit)'};
 }

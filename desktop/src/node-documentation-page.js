@@ -14,17 +14,17 @@ iframe[data-format=svg]{height:470px}
 
 export function documentationVisual(metadata,{document:doc=globalThis.document}={}){
  const figure=doc.createElement('figure'),frame=doc.createElement('iframe');
- frame.title=metadata.title||'文章圖解';frame.setAttribute('sandbox','allow-scripts');frame.setAttribute('referrerpolicy','no-referrer');
+ frame.title=metadata.title||'文章图解';frame.setAttribute('sandbox','allow-scripts');frame.setAttribute('referrerpolicy','no-referrer');
  const svg=metadata.language==='svg';if(svg)frame.dataset.format='svg';
  const html=buildArtifactDocument(metadata.source+(svg?'<style>@media print{body{padding:0}svg{display:block;max-height:98mm}}</style>':''),{document:doc,title:frame.title,theme:'light'});
- const caption=doc.createElement('figcaption');caption.textContent=metadata.title||'文章圖解';figure.append(frame,caption);
+ const caption=doc.createElement('figcaption');caption.textContent=metadata.title||'文章图解';figure.append(frame,caption);
  return {figure,frame,html};
 }
 
 export function buildNodeDocumentationPage(node,{document:doc=globalThis.document,printOnLoad=false}={}){
- const main=doc.createElement('main');main.append(renderChatMarkdown(nodeDocumentation(node).text||'尚未編寫節點文檔。',{document:doc,renderVisual:metadata=>{const visual=documentationVisual(metadata,{document:doc});visual.frame.srcdoc=visual.html;return visual.figure}}));
- const title=doc.createElement('title');title.textContent=(node.title||'節點')+' · 節點文章';
- return `<!doctype html><html lang="zh-Hant"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; frame-src 'self' about:; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">${title.outerHTML}<style>${articleStyles}</style></head><body><nav class="reading-toolbar"><strong>AgentCV · 節點文章</strong><button id="print-article">列印／另存 PDF</button><span class="print-note">PDF 保留圖解的列印當下狀態；互動請使用 HTML。</span></nav>${main.outerHTML}<script>document.getElementById('print-article').onclick=()=>window.print();${printOnLoad?"window.addEventListener('load',()=>setTimeout(()=>window.print(),300));":''}</script></body></html>`;
+ const main=doc.createElement('main');main.append(renderChatMarkdown(nodeDocumentation(node).text||'尚未编写节点文档。',{document:doc,renderVisual:metadata=>{const visual=documentationVisual(metadata,{document:doc});visual.frame.srcdoc=visual.html;return visual.figure}}));
+ const title=doc.createElement('title');title.textContent=(node.title||'节点')+' · 节点文章';
+ return `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; frame-src 'self' about:; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">${title.outerHTML}<style>${articleStyles}</style></head><body><nav class="reading-toolbar"><strong>AgentCV · 节点文章</strong><button id="print-article">打印／另存 PDF</button><span class="print-note">PDF 保留图解的打印当下状态；互动请使用 HTML。</span></nav>${main.outerHTML}<script>document.getElementById('print-article').onclick=()=>window.print();${printOnLoad?"window.addEventListener('load',()=>setTimeout(()=>window.print(),300));":''}</script></body></html>`;
 }
 
 /** Open an authored demonstration as a single viewport, using the same sandbox
@@ -32,6 +32,6 @@ export function buildNodeDocumentationPage(node,{document:doc=globalThis.documen
 export function buildNodeAnimationPage(node,{document:doc=globalThis.document}={}){
  let animation=null;
  renderChatMarkdown(nodeDocumentation(node).text,{document:doc,renderVisual:metadata=>{if(!animation&&/\bdata-node-animation(?:\s|=|>)/.test(metadata.source))animation=metadata;return doc.createElement('span');}});
- if(!animation)throw Error('此節點尚未編寫動畫示範');
- return buildArtifactDocument(animation.source,{document:doc,title:(node.title||'節點')+' · 動畫示範',theme:'light'});
+ if(!animation)throw Error('此节点尚未编写动画示范');
+ return buildArtifactDocument(animation.source,{document:doc,title:(node.title||'节点')+' · 动画示范',theme:'light'});
 }

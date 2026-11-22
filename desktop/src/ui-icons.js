@@ -61,7 +61,7 @@ Object.assign(paths,{
 });
 
 export function iconButton(button,icon,label,shortcut=''){
- if(!paths[icon])throw Error(`未知的圖示：${icon}`);
+ if(!paths[icon])throw Error(`未知的图示：${icon}`);
  button.classList.add('icon-button');button.dataset.icon=icon;
  button.title=shortcut?`${label} (${shortcut})`:label;
  button.setAttribute('aria-label',shortcut?`${label} ${shortcut}`:label);

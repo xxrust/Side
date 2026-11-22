@@ -62,7 +62,7 @@ async function project(){
 }
 
 test('native dispatch string errors remain readable in saved node faults',async()=>{
- const p=await project(),message='找不到 Python 3。請配置 AGENTCV_PYTHON，或建立專案的 runtime/python 環境。';let saved;
+ const p=await project(),message='找不到 Python 3。请配置 AGENTCV_PYTHON，或建立项目的 runtime/python 环境。';let saved;
  const outcome=await runDatasetScheme(p,async()=>{throw message;},{units:[{id:'dispatch-failure',imageIds:[p.image.id]}],saveUnitResult:async product=>{saved=JSON.parse(JSON.stringify(product));return {recordRef:{unitId:product.record.unitId}};}});
  assert.equal(outcome.execution.counts.execution.FAULT,1);
  const fault=saved.record.nodeStates.find(node=>node.nodeId==='preview');
@@ -87,8 +87,8 @@ test('real memory outputs survive metadata record restoration without entering p
   const reference=outputImageReference(model,{...a,dataURL:'forged'});assert.equal(reference.dataURL,pixels.get(a.id));assert.equal(reference.source.unitId,'unit-memory');
   assert.equal((await loadCurrentOutputImage(p,model,a,reader,guard)).dataURL,pixels.get(a.id));
  }
- await assert.rejects(loadCurrentOutputImage(p,model,model.artifacts[0],reader,{isCurrent:()=>false}),/已切換/);
- await assert.rejects(loadCurrentOutputImage(p,model,{...model.artifacts[0],sha256:'different'},reader,guard),/所屬運算已切換/);
+ await assert.rejects(loadCurrentOutputImage(p,model,model.artifacts[0],reader,{isCurrent:()=>false}),/已切换/);
+ await assert.rejects(loadCurrentOutputImage(p,model,{...model.artifacts[0],sha256:'different'},reader,guard),/所属运算已切换/);
  assert.ok(p.data.algorithmRuns[0].artifacts.filter(a=>a.type==='image').every(a=>!a.dataURL&&!a.dataUrl),'Preview must stay process-local');
  const serialized=JSON.parse(p.serialize()),reopened=new Workspace();await reopened.load(serialized,decode);
  const history=resolveNodeOutput(reopened,{schemeNodeId:'preview'});assert.equal(history.status,'READY');
@@ -179,7 +179,7 @@ test('output view keeps real input/output images, paging and inquiry identity af
   assert.equal(output.getAttribute('src'),source);assert.equal(input.getAttribute('src'),inputSource);
   assert.equal(surface.ask.disabled,false);assert.equal(view.outputView.currentModel.imageId,first);
   assert.equal(view.outputView.currentModel.run.runId,expected.run.runId);
-  h.w.document.querySelector('[aria-label="下一組輸出圖"]').click();
+  h.w.document.querySelector('[aria-label="下一组输出图"]').click();
   for(let i=0;i<100&&view.outputView.currentArtifact.id!==expected.artifacts[1].id;i++)await h.tick();
   assert.equal(view.outputView.currentArtifact.id,expected.artifacts[1].id);
   assert.equal(surface.image.getAttribute('src'),expected.artifacts[1].dataURL);

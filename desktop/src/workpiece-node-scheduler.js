@@ -11,16 +11,20 @@ export const nodeRunState=run=>!run?'SKIPPED':run.execution?.status==='FAULT'||r
 export async function scheduleWorkpieceNodes({nodes,graph,nodeStates,runMap,runs,inputFault,
  cancelled=()=>false,execute,onNodeStart=()=>{},recordNodeState,isFatalError=()=>false}){
  const hierarchy=hierarchyOf(graph.nodes);
+ const isNodeDisabled=id=>{let cur=hierarchy.byId.get(id);const seen=new Set();while(cur&&!seen.has(cur.id)){if(cur.disabled===true)return true;seen.add(cur.id);cur=cur.parentId?hierarchy.byId.get(cur.parentId):null;}return false;};
  const prerequisiteState=(id,consumer)=>hierarchy.inside(consumer,id)?nodeRunState(runMap.get(id))
   :aggregatePurposeStates(graph.nodes,nodeStates).get(id)?.status||'PENDING';
  for(const node of nodes){
   if(inputFault){recordNodeState({nodeId:node.id,status:'SKIPPED',reason:'INPUT_UNAVAILABLE'});continue;}
   if(cancelled()){recordNodeState({nodeId:node.id,status:'SKIPPED',reason:'CANCELLED'});continue;}
+  if(isNodeDisabled(node.id)){recordNodeState({nodeId:node.id,status:'SKIPPED',reason:'NODE_DISABLED'});continue;}
   const parents=(graph.edges||[]).filter(e=>e.to===node.id).map(e=>e.from),alternatives=node.prerequisites?.anyOf||[],selected=node.when?prerequisiteState(node.when.nodeId,node.id):null;
   const when=node.when?(node.when.status==='COMPLETED'?['VALID','NOT_FOUND'].includes(selected):selected===node.when.status):true;
   const required=parents.filter(p=>p!==node.when?.nodeId&&!alternatives.includes(p));
   if(!when||required.some(p=>prerequisiteState(p,node.id)!=='VALID')||alternatives.length&&!alternatives.some(p=>prerequisiteState(p,node.id)==='VALID')){
-   recordNodeState({nodeId:node.id,status:'SKIPPED',reason:!when?'BRANCH_NOT_SELECTED':'PREREQUISITE_UNAVAILABLE',blockedBy:required.filter(p=>prerequisiteState(p,node.id)!=='VALID')});continue;
+   const blockedBy=required.filter(p=>prerequisiteState(p,node.id)!=='VALID');
+   const allDisabled=blockedBy.length>0&&blockedBy.every(p=>nodeStates.find(s=>s.nodeId===p)?.reason==='NODE_DISABLED'||isNodeDisabled(p));
+   recordNodeState({nodeId:node.id,status:'SKIPPED',reason:!when?'BRANCH_NOT_SELECTED':allDisabled?'NODE_DISABLED':'PREREQUISITE_UNAVAILABLE',blockedBy});continue;
   }
   const upstream={};let unavailable=false;
   for(const [slot,input]of Object.entries(node.inputs||{})){

@@ -28,7 +28,7 @@ test('all bytes prepare first; read failure, size limits and missing destination
  await assert.rejects(()=>readReferenceFiles(Array(41).fill(good),{readData}),/40/);
  await assert.rejects(()=>readReferenceFiles([{...broken,size:33*1024*1024}],{readData}),/32 MB/);
  assert.throws(()=>p.importCanvasReferences(board.id,'missing',[{name:'a'}]),/不存在/);assert.equal(JSON.stringify(p.data),before);
- assert.throws(()=>p.importCanvasReferences(board.id,space.id,[{name:'a'},{}]),/名稱/);assert.equal(JSON.stringify(p.data),before);
+ assert.throws(()=>p.importCanvasReferences(board.id,space.id,[{name:'a'},{}]),/名称/);assert.equal(JSON.stringify(p.data),before);
 });
 
 test('actual UI file picker cancellation, import, redraw and real drop target',async()=>{
@@ -38,7 +38,7 @@ test('actual UI file picker cancellation, import, redraw and real drop target',a
   assert.ok(eater());const node=eater();
   card().querySelector('.canvas-project-actions button').click();await h.tick();assert.equal(eater().dataset.state,'choosing');
   h.$('browserReferences').dispatchEvent(new h.w.Event('cancel'));await h.tick();assert.equal(eater().dataset.state,'hungry');assert.equal(p.workflow.references.length,0);
-  card().querySelector('.canvas-project-actions button').click();await h.files('browserReferences',[new File(['工件規格：上限 50 ms'],'requirements.txt',{type:'text/plain'})]);await h.tick();
+  card().querySelector('.canvas-project-actions button').click();await h.files('browserReferences',[new File(['工件规格：上限 50 ms'],'requirements.txt',{type:'text/plain'})]);await h.tick();
   assert.equal(p.workflow.references.length,1);assert.equal(p.canvasProjectContext(h.api.inquiryView.boardId).references[0].referenceIds.length,1);
   assert.equal(eater(),node,'redraw reattaches the same mascot');assert.equal(eater().dataset.state,'eating');
   await new Promise(r=>setTimeout(r,900));assert.equal(eater().dataset.state,'happy');await new Promise(r=>setTimeout(r,1350));assert.equal(eater().dataset.compact,'true');

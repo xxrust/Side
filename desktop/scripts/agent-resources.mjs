@@ -5,7 +5,7 @@ import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {createHash, randomUUID} from 'node:crypto';
 
-const builtinAdapters = () => [{id:'pi', name:'Pi'}, {id:'codex', name:'Codex CLI · ACP'}];
+const builtinAdapters = () => [{id:'pi', name:'Pi'}, {id:'codex', name:'Codex CLI · ACP'}, {id:'agy', name:'Antigravity CLI (agy · ACP)'}];
 const SCHEMA = 'agentcv-runtime-profile-1';
 const here = path.dirname(fileURLToPath(import.meta.url));
 const digest = value => createHash('sha256').update(value).digest('hex');

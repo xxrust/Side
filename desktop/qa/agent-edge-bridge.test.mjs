@@ -40,19 +40,19 @@ async function edgeFixture(h){
  await h.api.addImages([{name:'neutral-camera.png',dataUrl}]);
  const p=h.api.project,targetId=p.workflow.workpiece.id;
  p.setRegion(targetId,[{x:88,y:68},{x:332,y:68},{x:332,y:232},{x:88,y:232}]);
- const check=p.addCheck({name:'工程師要求外框寬度',kind:'width',targetId,unit:'px',min:258,max:262});
+ const check=p.addCheck({name:'工程师要求外框宽度',kind:'width',targetId,unit:'px',min:258,max:262});
  p.buildRecipe({edges:{threshold:18,maxAngle:15,searchBand:28},edgeAnchors:{[targetId]:Object.fromEntries(sides.map(side=>[side,{offset:0,angle:['left','right'].includes(side)?90:0}]))}});
  await p.runImage();await h.api.go(6);
  return {p,targetId,check};
 }
 function edgeJustification(context){
  return {
-  tool:{reason:'工程師要量工件外框；先在原搜尋帶比較內外側候選的真像素方向、對比和完整品質，再決定外緣是否唯一。',expectedEvidence:context.evidenceArtifacts.map(a=>({kind:'artifact',id:a.id,type:a.type}))},
-  parameters:context.requiredParameters.map(({name,source})=>({name,source,reason:name==='intent'?'本輪明確提出外緣意圖，與原內框教學比較；不將最外背景自動稱為工件。':name==='contrastPolarity'?'以本圖內外像素取樣核對亮暗方向；若無法推定或可信框不唯一就回 UNKNOWN。':`沿用目前方案 ${name} 的已保存值，不放寬原品質門檻，並核對八組有限比較。`,verification:{kind:'artifact',id:'edge-parameter-comparison',type:'curves'}})),
-  boundaries:context.gateIds.map(id=>({condition:id==='quality'?'覆蓋、RMS、連續性與局部支持均須通過原固定品質門檻。':id==='roi-bounds'?'候選需位於本圖有效原搜尋 ROI，不能擴帶追背景。':id==='candidate-uniqueness'?'同級可信邊界不唯一時不能任意選最外或梯度最大線。':'八組設定的線位需一致；不能挑一組成功就宣稱穩定。',check:{kind:'gate',id},onFailure:'UNKNOWN'}))
+  tool:{reason:'工程师要量工件外框；先在原搜寻带比较内外侧候选的真像素方向、对比和完整品质，再决定外缘是否唯一。',expectedEvidence:context.evidenceArtifacts.map(a=>({kind:'artifact',id:a.id,type:a.type}))},
+  parameters:context.requiredParameters.map(({name,source})=>({name,source,reason:name==='intent'?'本轮明确提出外缘意图，与原内框教学比较；不将最外背景自动称为工件。':name==='contrastPolarity'?'以本图内外像素取样核对亮暗方向；若无法推定或可信框不唯一就回 UNKNOWN。':`沿用目前方案 ${name} 的已保存值，不放宽原品质门槛，并核对八组有限比较。`,verification:{kind:'artifact',id:'edge-parameter-comparison',type:'curves'}})),
+  boundaries:context.gateIds.map(id=>({condition:id==='quality'?'覆盖、RMS、连续性与局部支持均须通过原固定品质门槛。':id==='roi-bounds'?'候选需位于本图有效原搜寻 ROI，不能扩带追背景。':id==='candidate-uniqueness'?'同级可信边界不唯一时不能任意选最外或梯度最大线。':'八组设置的线位需一致；不能挑一组成功就宣称稳定。',check:{kind:'gate',id},onFailure:'UNKNOWN'}))
  };
 }
-async function edgeArgs(h,targetId){const c=await h.api.agent.execute('get_edge_search_context',{image_id:h.api.project.image.id,target_ids:[targetId]});return {image_id:c.source.imageId,target_ids:[targetId],sides:[...sides],intent:'outer',contrast_polarity:'auto',source:copy(c.source),reason:'工程師要求四側外緣；保留原人工教學，先真實試算而不冒稱已確認或發布。',justification:edgeJustification(c)}}
+async function edgeArgs(h,targetId){const c=await h.api.agent.execute('get_edge_search_context',{image_id:h.api.project.image.id,target_ids:[targetId]});return {image_id:c.source.imageId,target_ids:[targetId],sides:[...sides],intent:'outer',contrast_polarity:'auto',source:copy(c.source),reason:'工程师要求四侧外缘；保留原人工教学，先真实试算而不冒称已确认或发布。',justification:edgeJustification(c)}}
 function beginToolTurn(h){const agent=h.api.agent,responses=[];agent.turn='qa-host-tool-turn';agent.turnEpoch=h.api.project.epoch;agent.expectedStamp=agent.stamp();agent.wire=async response=>{responses.push(copy(response))};return responses}
 async function toolEvent(h,responses,name,args,id=name){const agent=h.api.agent;agent.expectedStamp=agent.stamp();await agent.event({type:'tool_request',turn:agent.turn,id,name,args});assert.equal(responses.at(-1).type,'tool_response');assert.equal(responses.at(-1).id,id);return responses.at(-1).result}
 function actionable(result,{code,path,nodeId}={}){
@@ -65,9 +65,9 @@ function actionable(result,{code,path,nodeId}={}){
 function gearInput({withRules=true}={}){
  const parameters={expectedTeeth:14},rules=withRules?[{measurement:'visibleTeeth',equals:14}]:[],plan=createPipelinePlan({task:'gear',parameters,rules}),justifications={};
  for(const node of plan.nodes){
-  justifications[node.id]={tool:{reason:node.id==='features'?'工件輪廓有週期性齒向起伏，只有實際徑向支持及模型閘值成立時才採用齒峰數量。':node.id==='rules'?'只依明確提出的14齒規格比較當次量測，沒有規格時保留 UNKNOWN，不根據檔名猜公差。':'本案用實算強度、遮罩和唯一連通區建立齒形量測的輸入；每步核對真像素產物，不用通用原理代替當次證據。',expectedEvidence:[{kind:'artifact',type:'evidence'}]},parameters:Object.keys(OPERATOR_REGISTRY[node.op].params).map(name=>({name,source:Object.hasOwn(node.params,name)?'agent-proposal':name==='componentId'?'not-supplied':name==='threshold'||['sampleCount','smoothingWindow','minProminence','minPeakDistance'].includes(name)?'data-derived':'operator-default',reason:name==='expectedTeeth'?'本測試明確提出14齒作待審規格，不將量得峰數回填為答案。':name==='componentId'?'未指定候選編號，需由唯一合格物件條件決定；多候選時保留 UNKNOWN。':`本案 ${name} 使用保存的設定或資料推導策略，運算後需核對實值、來源與比較範圍，未宣稱最佳。`,verification:{kind:'execution-status',allowed:['OK']}})),boundaries:[{condition:node.id==='features'?'實際外輪廓必須具有可用的齒形徑向起伏；模型不適用時不交付齒數。':'本節點需有有效輸入並完成實算，上游不成立則不交付下游結果。',check:node.id==='features'?{kind:'gate',id:'gear.radial_range'}:{kind:'execution-status',allowed:['OK']},onFailure:'UNKNOWN'}]};
+  justifications[node.id]={tool:{reason:node.id==='features'?'工件轮廓有周期性齿向起伏，只有实际径向支持及模型闸值成立时才采用齿峰数量。':node.id==='rules'?'只依明确提出的14齿规格比较当次量测，没有规格时保留 UNKNOWN，不根据文件名猜公差。':'本案用实算强度、遮罩和唯一连通区建立齿形量测的输入；每步核对真像素产物，不用通用原理代替当次证据。',expectedEvidence:[{kind:'artifact',type:'evidence'}]},parameters:Object.keys(OPERATOR_REGISTRY[node.op].params).map(name=>({name,source:Object.hasOwn(node.params,name)?'agent-proposal':name==='componentId'?'not-supplied':name==='threshold'||['sampleCount','smoothingWindow','minProminence','minPeakDistance'].includes(name)?'data-derived':'operator-default',reason:name==='expectedTeeth'?'本测试明确提出14齿作待审规格，不将量得峰数回填为答案。':name==='componentId'?'未指定候选编号，需由唯一合格对象条件决定；多候选时保留 UNKNOWN。':`本案 ${name} 使用保存的设置或资料推导策略，运算后需核对实值、来源与比较范围，未宣称最佳。`,verification:{kind:'execution-status',allowed:['OK']}})),boundaries:[{condition:node.id==='features'?'实际外轮廓必须具有可用的齿形径向起伏；模型不适用时不交付齿数。':'本节点需有有效输入并完成实算，上游不成立则不交付下游结果。',check:node.id==='features'?{kind:'gate',id:'gear.radial_range'}:{kind:'execution-status',allowed:['OK']},onFailure:'UNKNOWN'}]};
  }
- return {task:'gear',goal:'核對真齒形影像的逐步證據與明確規格',parameters,rules,justifications};
+ return {task:'gear',goal:'核对真齿形影像的逐步证据与明确规格',parameters,rules,justifications};
 }
 async function gearFixture(h){const dataUrl=png(h,260,260,(x,y)=>{const dx=x+.5-130,dy=y+.5-130;return Math.hypot(dx,dy)<80+7*Math.cos(14*Math.atan2(dy,dx))&&Math.hypot(dx-4,dy+2)>24?0:255});await h.api.addImages([{name:'neutral-gear-camera.png',dataUrl}]);return h.api.project}
 
@@ -88,7 +88,7 @@ test('advertised host tools lead from a true imported PNG inner measurement to a
   await agent.execute(route.view,{target_id:targetId,side:'left',section:'parameters',figure_id:'comparison'});
   assert.equal(view.figureId,'comparison');assert.equal(view.report.binding.runId,current.run_id);assert.equal(view.state.side,'left');assert.equal(JSON.stringify(p.image.result),untouched,'view changes do not synthesize another run or change a measurement');
   const visual=await agent.execute('get_visual_context',{}),figure=visual.catalog.find(entry=>entry.source?.runId===current.run_id&&entry.source?.figureId==='comparison');assert.ok(figure,'Agent can discover the actual current-run evidence figure');
-  const shown=await agent.execute('show_visual_image',{source_id:figure.source_id||figure.id,caption:'本圖外緣 TRIAL：原圖疊合與完整八組參數比較，尚未人工確認。'}),attachment=shown.attachments[0],asset=p.ensureInquiry().assets.find(a=>a.id===attachment.assetId);
+  const shown=await agent.execute('show_visual_image',{source_id:figure.source_id||figure.id,caption:'本图外缘 TRIAL：原图叠合与完整八组参数比较，尚未人工确认。'}),attachment=shown.attachments[0],asset=p.ensureInquiry().assets.find(a=>a.id===attachment.assetId);
   assert.ok(asset.dataURL.startsWith('data:image/png;base64,'),'chat gets actual locally rasterized evidence pixels');assert.equal(asset.source.runId,current.run_id);assert.equal(asset.source.recipeRevision,p.workflow.recipe.revision);assert.equal(asset.source.figureId,'comparison');assert.equal(asset.source.coordinateSpace,'render-pixels');assert.equal(asset.source.stage,'TRIAL');assert.equal(asset.source.source,'agent');assert.equal(asset.source.humanConfirmed,false);assert.equal(p.data.chat.at(-1).attachments[0].assetId,asset.id);assert.equal(JSON.stringify(p.image.result),untouched);
   const boundaryReply=await agent.execute(route.view,{target_id:targetId,side:'left',section:'boundary'}),boundarySnapshot=view.snapshot();
   assert.equal(boundaryReply.section,'limits');assert.equal(boundaryReply.figureId,boundarySnapshot.figureId);assert.equal(boundaryReply.figureId,'trial-gates');

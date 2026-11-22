@@ -16,10 +16,10 @@ test('uncaptured reads describe a new explicitly selected diagnostic run, never 
 });
 test('Agent diagnostic action requires explicit selection and forwards capture and identity guard',async()=>{
  let options;const agent={p:{epoch:1},turn:2,visualBoardId:()=>null,ui:{runPurposeScheme:async o=>{options=o;return {runs:[]};},refresh(){}}};
- await assert.rejects(executeWorkpieceTool(agent,'run_workpiece_scheme',{board_id:'b',diagnostics:true}),/明確指定/);
+ await assert.rejects(executeWorkpieceTool(agent,'run_workpiece_scheme',{board_id:'b',diagnostics:true}),/明确指定/);
  await executeWorkpieceTool(agent,'run_workpiece_scheme',{board_id:'b',image_ids:['actual-image'],diagnostics:true,expected_scheme_fingerprint:'original-fingerprint'});
  assert.equal(options.diagnostics,true);assert.equal(options.expectedSchemeFingerprint,'original-fingerprint');assert.deepEqual(options.units[0].imageIds,['actual-image']);
- await assert.rejects(executeWorkpieceTool(agent,'run_dataset_scheme',{board_id:'b',diagnostics:true}),/明確指定/);
+ await assert.rejects(executeWorkpieceTool(agent,'run_dataset_scheme',{board_id:'b',diagnostics:true}),/明确指定/);
 });
 
 test('optional JSON reports unavailability and cannot satisfy typed or consumed ports',async()=>{

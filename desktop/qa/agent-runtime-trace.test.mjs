@@ -6,7 +6,7 @@ import {Agent} from '../src/agent.js';
 test('turn metadata retains model, risk and completed tool trace',()=>{
   const project=new Workspace(),agent=new Agent(project,{update(){},locked:()=>false});
   agent.turn='turn-1';agent.turnConversation={threadId:'thread-1',turnId:'turn-1'};agent.provider='codex';agent.model='gpt-test';
-  const question=agent.record('user','核對一次讀取');
+  const question=agent.record('user','核对一次读取');
   agent.beginToolActivity('get_visual_context','tool-1',{board_id:'board-1'});
   agent.finishToolActivity('tool-1',{status:'done',result:{items:[]}});
   assert.equal(question.agentRuntime.model.id,'gpt-test');

@@ -12,9 +12,9 @@ const list=x=>Array.isArray(x)?x:[];
 export function resolveNodeOutput(project,{schemeNodeId}={}){
  const data=project.data||project,scheme=data.purposeScheme,node=scheme?.operatorGraph?.nodes?.find(n=>n.id===schemeNodeId);
  const activeId=project.image?.id||data.activeId;
- const base={schemeNodeId,title:node?purposeNodeTitle(scheme,node):'節點輸出',imageId:activeId,run:null,artifacts:[],live:false,unitId:null,executionId:null,recordRef:null};
+ const base={schemeNodeId,title:node?purposeNodeTitle(scheme,node):'节点输出',imageId:activeId,run:null,artifacts:[],live:false,unitId:null,executionId:null,recordRef:null};
  const empty=(status,reason,extra={})=>({...base,status,reason,...extra,artifacts:[]});
- if(!node)return empty('WAITING','請選擇方案節點');
+ if(!node)return empty('WAITING','请选择方案节点');
  const basis=schemeFingerprint(scheme),active=activeWorkpieceExecution(project),live=active&&(active.selectionRevision===undefined||active.selectionRevision===(project.imageSelection??0))?active:null;
  const completed=completedWorkpiece(project),display=completed?.schemeFingerprint===basis?completed:null;
  let unit,execution,displayRuns;
@@ -39,22 +39,22 @@ export function resolveNodeOutput(project,{schemeNodeId}={}){
   const selected=project.inspectionSelection||data.inspectionSelection;
   if(selected&&execution&&unit&&selected.executionId===execution.id&&selected.unitId===unit.unitId&&selected.record?.schemeFingerprint===basis)unit={...unit,...selected.record};
  }
- if(!unit)return empty('WAITING','目前工件尚無這份方案的執行結果');
+ if(!unit)return empty('WAITING','目前工件尚无这份方案的执行结果');
  Object.assign(base,{unitId:unit.unitId,executionId:execution.id,recordRef:unit.recordRef||unit.archive?.reference||null});
  const observed=list(unit.nodeStates).find(s=>s.nodeId===schemeNodeId),run=list(unit.runIds).map(id=>list(displayRuns||data.algorithmRuns).find(r=>r.runId===id)).find(r=>r?.schemeNodeId===schemeNodeId);
- if(observed?.status==='RUNNING')return empty('RUNNING','本節點正在執行');
+ if(observed?.status==='RUNNING')return empty('RUNNING','本节点正在执行');
  if(!run){
-  if(['SKIPPED','PENDING','DECLARED'].includes(observed?.status))return empty(observed.status,observed.reason||'本件尚無此節點輸出');
-  if(!base.live&&(unit.recordRef||unit.archive?.reference)&&list(unit.runIds).length)return empty('RESTORE_REQUIRED','正在讀取本件已保存的執行紀錄');
-  return empty(observed?.status||'WAITING',observed?.reason||'等待本件節點產生輸出');
+  if(['SKIPPED','PENDING','DECLARED'].includes(observed?.status))return empty(observed.status,observed.reason||'本件尚无此节点输出');
+  if(!base.live&&(unit.recordRef||unit.archive?.reference)&&list(unit.runIds).length)return empty('RESTORE_REQUIRED','正在读取本件已保存的执行记录');
+  return empty(observed?.status||'WAITING',observed?.reason||'等待本件节点产生输出');
  }
  const sameIds=(a,b)=>list(a).length===list(b).length&&[...list(a)].sort().every((id,i)=>id===[...list(b)].sort()[i]);
- if(run.mode!=='scheme'||run.workpieceUnit?.id!==unit.unitId||!sameIds(run.workpieceUnit?.imageIds,unit.imageIds)||!list(unit.imageIds).every(id=>run.sourceBinding?.images?.some(b=>b.imageId===id)))return empty('STALE','本次產物與工件的來源綁定不一致；請重新執行');
- if(['SKIPPED','PENDING','DECLARED'].includes(observed?.status))return empty(observed.status,observed.reason||'本件尚無此節點輸出');
+ if(run.mode!=='scheme'||run.workpieceUnit?.id!==unit.unitId||!sameIds(run.workpieceUnit?.imageIds,unit.imageIds)||!list(unit.imageIds).every(id=>run.sourceBinding?.images?.some(b=>b.imageId===id)))return empty('STALE','本次产物与工件的来源绑定不一致；请重新执行');
+ if(['SKIPPED','PENDING','DECLARED'].includes(observed?.status))return empty(observed.status,observed.reason||'本件尚无此节点输出');
  const semantic=run.execution?.status==='FAULT'||run.status!=='SUCCEEDED'?'FAULT':run.result?.valid===false?'NOT_FOUND':'READY';
  let current=false;
  try{const context=typeof project.pixels?.get==='function'?project:{data,workflow:data.workflow,pixels:new Map()};current=algorithmRunCurrent(context,run);}catch{}
- if(!current)return empty('STALE','來源、參數或方案已改變；請重新執行');
+ if(!current)return empty('STALE','来源、参数或方案已改变；请重新执行');
  const scope=programScope(project,{programBinding:{runId:run.runId,nodeId:run.runId+'::run'}},run.runId);
  const hydrate=artifact=>{
   const dataURL=artifact.dataURL||artifact.dataUrl||workpieceArtifactPixel(project,unit.unitId,run.runId,artifact.id);
@@ -70,14 +70,14 @@ export function resolveNodeOutput(project,{schemeNodeId}={}){
  const roleOf=a=>a.role||a.outputRole||expected.find(item=>item?.id===a.id)?.role||'intermediate';
  const resultImages=scopedImages.filter(a=>['result','final','output'].includes(roleOf(a)));
  const artifacts=resultImages.length?resultImages:scopedImages;
- return {...base,run:hydratedRun,status:semantic,reason:semantic==='FAULT'?'本次執行故障':semantic==='NOT_FOUND'?'本次未找到所需目標':artifacts.length?'本件已完成輸出':'本節點未聲明圖像輸出接口',artifacts};
+ return {...base,run:hydratedRun,status:semantic,reason:semantic==='FAULT'?'本次执行故障':semantic==='NOT_FOUND'?'本次未找到所需目标':artifacts.length?'本件已完成输出':'本节点未声明图像输出接口',artifacts};
 }
 
 export function outputImageReference(model,artifact){
- if(!model.run||!model.artifacts.some(a=>a.id===artifact.id&&a.sha256===artifact.sha256))throw Error('輸出已變更，請重新選擇圖像');
+ if(!model.run||!model.artifacts.some(a=>a.id===artifact.id&&a.sha256===artifact.sha256))throw Error('输出已变更，请重新选择图像');
  artifact=model.artifacts.find(a=>a.id===artifact.id&&a.sha256===artifact.sha256);
  const dataURL=artifact.dataURL||artifact.dataUrl;
- if(!dataURL&&artifact.pixelRetention==='metadata-only')throw Error('此批次只保留產物摘要；需要像素時請重跑此工件或改用完整圖像保留');
- if(!dataURL)throw Error('本次圖像仍在載入，不能引用舊圖');
+ if(!dataURL&&artifact.pixelRetention==='metadata-only')throw Error('此批次只保留产物摘要；需要像素时请重跑此工件或改用完整图像保留');
+ if(!dataURL)throw Error('本次图像仍在载入，不能引用旧图');
  return {label:artifactDisplayName(artifact),kind:'stage',dataURL,width:artifact.width,height:artifact.height,source:{kind:'algorithm-output',runId:model.run.runId,artifactId:artifact.id,artifactSha256:artifact.sha256,codeSha256:model.run.codeSha256,schemeNodeId:model.schemeNodeId,unitId:model.unitId,executionId:model.executionId,coordinateSpace:'algorithm-output-pixels',sourceBindings:model.run.sourceBinding}};
 }

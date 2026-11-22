@@ -29,8 +29,8 @@ test('disconnected fragments and noise do not become a fabricated continuous lin
  let seed=1234;const noise=image(85,85,()=>{seed=(Math.imul(seed,1664525)+1013904223)>>>0;return seed>>>24});for(const kind of ['line','circle']){const noisy=run(noise,kind);assert.equal(noisy.status,'EMPTY',`${kind} accepted random texture`);assert.ok(noisy.evidence.edgePointCount>100)}
 });
 test('uniform regions produce an explicit empty result and validation/work limits reject before unbounded work',()=>{
- for(const value of [0,80,255])for(const kind of ['line','circle']){const result=run(image(80,64,()=>value),kind);assert.equal(result.status,'EMPTY');assert.equal(result.evidence.edgePointCount,0);assert.equal(result.evidence.emptyReason,'ROI 沒有超過門檻的非極大值邊緣')}
- const im=image(80,80,()=>0);assert.throws(()=>run(im,'line',{}, {x:-1,y:0,width:40,height:40}),/ROI/);assert.throws(()=>run(im,'circle',{minRadiusPx:40,maxRadiusPx:20}),/最小半徑/);assert.throws(()=>run(im,'line',{threshold:NaN}),/超出/);assert.throws(()=>run(im,'circle',{madeUp:1}),/不支援/);im.gray[50*80+50]=NaN;assert.throws(()=>run(im,'line'),/有限數/);assert.throws(()=>run(image(600,600,()=>0),'line'),/超過.*不會默默降採樣/);assert.ok(INQUIRY_GEOMETRY_PARAMETERS.line.every(p=>typeof p.label==='string'));
+ for(const value of [0,80,255])for(const kind of ['line','circle']){const result=run(image(80,64,()=>value),kind);assert.equal(result.status,'EMPTY');assert.equal(result.evidence.edgePointCount,0);assert.equal(result.evidence.emptyReason,'ROI 没有超过门槛的非极大值边缘')}
+ const im=image(80,80,()=>0);assert.throws(()=>run(im,'line',{}, {x:-1,y:0,width:40,height:40}),/ROI/);assert.throws(()=>run(im,'circle',{minRadiusPx:40,maxRadiusPx:20}),/最小半径/);assert.throws(()=>run(im,'line',{threshold:NaN}),/超出/);assert.throws(()=>run(im,'circle',{madeUp:1}),/不支持/);im.gray[50*80+50]=NaN;assert.throws(()=>run(im,'line'),/有限数/);assert.throws(()=>run(image(600,600,()=>0),'line'),/超过.*不会默默降采样/);assert.ok(INQUIRY_GEOMETRY_PARAMETERS.line.every(p=>typeof p.label==='string'));
 });
 
 test('moderate intensity noise retains real two-circle solutions and clipped circles remain unqualified',()=>{

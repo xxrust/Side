@@ -6,10 +6,10 @@ function fixture(scale,{cluster=false}={}){
  const viewport={x:0,y:0,width:900,height:600},center={x:450,y:300},radius=175*scale,labels=[],markers=[];
  for(let i=0;i<15;i++){
   const angle=cluster?.3+i*.025:i/15*Math.PI*2,anchor={x:center.x+radius*Math.cos(angle),y:center.y+radius*Math.sin(angle)};
-  markers.push({...anchor,radius:3});labels.push({id:`peak-${i}`,text:`齒 ${i+1}`,anchor,width:i<9?32:38,height:17,radial:{center,radius}});
+  markers.push({...anchor,radius:3});labels.push({id:`peak-${i}`,text:`齿 ${i+1}`,anchor,width:i<9?32:38,height:17,radial:{center,radius}});
  }
  const adjacent=labels[2].anchor,missing={x:adjacent.x+4*scale,y:adjacent.y+7*scale};markers.push({...missing,radius:5});labels.push({id:'missing',text:'M1',anchor:missing,width:25,height:17});
- markers.push({...center,radius:3},{x:center.x+2*scale,y:center.y,radius:3});labels.push({id:'center',text:'採用的齒形中心',anchor:center,width:94,height:17},{id:'hole',text:'孔中心',anchor:{x:center.x+2*scale,y:center.y},width:44,height:17});
+ markers.push({...center,radius:3},{x:center.x+2*scale,y:center.y,radius:3});labels.push({id:'center',text:'采用的齿形中心',anchor:center,width:94,height:17},{id:'hole',text:'孔中心',anchor:{x:center.x+2*scale,y:center.y},width:44,height:17});
  return {labels,markers,viewport};
 }
 

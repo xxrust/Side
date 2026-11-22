@@ -10,10 +10,10 @@ test('a successful manager retry removes the old view-level failure as well as t
   m.refresh=()=>{};m.open('test-import-source',id);m.error(Error('earlier transport failure'));
   assert.match(m.dialog.textContent,/earlier transport failure/);
   // Protocol response is a test fixture; this is UI state recovery, not a model or algorithm acceptance test.
-  m.request=async()=>({message:'此次回覆完成，尚未提出分類。',groups:[],model:{provider:'test',modelId:'transport-fixture'}});
-  await m.sendDiscussion(id,'重新讀取匯入結構');
+  m.request=async()=>({message:'此次回复完成，尚未提出分类。',groups:[],model:{provider:'test',modelId:'transport-fixture'}});
+  await m.sendDiscussion(id,'重新读取导入结构');
   assert.equal(m.dialog.querySelectorAll('.image-manager-error').length,0);
   assert.equal(p.data.imageManagerTasks.at(-1).discussionStatus,'IDLE');
-  assert.match(m.dialog.textContent,/此次回覆完成/);
+  assert.match(m.dialog.textContent,/此次回复完成/);
  }finally{h.close();}
 });

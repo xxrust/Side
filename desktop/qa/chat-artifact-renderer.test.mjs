@@ -10,18 +10,18 @@ function harness(){const dom=new JSDOM('<!doctype html><body></body>',{url:'http
 
 test('complete fenced and standalone HTML/SVG create compact cards; partial streams and other code remain source',()=>{
  const h=harness();try{
-  const root=h.render('# 圖解\n\n```html\n<div><button>說明</button></div>\n```\n\n<svg viewBox="0 0 20 20"><circle r="5" /></svg>\n\n後續說明。\n\n```python\nprint(1)\n```');
-  assert.equal(root.querySelectorAll('.chat-artifact-card').length,2);assert.equal(root.querySelectorAll('iframe,svg,script').length,0);assert.match(root.textContent,/後續說明/);assert.equal(root.querySelector('pre code').dataset.language,'python');
-  for(const source of ['```html\n<div>未完成','<svg viewBox="0 0 10 10"><circle r="2" />','<div>尚未結束']){assert.equal(h.render(source).querySelectorAll('.chat-artifact-card').length,0);}
+  const root=h.render('# 图解\n\n```html\n<div><button>说明</button></div>\n```\n\n<svg viewBox="0 0 20 20"><circle r="5" /></svg>\n\n后续说明。\n\n```python\nprint(1)\n```');
+  assert.equal(root.querySelectorAll('.chat-artifact-card').length,2);assert.equal(root.querySelectorAll('iframe,svg,script').length,0);assert.match(root.textContent,/后续说明/);assert.equal(root.querySelector('pre code').dataset.language,'python');
+  for(const source of ['```html\n<div>未完成','<svg viewBox="0 0 10 10"><circle r="2" />','<div>尚未结束']){assert.equal(h.render(source).querySelectorAll('.chat-artifact-card').length,0);}
   assert.equal(h.render('<!doctype html>\n<html><body><canvas></canvas></body></html>').querySelectorAll('.chat-artifact-card').length,1);
-  assert.equal(h.render('<div><div>巢狀</div></div>').querySelectorAll('.chat-artifact-card').length,1);
+  assert.equal(h.render('<div><div>巢状</div></div>').querySelectorAll('.chat-artifact-card').length,1);
  }finally{h.close()}
 });
 
 test('preview uses an opaque script sandbox, source stays selectable, saving preserves exact markup and provenance',async()=>{
  const h=harness();try{const markup='<svg viewBox="0 0 50 50"><circle cx="25" cy="25" r="20" /></svg>',root=h.render('```svg\n'+markup+'\n```');root.querySelector('button').click();await h.view.previewReady;let dialog=h.doc.querySelector('dialog[open]'),frame=dialog.querySelector('iframe');
   assert.equal(frame.getAttribute('sandbox'),'allow-scripts');assert.equal(frame.getAttribute('referrerpolicy'),'no-referrer');assert.equal(frame.getAttribute('csp'),null,'document response owns CSP; no unsupported embedded-CSP handshake');assert.match(frame.src,/^data:text\/html/);assert.equal(h.doc.querySelector('svg'),null);assert.equal(frame.hasAttribute('srcdoc'),false);
-  [...dialog.querySelectorAll('nav button')].find(b=>b.textContent==='原始碼').click();assert.equal(dialog.querySelector('pre').textContent,markup);assert.equal(frame.hidden,true);
+  [...dialog.querySelectorAll('nav button')].find(b=>b.textContent==='原始码').click();assert.equal(dialog.querySelector('pre').textContent,markup);assert.equal(frame.hidden,true);
   [...dialog.querySelectorAll('footer button')].find(b=>b.textContent==='加入收藏').click();await new Promise(r=>setTimeout(r,0));assert.equal(h.saved[0].source,markup);assert.equal(h.saved[0].mime,'image/svg+xml');assert.equal(h.saved[0].origin.sourceChatIndex,3);
   h.view.syncEpoch(2);assert.equal(h.doc.querySelector('dialog'),null);root.querySelector('button').click();assert.equal(h.doc.querySelector('dialog'),null,'stale project cards cannot open after epoch changes');
  }finally{h.close()}

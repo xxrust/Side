@@ -88,21 +88,21 @@ pub fn audit(run: &Value, expected: &[Value], scheme: &Value, upstream: &Value) 
         let mut add = |code: &str| {
             let id=output["id"].as_str().unwrap_or("");let kind=contract["kind"].as_str().unwrap_or("");
             let message=match code {
-                "DATA_OUTPUT_NOT_CAPTURED"=>"必要或未經核對的產物不可省略採集。".into(),
-                "DATA_OUTPUT_MISSING"=>format!("缺少宣告的產物 {id}。"),
-                "DATA_OUTPUT_TYPE_MISMATCH"=>format!("{id} 的實際儲存型別不符合 {kind}。"),
-                "DATA_FRAME_UNRESOLVED"=>format!("{id} 的座標系未能綁定本次真實圖像。"),
-                "DATA_IMAGE_INVALID"=>"實際圖像沒有有效尺寸。".into(),
-                "DATA_IMAGE_FRAME_SIZE_MISMATCH"=>"圖像尺寸與宣告的像素座標系不一致；縮放／裁切產物應有自己的座標系。".into(),
-                "DATA_MASK_INVALID"=>"mask 必須由實際單通道二值像素產生；請檢查分割結果與執行核心版本。".into(),
-                "DATA_MEASUREMENT_INVALID"=>"量測產物需為 {value:有限數值, unit:宣告單位}。".into(),
-                "DATA_UNIT_MISMATCH"=>"實際量測單位與端口契約不一致。".into(),
-                "DATA_COORDINATES_MISMATCH"=>if kind=="homography"{"變換 from/to 座標系與端口契約不一致。"}else{"幾何資料的 coordinates 與端口契約不一致。"}.into(),
-                "DATA_GEOMETRY_INVALID"=>"幾何資料須使用有限 {x,y} 點；ROI 至少三點，每條輪廓至少一點。".into(),
-                "DATA_TRANSFORM_INVALID"=>"平面投影 matrix 必須為有限數值的 3×3 矩陣。".into(),
-                "DATA_TRANSFORM_DEGENERATE"=>"此矩陣退化，不能表示可逆平面映射；未取得映射應回報正常 NOT_FOUND。".into(),
-                "DATA_CATEGORY_INVALID"=>"分類產物 categoryId 不在契約類別內。".into(),_=>unreachable!("unknown runtime contract error")};
-            errors.push(json!({"code":code,"path":path,"message":message,"hint":"讀取 dataContract 與 canonicalSchema；修正來源、型別、座標系或單位，validate_purpose_scheme 通過後重新執行。不可只改標籤冒充座標轉換。"}));
+                "DATA_OUTPUT_NOT_CAPTURED"=>"必要或未经核对的产物不可省略采集。".into(),
+                "DATA_OUTPUT_MISSING"=>format!("缺少宣告的产物 {id}。"),
+                "DATA_OUTPUT_TYPE_MISMATCH"=>format!("{id} 的实际储存型别不符合 {kind}。"),
+                "DATA_FRAME_UNRESOLVED"=>format!("{id} 的坐标系未能绑定本次真实图像。"),
+                "DATA_IMAGE_INVALID"=>"实际图像没有有效尺寸。".into(),
+                "DATA_IMAGE_FRAME_SIZE_MISMATCH"=>"图像尺寸与宣告的像素坐标系不一致；缩放／裁切产物应有自己的坐标系。".into(),
+                "DATA_MASK_INVALID"=>"mask 必须由实际单通道二值像素产生；请检查分割结果与执行核心版本。".into(),
+                "DATA_MEASUREMENT_INVALID"=>"量测产物需为 {value:有限数值, unit:宣告单位}。".into(),
+                "DATA_UNIT_MISMATCH"=>"实际量测单位与端口契约不一致。".into(),
+                "DATA_COORDINATES_MISMATCH"=>if kind=="homography"{"变换 from/to 坐标系与端口契约不一致。"}else{"几何资料的 coordinates 与端口契约不一致。"}.into(),
+                "DATA_GEOMETRY_INVALID"=>"几何资料须使用有限 {x,y} 点；ROI 至少三点，每条轮廓至少一点。".into(),
+                "DATA_TRANSFORM_INVALID"=>"平面投影 matrix 必须为有限数值的 3×3 矩阵。".into(),
+                "DATA_TRANSFORM_DEGENERATE"=>"此矩阵退化，不能表示可逆平面映射；未取得映射应回报正常 NOT_FOUND。".into(),
+                "DATA_CATEGORY_INVALID"=>"分类产物 categoryId 不在契约类别内。".into(),_=>unreachable!("unknown runtime contract error")};
+            errors.push(json!({"code":code,"path":path,"message":message,"hint":"读取 dataContract 与 canonicalSchema；修正来源、型别、坐标系或单位，validate_purpose_scheme 通过后重新执行。不可只改标签冒充坐标转换。"}));
         };
         if !valid_definition(contract) { errors.push(json!({"code":"DATA_CONTRACT_INVALID","path":format!("{path}.dataContract")})); continue; }
         if run["status"] != "SUCCEEDED" || run["execution"]["status"] == "FAULT" { continue; }
@@ -156,7 +156,7 @@ pub fn audit(run: &Value, expected: &[Value], scheme: &Value, upstream: &Value) 
         }
         bindings.insert(output["id"].as_str().unwrap_or("").into(), json!({"dataContract":contract,"frames":bound}));
     }
-    json!({"schema":"agentcv-data-contract-audit-1","valid":errors.is_empty(),"errors":errors,"bindings":bindings,"checked":checked,"untyped":expected.len()-checked,"scope":"實際端口資料、來源綁定、有限數值與格式檢查；不證明算法精度或幾何轉換正確性。"})
+    json!({"schema":"agentcv-data-contract-audit-1","valid":errors.is_empty(),"errors":errors,"bindings":bindings,"checked":checked,"untyped":expected.len()-checked,"scope":"实际端口资料、来源绑定、有限数值与格式检查；不证明算法精度或几何转换正确性。"})
 }
 
 #[cfg(test)]

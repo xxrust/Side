@@ -8,9 +8,9 @@ const copy=value=>JSON.parse(JSON.stringify(value));
 const dims={width:300,height:200},sides=['top','bottom','left','right'];
 const artifact=(id,type)=>({id,type,sha256:id==='overlay'?'a'.repeat(64):'b'.repeat(64),hostBytesVerified:true});
 function evidence(boundary='first_scope') {return {
- tool:{reason:'根據工件四側支持點擬合直線，選掃描第一條，支持點與疊圖保留供核對。',expectedEvidence:[{kind:'artifact',type:'image',id:'overlay'},{kind:'artifact',type:'evidence',id:'supports'}]},
- parameters:[{name:'search',source:'agent-proposal',reason:'沿既定搜尋帶逐像素掃描；工程預設尚未最佳化，用支持點檢查擬合。',verification:{kind:'artifact',type:'evidence',id:'supports'}}],
- boundaries:[{condition:'僅本first輸出的四側支持點、品質與跨度完整；last另行保留失敗。',check:{kind:'gate',id:boundary},onFailure:'UNKNOWN'}]
+ tool:{reason:'根据工件四侧支持点拟合直线，选扫描第一条，支持点与叠图保留供核对。',expectedEvidence:[{kind:'artifact',type:'image',id:'overlay'},{kind:'artifact',type:'evidence',id:'supports'}]},
+ parameters:[{name:'search',source:'agent-proposal',reason:'沿既定搜寻带逐像素扫描；工程默认尚未最佳化，用支持点检查拟合。',verification:{kind:'artifact',type:'evidence',id:'supports'}}],
+ boundaries:[{condition:'仅本first输出的四侧支持点、品质与跨度完整；last另行保留失败。',check:{kind:'gate',id:boundary},onFailure:'UNKNOWN'}]
 }}
 function line(side){
  const horizontal=side==='top'||side==='bottom',axis=horizontal?'x':'y',normal=side==='top'?30:side==='bottom'?150:side==='left'?40:240,from=horizontal?40:30,to=horizontal?240:150,make=t=>horizontal?{x:t,y:normal}:{x:normal,y:t};
@@ -19,9 +19,9 @@ function line(side){
 async function fixture(){
  const project=new Workspace();await project.addImages([{name:'fixture.png',dataUrl:'data:image/png;base64,AA=='}],async()=>({...dims,gray:new Float32Array(dims.width*dims.height),sha256:'c'.repeat(64)}));
  const image=project.image,target=project.workflow.workpiece;project.setRegion(target.id,[{x:38,y:28},{x:242,y:28},{x:242,y:152},{x:38,y:152}]);
- const width=project.addCheck({name:'寬度',targetId:target.id,kind:'width',unit:'px',min:199,max:201}),height=project.addCheck({name:'高度',targetId:target.id,kind:'height',unit:'px',min:119,max:121}),angle=project.addCheck({name:'角度',targetId:target.id,kind:'angle',unit:'deg',min:-1,max:1});
- const output={id:'first',imageId:image.id,targetId:target.id,coordinateSpace:'original-pixels',selection:{rule:'first',scanDirection:'outside-in',reason:'按人要求從背景向工件取第一條合格線。'},lines:Object.fromEntries(sides.map(side=>[side,line(side)])),evidenceRefs:['overlay','supports'],justification:evidence(),boundaryChecks:[{id:'first_scope',status:'PASS',actual:{validSides:4},threshold:{validSides:4}}],excludedRunBoundaryChecks:[{id:'both_selections',reason:'整run同時包含last的失敗；本輸出只檢查first，並保留本scope獨立gate。'}]};
- const run={runId:'native-run',status:'SUCCEEDED',title:'first與last分開的四側線試跑',code:'# original executable Python',parameters:{search:{threshold:18}},sourceBinding:algorithmContext(project).source,justification:evidence(),expectedOutputs:[{id:'overlay',type:'image'},{id:'supports',type:'evidence'}],artifacts:[artifact('overlay','image'),artifact('supports','json')],evidenceAudit:{status:'DIAGNOSTIC_ONLY'},result:{boundaryChecks:[{id:'both_selections',status:'FAIL',actual:{first:true,last:false},threshold:{all:true}}],measurementOutputs:[output]}};
+ const width=project.addCheck({name:'宽度',targetId:target.id,kind:'width',unit:'px',min:199,max:201}),height=project.addCheck({name:'高度',targetId:target.id,kind:'height',unit:'px',min:119,max:121}),angle=project.addCheck({name:'角度',targetId:target.id,kind:'angle',unit:'deg',min:-1,max:1});
+ const output={id:'first',imageId:image.id,targetId:target.id,coordinateSpace:'original-pixels',selection:{rule:'first',scanDirection:'outside-in',reason:'按人要求从背景向工件取第一条合格线。'},lines:Object.fromEntries(sides.map(side=>[side,line(side)])),evidenceRefs:['overlay','supports'],justification:evidence(),boundaryChecks:[{id:'first_scope',status:'PASS',actual:{validSides:4},threshold:{validSides:4}}],excludedRunBoundaryChecks:[{id:'both_selections',reason:'整run同时包含last的失败；本输出只检查first，并保留本scope独立gate。'}]};
+ const run={runId:'native-run',status:'SUCCEEDED',title:'first与last分开的四侧线试跑',code:'# original executable Python',parameters:{search:{threshold:18}},sourceBinding:algorithmContext(project).source,justification:evidence(),expectedOutputs:[{id:'overlay',type:'image'},{id:'supports',type:'evidence'}],artifacts:[artifact('overlay','image'),artifact('supports','json')],evidenceAudit:{status:'DIAGNOSTIC_ONLY'},result:{boundaryChecks:[{id:'both_selections',status:'FAIL',actual:{first:true,last:false},threshold:{all:true}}],measurementOutputs:[output]}};
  project.data.algorithmRuns=[run];return {project,run,output,image,target,width,height,angle};
 }
 
@@ -34,7 +34,7 @@ test('scoped first output feeds width/height/angle despite unrelated whole-progr
  assert.equal(run.evidenceAudit.status,'DIAGNOSTIC_ONLY');assert.equal(run.result.boundaryChecks[0].status,'FAIL');assert.equal(value.delivered,false);
 });
 test('adopt and clear preserve original recipe, human answers, and workflow revision; undo works',async()=>{
- const {project,run,image,width}=await fixture();project.workflow.recipe={id:'original',params:{edgeIntents:{outer:true}}};image.labels[width.id]={source:'human',status:'OK',reason:'人類原答案'};
+ const {project,run,image,width}=await fixture();project.workflow.recipe={id:'original',params:{edgeIntents:{outer:true}}};image.labels[width.id]={source:'human',status:'OK',reason:'人类原答案'};
  const before=copy({recipe:project.workflow.recipe,labels:image.labels,revision:project.workflow.revision}),adopted=adoptAlgorithmOutput(project,{runId:run.runId,outputId:'first'});
  assert.equal(adopted.active,true);assert.deepEqual({recipe:project.workflow.recipe,labels:image.labels,revision:project.workflow.revision},before);assert.equal(readCurrentAlgorithmOutput(project).measurement.width,200);assert.equal(algorithmOutputSummaries(project)[0].active,true);
  assert.equal(clearAlgorithmOutput(project).cleared,true);assert.equal(readCurrentAlgorithmOutput(project),null);project.undo();assert.equal(readCurrentAlgorithmOutput(project).outputId,'first');
@@ -75,7 +75,7 @@ test('physical units require valid confirmed calibration and use per-axis scales
 });
 
 test('malformed output rationale or null quality checks yield schema errors instead of crashing',async()=>{
- const {project,run,output}=await fixture();output.justification={tool:{reason:'缺少圖像依據',expectedEvidence:{}},parameters:{},boundaries:{}};output.lines.top.checks=[null];const value=evaluateAlgorithmOutput(project,{runId:run.runId,outputId:'first'});assert.equal(value.adoptable,false);assert.ok(value.errors.length>0);
+ const {project,run,output}=await fixture();output.justification={tool:{reason:'缺少图像依据',expectedEvidence:{}},parameters:{},boundaries:{}};output.lines.top.checks=[null];const value=evaluateAlgorithmOutput(project,{runId:run.runId,outputId:'first'});assert.equal(value.adoptable,false);assert.ok(value.errors.length>0);
 });
 test('reversed line endpoint ordering does not turn a horizontal edge into a 180 degree angle',async()=>{
  const {project,run,output,angle}=await fixture();for(const side of sides){const g=output.lines[side].geometry;[g.from,g.to]=[g.to,g.from]}const value=evaluateAlgorithmOutput(project,{runId:run.runId,outputId:'first'});assert.equal(value.status,'OK');assert.equal(value.checks[angle.id].value,0);

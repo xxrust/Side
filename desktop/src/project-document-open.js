@@ -13,11 +13,11 @@ export function installProjectDocumentOpen({invoke,listen,ready,load,busy,onErro
     if(busy()){timer=setTimer(drain,250);break;}
     const path=await invoke('take_project_open');if(!path)break;
     try{const opened=await invoke('open_project_document',{path});await load(opened.content,{path:opened.path});}
-    catch(error){onError('開啟專案失敗：'+error.message);}
+    catch(error){onError('打开项目失败：'+error.message);}
    }
-  }catch(error){onError('專案開啟入口未就緒：'+error.message);}
+  }catch(error){onError('项目打开入口未就绪：'+error.message);}
   finally{draining=false;if(again){again=false;void drain();}}
  }
- const started=(async()=>{unlisten=await listen('project-open-requested',()=>void drain());await ready;await drain();})().catch(error=>onError('專案開啟入口未就緒：'+error.message));
+ const started=(async()=>{unlisten=await listen('project-open-requested',()=>void drain());await ready;await drain();})().catch(error=>onError('项目打开入口未就绪：'+error.message));
  return {started,drain,dispose(){disposed=true;clearTimer(timer);unlisten?.();}};
 }

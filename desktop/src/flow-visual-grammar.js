@@ -1,13 +1,13 @@
 // Presentation comes from explicit graph roles, never guessed algorithm names.
 export function flowVisual(node) {
  const kind=node.kind;
- if(kind==='source'||kind==='reference')return {shape:'image',label:kind==='source'?'待檢影像':'固定參考',width:210,height:124};
- if(kind==='decision')return {shape:'diamond',label:'分類判定',width:210,height:102};
- if(kind==='rule')return {shape:'diamond',label:'判定條件',width:220,height:100};
- if(kind==='category')return {shape:'terminal',label:'產品分類',width:200,height:64};
- if(kind==='system-exit')return {shape:'fault',label:'系統出口',width:200,height:74};
- if(kind==='procedure')return {shape:'subprocess',label:'目的節點',width:220,height:80};
- return {shape:'process',label:kind==='step'?'算子':'運算',width:150,height:62};
+ if(kind==='source'||kind==='reference')return {shape:'image',label:kind==='source'?'待检影像':'固定参考',width:210,height:124};
+ if(kind==='decision')return {shape:'diamond',label:'分类判定',width:210,height:102};
+ if(kind==='rule')return {shape:'diamond',label:'判定条件',width:220,height:100};
+ if(kind==='category')return {shape:'terminal',label:'产品分类',width:200,height:64};
+ if(kind==='system-exit')return {shape:'fault',label:'系统出口',width:200,height:74};
+ if(kind==='procedure')return {shape:'subprocess',label:'目的节点',width:220,height:80};
+ return {shape:'process',label:kind==='step'?'算子':'运算',width:150,height:62};
 }
 export function flowShapePath(shape,w,h) {
  if(shape==='diamond')return `M ${w/2} 0 L ${w} ${h/2} L ${w/2} ${h} L 0 ${h/2} Z`;
@@ -16,6 +16,7 @@ export function flowShapePath(shape,w,h) {
  return `M 9 0 H ${w-9} Q ${w} 0 ${w} 9 V ${h-9} Q ${w} ${h} ${w-9} ${h} H 9 Q 0 ${h} 0 ${h-9} V 9 Q 0 0 9 0 Z`;
 }
 export function flowStatusMark(status) {
+ if(status==='DISABLED')return '⊘';
  if(status==='SUCCEEDED')return '✓';
  if(status==='AVAILABLE')return '◉';
  if(['FAULT','FAILED','ERROR','TIMEOUT'].includes(status))return '!';
@@ -25,10 +26,10 @@ export function flowStatusMark(status) {
  return '○';
 }
 export function flowEdgeVisual(edge,from,to) {
- if(edge.provenance==='runtime-fault-exit'||to?.kind==='system-exit')return {kind:'fault',label:'故障轉交'};
- if(from?.kind==='rule'||to?.kind==='rule'||from?.kind==='decision')return {kind:'control',label:'條件／分類路徑'};
- if(edge.controlOnly)return {kind:'control',label:'執行條件'};
- return {kind:'data',label:'資料／前提傳遞'};
+ if(edge.provenance==='runtime-fault-exit'||to?.kind==='system-exit')return {kind:'fault',label:'故障转交'};
+ if(from?.kind==='rule'||to?.kind==='rule'||from?.kind==='decision')return {kind:'control',label:'条件／分类路径'};
+ if(edge.controlOnly)return {kind:'control',label:'执行条件'};
+ return {kind:'data',label:'资料／前提传递'};
 }
 // ELK routes on rectangular bounds. Clip endpoints to the visible semantic
 // silhouette without changing route direction or inventing graph edges.

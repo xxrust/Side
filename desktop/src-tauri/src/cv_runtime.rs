@@ -43,31 +43,31 @@ pub(crate) fn runtime_root() -> PathBuf {
 
 // Read-only recovery input, limited to this installation's recorded runtime.
 fn recorded_sources(base: &Path, requested: &str) -> Result<Value, String> {
-    let base = base.canonicalize().map_err(|_| "本機運算目錄不存在，無法核對來源")?;
+    let base = base.canonicalize().map_err(|_| "本机运算目录不存在，无法核对来源")?;
     let path = Path::new(requested);
-    let meta = fs::symlink_metadata(path).map_err(|_| "歷史運算目錄不存在，無法重建")?;
-    if meta.file_type().is_symlink() || !meta.is_dir() { return Err("歷史來源目錄不安全".into()); }
-    let root = path.canonicalize().map_err(|_| "歷史來源目錄不可讀")?;
-    if root == base || !root.starts_with(&base) { return Err("歷史來源不在本機 AgentCV 運算目錄，未讀取")?; }
+    let meta = fs::symlink_metadata(path).map_err(|_| "历史运算目录不存在，无法重建")?;
+    if meta.file_type().is_symlink() || !meta.is_dir() { return Err("历史来源目录不安全".into()); }
+    let root = path.canonicalize().map_err(|_| "历史来源目录不可读")?;
+    if root == base || !root.starts_with(&base) { return Err("历史来源不在本机 AgentCV 运算目录，未读取")?; }
     let mut files: Vec<(String, String)> = Vec::new(); let mut total = 0usize;
-    for item in fs::read_dir(&root).map_err(|_| "無法完整列舉歷史來源")? {
-        let item = item.map_err(|_| "歷史來源清單不完整")?;
-        let name = item.file_name().into_string().map_err(|_| "來源檔名不是有效文字")?;
+    for item in fs::read_dir(&root).map_err(|_| "无法完整枚举历史来源")? {
+        let item = item.map_err(|_| "历史来源清单不完整")?;
+        let name = item.file_name().into_string().map_err(|_| "来源文件名不是有效文字")?;
         if !name.ends_with(".py") { continue; }
-        let meta = fs::symlink_metadata(item.path()).map_err(|_| "歷史來源無法讀取")?;
-        if !meta.is_file() || meta.file_type().is_symlink() || meta.len() > 1024 * 1024 { return Err("歷史 Python 來源不安全或超出大小限制".into()); }
-        if files.len() >= 32 { return Err("歷史 Python 檔案超過數量限制".into()); }
-        let bytes = fs::read(item.path()).map_err(|_| "歷史 Python 來源無法讀取")?;
-        if bytes.len() > 1024 * 1024 { return Err("歷史 Python 來源過大".into()); }
-        total = total.checked_add(bytes.len()).ok_or("歷史 Python 來源總量過大")?; if total > 4 * 1024 * 1024 { return Err("歷史 Python 來源總量過大".into()); }
-        let text = String::from_utf8(bytes).map_err(|_| "歷史 Python 來源不是 UTF-8")?; files.push((name, text));
+        let meta = fs::symlink_metadata(item.path()).map_err(|_| "历史来源无法读取")?;
+        if !meta.is_file() || meta.file_type().is_symlink() || meta.len() > 1024 * 1024 { return Err("历史 Python 来源不安全或超出大小限制".into()); }
+        if files.len() >= 32 { return Err("历史 Python 文件超过数量限制".into()); }
+        let bytes = fs::read(item.path()).map_err(|_| "历史 Python 来源无法读取")?;
+        if bytes.len() > 1024 * 1024 { return Err("历史 Python 来源过大".into()); }
+        total = total.checked_add(bytes.len()).ok_or("历史 Python 来源总量过大")?; if total > 4 * 1024 * 1024 { return Err("历史 Python 来源总量过大".into()); }
+        let text = String::from_utf8(bytes).map_err(|_| "历史 Python 来源不是 UTF-8")?; files.push((name, text));
     }
     files.sort_by(|a,b| a.0.cmp(&b.0));
     Ok(json!({"listingComplete":true,"sourceFiles":files.into_iter().map(|(name,text)|json!({"name":name,"text":text})).collect::<Vec<_>>()}))
 }
 #[tauri::command]
 pub async fn read_recorded_algorithm_sources(run_directory: String) -> Result<Value, String> {
-    tauri::async_runtime::spawn_blocking(move || recorded_sources(&runtime_root(), &run_directory)).await.map_err(|_| "讀取來源服務失敗")?
+    tauri::async_runtime::spawn_blocking(move || recorded_sources(&runtime_root(), &run_directory)).await.map_err(|_| "读取来源服务失败")?
 }
 
 fn python_candidates() -> Vec<PathBuf> {
@@ -123,7 +123,7 @@ fn python() -> Result<PathBuf, String> {
     if managed.is_file(){return Ok(managed);}
     if let Some(path)=std::env::var_os("AGENTCV_PYTHON").map(PathBuf::from).filter(|p|p.is_file()){return Ok(path);}
     python_candidates().into_iter().find(|path| path.is_file())
-        .ok_or_else(|| "找不到 Python 3。請配置 AGENTCV_PYTHON，或建立專案的 runtime/python 環境。".into())
+        .ok_or_else(|| "找不到 Python 3。请配置 AGENTCV_PYTHON，或建立项目的 runtime/python 环境。".into())
 }
 
 // Packaged builds keep the writable runtime (and its virtual environment) in
@@ -159,7 +159,7 @@ fn runner(app: &tauri::AppHandle) -> Result<PathBuf, String> {
     if bundled.is_file() { return Ok(bundled); }
     let dev = desktop_root().join("scripts/cv-runtime.py");
     if cfg!(debug_assertions) && dev.is_file() { return Ok(dev); }
-    Err("應用內缺少 Python 執行資源 cv-runtime.py，請重新打包。".into())
+    Err("应用内缺少 Python 执行资源 cv-runtime.py，请重新打包。".into())
 }
 
 fn clean_command(executable: &Path, directory: &Path) -> Result<Command, String> {
@@ -167,7 +167,7 @@ fn clean_command(executable: &Path, directory: &Path) -> Result<Command, String>
     let cache = directory.join("process-cache");
     let tmp = directory.join("tmp");
     for path in [&home, &cache, &tmp] {
-        fs::create_dir_all(path).map_err(|error| format!("無法建立算法執行目錄：{error}"))?;
+        fs::create_dir_all(path).map_err(|error| format!("无法建立算法执行目录：{error}"))?;
     }
     let mut command = crate::background_command::new(executable);
     // Do not forward Pi credentials, API keys, proxy passwords, user Python
@@ -221,7 +221,7 @@ pub(crate) fn bounded_reader<R: Read + Send + 'static>(mut reader: R) -> thread:
 
 struct ProcessResult { code: Option<i32>, timed_out: bool, stdout: String, stderr: String }
 fn run_process(mut command: Command, seconds: u64) -> Result<ProcessResult, String> {
-    let mut child = command.spawn().map_err(|error| format!("Python 子程序啟動失敗：{error}"))?;
+    let mut child = command.spawn().map_err(|error| format!("Python 子程序启动失败：{error}"))?;
     let stdout = bounded_reader(child.stdout.take().ok_or("缺少 Python stdout")?);
     let stderr = bounded_reader(child.stderr.take().ok_or("缺少 Python stderr")?);
     let started = Instant::now();
@@ -269,7 +269,7 @@ fn unique_directory(base: &Path) -> Result<(String, PathBuf), String> {
             Err(error) => return Err(error.to_string()),
         }
     }
-    Err("無法建立獨立算法運行目錄".into())
+    Err("无法建立独立算法运行目录".into())
 }
 
 fn save_json(path: &Path, value: &Value) -> Result<(), String> {
@@ -299,7 +299,7 @@ fn verify_artifact_bytes_with_capture(result: &mut Value, directory: &Path, sour
     let inline = artifact_mode != "references" && !inspection;
     let memory_only = artifact_mode == "memory";
     if let Some(artifacts) = result.get_mut("artifacts").and_then(Value::as_array_mut) {
-        if artifacts.len() > 48 { return Err("算法回傳產物超過 48 項".into()); }
+        if artifacts.len() > 48 { return Err("算法返回产物超过 48 项".into()); }
         let canonical_started=Instant::now();
         let canonical_run = fs::canonicalize(directory).map_err(|error| error.to_string())?;
         stages[0]+=canonical_started.elapsed().as_secs_f64()*1000.;
@@ -307,29 +307,29 @@ fn verify_artifact_bytes_with_capture(result: &mut Value, directory: &Path, sour
         for artifact in artifacts {
             if artifact.get("collection").is_some() {
                 if !inspection||memory.is_none()||!optional.contains(&artifact["id"])||!crate::artifact_capture::descriptor(artifact)
-                    ||memory.as_ref().is_some_and(|m|artifact["id"].as_str().is_some_and(|id|m.contains_key(id))){return Err("未採集產物不符合本次診斷採集政策".into());}
+                    ||memory.as_ref().is_some_and(|m|artifact["id"].as_str().is_some_and(|id|m.contains_key(id))){return Err("未采集产物不符合本次诊断采集政策".into());}
                 artifact["source"]=source_binding.clone();artifact["hostBytesVerified"]=json!(false);artifact["hostCollectionVerified"]=json!(true);
                 continue;
             }
             let is_image = artifact.get("type").and_then(Value::as_str).unwrap_or("file") == "image";
             let raster = inspection && is_image;
             let raster_bytes = if raster {
-                let width = artifact["width"].as_u64().filter(|&v| v > 0).ok_or("檢測像素寬度無效")?;
-                let height = artifact["height"].as_u64().filter(|&v| v > 0).ok_or("檢測像素高度無效")?;
-                let channels = artifact["channels"].as_u64().filter(|v| matches!(v, 1 | 3 | 4)).ok_or("檢測像素通道無效")?;
+                let width = artifact["width"].as_u64().filter(|&v| v > 0).ok_or("检测像素宽度无效")?;
+                let height = artifact["height"].as_u64().filter(|&v| v > 0).ok_or("检测像素高度无效")?;
+                let channels = artifact["channels"].as_u64().filter(|v| matches!(v, 1 | 3 | 4)).ok_or("检测像素通道无效")?;
                 let depth = match artifact["dtype"].as_str() {
                     Some("uint8") => 1,
                     Some("uint16") => 2,
-                    _ => return Err("檢測像素位深無效".into()),
+                    _ => return Err("检测像素位深无效".into()),
                 };
-                let size = width.checked_mul(height).and_then(|v| v.checked_mul(channels * depth)).ok_or("檢測像素尺寸溢出")?;
+                let size = width.checked_mul(height).and_then(|v| v.checked_mul(channels * depth)).ok_or("检测像素尺寸溢出")?;
                 if artifact["rasterEncoding"] != "raw-le" || artifact["bytes"].as_u64() != Some(size) {
-                    return Err("檢測像素描述與資料不一致".into());
+                    return Err("检测像素描述与资料不一致".into());
                 }
                 artifact["pixelRetention"] = json!("metadata-only");
                 artifact["pixelAvailable"] = json!(false);
                 artifact["mime"] = json!("application/octet-stream");
-                let map = artifact.as_object_mut().ok_or("檢測圖像描述無效")?;
+                let map = artifact.as_object_mut().ok_or("检测图像描述无效")?;
                 map.remove("dataUrl");
                 map.remove("dataURL");
                 map.remove("assetRef");
@@ -349,31 +349,31 @@ fn verify_artifact_bytes_with_capture(result: &mut Value, directory: &Path, sour
                 (bytes,None)
             } else if memory_image {
                 let data_url = artifact.get("dataUrl").or_else(|| artifact.get("dataURL")).and_then(Value::as_str)
-                    .ok_or("內存圖像產物缺少 dataUrl")?;
-                let encoded = data_url.strip_prefix("data:image/png;base64,").ok_or("內存圖像產物必須是 PNG data URL")?;
-                (STANDARD.decode(encoded).map_err(|error| format!("內存圖像產物 base64 無效：{error}"))?, None)
+                    .ok_or("内存图像产物缺少 dataUrl")?;
+                let encoded = data_url.strip_prefix("data:image/png;base64,").ok_or("内存图像产物必须是 PNG data URL")?;
+                (STANDARD.decode(encoded).map_err(|error| format!("内存图像产物 base64 无效：{error}"))?, None)
             } else {
-                let artifact_path = artifact.get("path").and_then(Value::as_str).ok_or("算法產物缺少已保存 path")?;
-                let canonical = fs::canonicalize(artifact_path).map_err(|error| format!("算法產物無法回讀：{error}"))?;
-                if !canonical.starts_with(&canonical_run) || !canonical.is_file() { return Err("算法產物必須是本次運行目錄內的真實文件".into()); }
+                let artifact_path = artifact.get("path").and_then(Value::as_str).ok_or("算法产物缺少已保存 path")?;
+                let canonical = fs::canonicalize(artifact_path).map_err(|error| format!("算法产物无法回读：{error}"))?;
+                if !canonical.starts_with(&canonical_run) || !canonical.is_file() { return Err("算法产物必须是本次运行目录内的真实文件".into()); }
                 let size = fs::metadata(&canonical).map_err(|error| error.to_string())?.len();
-                if size > 24 * 1024 * 1024 { return Err("單個回傳產物超過 24 MB".into()); }
+                if size > 24 * 1024 * 1024 { return Err("单个返回产物超过 24 MB".into()); }
                 (fs::read(&canonical).map_err(|error| error.to_string())?, Some(canonical))
             };
             stages[1]+=load_started.elapsed().as_secs_f64()*1000.;
-            if bytes.len() > 24 * 1024 * 1024 { return Err("單個回傳產物超過 24 MB".into()); }
+            if bytes.len() > 24 * 1024 * 1024 { return Err("单个返回产物超过 24 MB".into()); }
             if raster_bytes.is_some_and(|size| size != bytes.len() as u64) {
-                return Err("檢測像素文件長度與描述不一致".into());
+                return Err("检测像素文件长度与描述不一致".into());
             }
             bytes_total += bytes.len();
-            if bytes_total > 64 * 1024 * 1024 { return Err("算法回傳產物合計超過 64 MB".into()); }
+            if bytes_total > 64 * 1024 * 1024 { return Err("算法返回产物合计超过 64 MB".into()); }
             let hash_started=Instant::now();
             let verified=crate::memory_resources::VerifiedBytes::new(bytes);
             let bytes=verified.bytes();
             let hash=verified.digest();
             stages[2]+=hash_started.elapsed().as_secs_f64()*1000.;
             if from_memory && (artifact["sha256"]!=hash || artifact["bytes"].as_u64()!=Some(bytes.len() as u64)) {
-                return Err("內存產物與實際回傳 bytes 不一致".into());
+                return Err("内存产物与实际返回 bytes 不一致".into());
             }
             artifact["sha256"] = json!(hash);
             artifact["bytes"] = json!(bytes.len());
@@ -387,7 +387,7 @@ fn verify_artifact_bytes_with_capture(result: &mut Value, directory: &Path, sour
             match artifact.get("type").and_then(Value::as_str).unwrap_or("file") {
                 "image" if raster => {}
                 "image" => {
-                    if bytes.len() < 24 || bytes[..8] != [137,80,78,71,13,10,26,10] { return Err("算法圖像產物需為實際 PNG bytes".into()); }
+                    if bytes.len() < 24 || bytes[..8] != [137,80,78,71,13,10,26,10] { return Err("算法图像产物需为实际 PNG bytes".into()); }
                     artifact["width"] = json!(u32::from_be_bytes(bytes[16..20].try_into().unwrap()));
                     artifact["height"] = json!(u32::from_be_bytes(bytes[20..24].try_into().unwrap()));
                     artifact["mime"] = json!("image/png");
@@ -400,10 +400,10 @@ fn verify_artifact_bytes_with_capture(result: &mut Value, directory: &Path, sour
                 "json" => {
                     let parse_started=Instant::now();
                     if inspection&&from_memory&&bytes.len()>=4096&&deferred.contains(&artifact["id"]){
-                        crate::json_validation::validate(bytes).map_err(|error|format!("算法 JSON 產物無效：{error}"))?;
+                        crate::json_validation::validate(bytes).map_err(|error|format!("算法 JSON 产物无效：{error}"))?;
                         artifact["data"]=crate::deferred_trace::artifact_reference(&json!(run_id),&artifact["id"]);
                     }else{
-                        artifact["data"] = serde_json::from_slice(&bytes).map_err(|error| format!("算法 JSON 產物無效：{error}"))?;
+                        artifact["data"] = serde_json::from_slice(&bytes).map_err(|error| format!("算法 JSON 产物无效：{error}"))?;
                     }
                     stages[3]+=parse_started.elapsed().as_secs_f64()*1000.;
                     // Parsed values do not preserve whitespace, numeric spelling or raw hashes.
@@ -430,12 +430,12 @@ fn verify_artifact_bytes_with_capture(result: &mut Value, directory: &Path, sour
             if from_memory && !is_image {
                 let retain_started=Instant::now();
                 let mime=artifact["mime"].as_str().unwrap_or("application/octet-stream");
-                artifact["memoryRef"]=crate::memory_resources::retain_verified(scope,run_id,artifact["id"].as_str().ok_or("產物識別無效")?,mime,verified)?;
+                artifact["memoryRef"]=crate::memory_resources::retain_verified(scope,run_id,artifact["id"].as_str().ok_or("产物识别无效")?,mime,verified)?;
                 stages[4]+=retain_started.elapsed().as_secs_f64()*1000.;
             }
         }
     }
-    if memory.is_some_and(|m|!m.is_empty()){return Err("內存回傳包含未宣告產物".into());}
+    if memory.is_some_and(|m|!m.is_empty()){return Err("内存返回包含未宣告产物".into());}
     Ok(json!({"canonicalizeMs":stages[0],"loadBytesMs":stages[1],"hashMs":stages[2],"jsonParseMs":stages[3],"retainBytesMs":stages[4],
         "scope":"non-overlapping nested portions of verificationMs; descriptor validation, source stamping and other work remain in parent interval"}))
 }
@@ -448,9 +448,9 @@ fn info_impl(script: PathBuf) -> Result<Value, String> {
     command.arg(&script).arg("--probe");
     let observed = run_process(command, 45)?;
     if observed.timed_out || observed.code != Some(0) {
-        return Err(format!("Python 環境檢查失敗：{}", observed.stderr));
+        return Err(format!("Python 环境检查失败：{}", observed.stderr));
     }
-    let mut info: Value = serde_json::from_str(observed.stdout.trim()).map_err(|error| format!("Python 環境回覆無效：{error}"))?;
+    let mut info: Value = serde_json::from_str(observed.stdout.trim()).map_err(|error| format!("Python 环境回复无效：{error}"))?;
     info["managedEnvironment"] = json!(runtime_root().join("python").to_string_lossy());
     info["environmentSelection"] = json!("Project-managed runtime/python first; AGENTCV_PYTHON and system Python are bootstrap/discovery fallbacks. Installed packages are used by subsequent project runs.");
     info["defaultRunDirectory"] = json!(runtime_root().join("cv-runs").to_string_lossy());
@@ -493,17 +493,17 @@ fn execute_impl(script: PathBuf, request: Value) -> Result<Value, String> {
 // Caller owns EXECUTION_LOCK for the entire workpiece, including all nodes.
 fn execute_locked(script: PathBuf, mut request: Value) -> Result<Value, String> {
     let native_started = Instant::now();
-    if !request.is_object() { return Err("算法請求必須為 JSON object".into()); }
-    let preview_limit=request.get("previewMaxDimension").map(|limit|limit.as_u64().filter(|n|(64..=4096).contains(n)).map(|n|n as usize).ok_or("顯示預覽尺寸限制無效")).transpose()?;
+    if !request.is_object() { return Err("算法请求必须为 JSON object".into()); }
+    let preview_limit=request.get("previewMaxDimension").map(|limit|limit.as_u64().filter(|n|(64..=4096).contains(n)).map(|n|n as usize).ok_or("显示预览尺寸限制无效")).transpose()?;
     let code = request.get("code").and_then(Value::as_str).ok_or("缺少 Python code")?.to_owned();
-    if code.trim().is_empty() || code.len() > 1024 * 1024 { return Err("Python code 必須為 1–1048576 bytes".into()); }
-    let images = request.get("images").and_then(Value::as_array).ok_or("缺少原圖 images")?;
-    if images.is_empty() || images.len() > 16 { return Err("單次算法需提供 1–16 張原圖".into()); }
+    if code.trim().is_empty() || code.len() > 1024 * 1024 { return Err("Python code 必须为 1–1048576 bytes".into()); }
+    let images = request.get("images").and_then(Value::as_array).ok_or("缺少原图 images")?;
+    if images.is_empty() || images.len() > 16 { return Err("单次算法需提供 1–16 张原图".into()); }
     let seconds = request.get("timeoutSeconds").and_then(Value::as_u64).unwrap_or(120);
-    if !(1..=600).contains(&seconds) { return Err("timeoutSeconds 必須為 1–600 秒；這是本次程序資源預算，可調整".into()); }
+    if !(1..=600).contains(&seconds) { return Err("timeoutSeconds 必须为 1–600 秒；这是本次程序资源预算，可调整".into()); }
     let base = if let Some(path) = request.get("workspaceRoot").and_then(Value::as_str) {
         let root = PathBuf::from(path);
-        if !root.is_absolute() || !root.is_dir() { return Err("workspaceRoot 必須為目前已存在的專案絕對目錄".into()); }
+        if !root.is_absolute() || !root.is_dir() { return Err("workspaceRoot 必须为目前已存在的项目绝对目录".into()); }
         root.join("algorithm-runs")
     } else { runtime_root().join("cv-runs") };
     let (id, directory) = unique_directory(&base)?;
@@ -525,7 +525,7 @@ fn execute_locked(script: PathBuf, mut request: Value) -> Result<Value, String> 
     if memory_transport {request["runtimeMemoryScope"]=json!(memory_scope);}
     if request["artifactMode"] == "inspection" {
         let plan = &request["runtimePlan"];
-        let node = plan["nodeId"].as_str().ok_or("普通檢測需要已編譯節點")?;
+        let node = plan["nodeId"].as_str().ok_or("普通检测需要已编译节点")?;
         let mut outputs = std::collections::BTreeSet::new();
         if let Some(nodes) = resident_plan.as_ref().and_then(|plan|plan.definition["operatorGraph"]["nodes"].as_array()) {
             for consumer in nodes {
@@ -548,30 +548,30 @@ fn execute_locked(script: PathBuf, mut request: Value) -> Result<Value, String> 
         for image in request["images"].as_array_mut().unwrap() {
             if memory_transport {
                 if let Some(original)=crate::original_resources::lookup(image)? {
-                    total_original_bytes+=original.bytes.len();if total_original_bytes>64*1024*1024{return Err("原圖總量超過64MB".into());}
+                    total_original_bytes+=original.bytes.len();if total_original_bytes>64*1024*1024{return Err("原图总量超过64MB".into());}
                     let map=image.as_object_mut().unwrap();map.remove("dataUrl");map.remove("dataURL");map.remove("assetRef");map.remove("runtimeInput");map.insert("hostOriginal".into(),original.reference.clone());
                     original_inputs.push(original);continue;
                 }
             }
             let bytes=if let Some(reference)=image.get("assetRef") {
-                let root=reference.get("root").and_then(Value::as_str).ok_or("原圖資產缺少根目錄")?;
+                let root=reference.get("root").and_then(Value::as_str).ok_or("原图资产缺少根目录")?;
                 crate::workspace::read_workspace_asset_bytes(std::path::Path::new(root),reference)?
             } else {
-                let url=image.get("dataUrl").or_else(||image.get("dataURL")).and_then(Value::as_str).ok_or("原圖資料缺失")?;
-                let encoded=url.split_once(",").ok_or("原圖格式錯誤")?.1;
+                let url=image.get("dataUrl").or_else(||image.get("dataURL")).and_then(Value::as_str).ok_or("原图资料缺失")?;
+                let encoded=url.split_once(",").ok_or("原图格式错误")?.1;
                 STANDARD.decode(encoded).map_err(|e|e.to_string())?
             };
-            if bytes.len()>64*1024*1024{return Err("單圖超過64MB輸入限制".into());}
-            total_original_bytes+=bytes.len();if total_original_bytes>64*1024*1024{return Err("原圖總量超過64MB".into());}
+            if bytes.len()>64*1024*1024{return Err("单图超过64MB输入限制".into());}
+            total_original_bytes+=bytes.len();if total_original_bytes>64*1024*1024{return Err("原图总量超过64MB".into());}
             if memory_transport {
                 let original=crate::original_resources::capture(image,bytes)?;
                 let map=image.as_object_mut().unwrap();map.remove("dataUrl");map.remove("dataURL");map.remove("assetRef");map.remove("runtimeInput");map.insert("hostOriginal".into(),original.reference.clone());
                 original_inputs.push(original);continue;
             }
             let hash=format!("{:x}",Sha256::digest(&bytes));
-            if image["source"]["contentSha256"].as_str().is_some_and(|v|v!=hash){return Err("原圖與來源內容雜湊不一致".into());}
+            if image["source"]["contentSha256"].as_str().is_some_and(|v|v!=hash){return Err("原图与来源内容哈希不一致".into());}
             let path=assets.join(format!("{hash}.original"));
-            if path.exists(){if format!("{:x}",Sha256::digest(fs::read(&path).map_err(|e|e.to_string())?))!=hash{return Err("原圖資產快取損壞".into());}}
+            if path.exists(){if format!("{:x}",Sha256::digest(fs::read(&path).map_err(|e|e.to_string())?))!=hash{return Err("原图资产缓存损坏".into());}}
             else{fs::write(&path,&bytes).map_err(|e|e.to_string())?;}
             let map=image.as_object_mut().unwrap();map.remove("dataUrl");map.remove("dataURL");map.insert("hostAsset".into(),json!({"path":path,"sha256":hash,"bytes":bytes.len()}));
         }
@@ -592,7 +592,7 @@ fn execute_locked(script: PathBuf, mut request: Value) -> Result<Value, String> 
         }}
     }
     let encoded = serde_json::to_vec(&request).map_err(|error| error.to_string())?;
-    if encoded.len() > MAX_REQUEST_BYTES { return Err("算法請求超過 100 MB 資源限制".into()); }
+    if encoded.len() > MAX_REQUEST_BYTES { return Err("算法请求超过 100 MB 资源限制".into()); }
     if !memory_transport {
         fs::write(directory.join("algorithm.py"), &code).map_err(|error| error.to_string())?;
         fs::write(directory.join("request.json"), &encoded).map_err(|error| error.to_string())?;
@@ -632,7 +632,7 @@ fn execute_locked(script: PathBuf, mut request: Value) -> Result<Value, String> 
     let path = directory.join("result.json");
     let memory_report=resident_receipt.as_mut().and_then(|receipt|receipt.report.take());
     let mut result = if let Some(report)=memory_report {
-        if report["runId"]!=id || report["sourceBinding"]!=request["sourceBinding"] {return Err("常駐結果與本次工件身份不一致".into());}
+        if report["runId"]!=id || report["sourceBinding"]!=request["sourceBinding"] {return Err("常驻结果与本次工件身份不一致".into());}
         report
     } else if !memory_transport && (!resident_requested || resident_receipt.is_some()) && !observed.timed_out && path.is_file() && fs::metadata(&path).map_err(|error| error.to_string())?.len() <= MAX_RESULT_BYTES {
         serde_json::from_slice::<Value>(&fs::read(&path).map_err(|error| error.to_string())?).map_err(|error| error.to_string())?
@@ -646,8 +646,8 @@ fn execute_locked(script: PathBuf, mut request: Value) -> Result<Value, String> 
             "runDirectory":directory.to_string_lossy(), "artifacts":[], "result":null,
             "stdout":observed.stdout,"stderr":observed.stderr,"durationMs":started.elapsed().as_millis(),
             "error":{"type":if observed.timed_out {"TimeoutError"} else {"PythonProcessError"},
-                "message":if observed.timed_out {format!("算法超過本次 {seconds} 秒預算，程序已停止；程式與輸入仍保存，可調整預算後重跑。")}
-                    else {format!("Python 程序未保存有效結果（exit {:?}），查看 host-stderr.log 修正程式或依賴。",observed.code)}},
+                "message":if observed.timed_out {format!("算法超过本次 {seconds} 秒预算，程序已停止；程序与输入仍保存，可调整预算后重跑。")}
+                    else {format!("Python 程序未保存有效结果（exit {:?}），查看 host-stderr.log 修正程序或依赖。",observed.code)}},
             "stage":"TRIAL","humanConfirmed":false,"delivered":false
         })
     };
@@ -735,12 +735,12 @@ fn execute_locked(script: PathBuf, mut request: Value) -> Result<Value, String> 
                         || u32::from_le_bytes(bytes[2..6].try_into().unwrap()) as usize != bytes.len()
                         || Some(u32::from_le_bytes(bytes[18..22].try_into().unwrap()) as u64) != artifact["width"].as_u64()
                         || Some(u32::from_le_bytes(bytes[22..26].try_into().unwrap()) as u64) != artifact["height"].as_u64() {
-                        return Err("即時顯示影像與本次產物尺寸不一致".into());
+                        return Err("即时显示影像与本次产物尺寸不一致".into());
                     }
                     let reduced=if let Some(limit)=preview_limit{
                         crate::display_preview::resize(&bytes,limit)?
                     }else{None};
-                    let reference=crate::memory_resources::retain(&memory_scope,&id,artifact["id"].as_str().ok_or("即時產物識別無效")?,"image/bmp",bytes)?;
+                    let reference=crate::memory_resources::retain(&memory_scope,&id,artifact["id"].as_str().ok_or("即时产物识别无效")?,"image/bmp",bytes)?;
                     artifact["dataUrl"] = json!(crate::memory_resources::url(&reference));
                     if let Some((preview,width,height))=reduced{
                         let derived=crate::memory_resources::retain(&memory_scope,&id,&format!("{}#display-preview",artifact["id"].as_str().unwrap()),"image/bmp",preview)?;
@@ -749,7 +749,7 @@ fn execute_locked(script: PathBuf, mut request: Value) -> Result<Value, String> 
                     artifact["storage"] = json!("process-memory");
                 }
             }
-            if !receipt.live_images.is_empty() { return Err("即時影像沒有對應本次產物".into()); }
+            if !receipt.live_images.is_empty() { return Err("即时影像没有对应本次产物".into()); }
         }
     }
     if memory_transport {
@@ -767,7 +767,7 @@ pub async fn prepare_inspection_runtime(app:tauri::AppHandle,request:Value)->Res
  tauri::async_runtime::spawn_blocking(move||{
   let _environment=ENVIRONMENT_LOCK.read().map_err(|e|e.to_string())?;
   let _execution=EXECUTION_LOCK.lock().map_err(|e|e.to_string())?;
-  let plan=crate::resident_worker::resolve_plan(&request)?.ok_or("缺少準備方案")?;
+  let plan=crate::resident_worker::resolve_plan(&request)?.ok_or("缺少准备方案")?;
   // Desktop sessions use this same default worker root. This prepares imports
   // only: no image read, program compilation, operator exec or result creation.
   let root=runtime_root().join("cv-runs").join("resident").join(&plan.key);
@@ -784,7 +784,7 @@ pub async fn prepare_inspection_programs(app:tauri::AppHandle,request:Value)->Re
   let _execution=EXECUTION_LOCK.lock().map_err(|e|e.to_string())?;
   let queue_ms=command_started.elapsed().as_secs_f64()*1000.;
   let plan_started=Instant::now();
-  let plan=crate::resident_worker::resolve_plan(&request)?.ok_or("缺少準備方案")?;
+  let plan=crate::resident_worker::resolve_plan(&request)?.ok_or("缺少准备方案")?;
   let nodes=plan.definition["operatorGraph"]["nodes"].as_array().ok_or("SESSION_NODES_REQUIRED")?;
   let codes:Vec<String>=nodes.iter().filter(|node|!node["nativePlan"].is_object()).map(|node|node["code"].as_str().map(str::to_owned).ok_or("SESSION_CODE_REQUIRED")).collect::<Result<_,_>>()?;
   let root=runtime_root().join("cv-runs").join("resident").join(&plan.key);
@@ -915,10 +915,10 @@ pub async fn install_cv_packages(app: tauri::AppHandle, packages: Vec<String>, t
         let _guard = ENVIRONMENT_LOCK.write().map_err(|error| error.to_string())?;
         crate::resident_worker::invalidate();
         if packages.is_empty() || packages.len() > 24 || packages.iter().any(|package| package.trim().is_empty() || package.len() > 500 || package.starts_with('-') || package.chars().any(|c| c.is_control())) {
-            return Err("提供 1–24 個有效 Python package spec，不可使用 pip 命令旗標或控制字元".into());
+            return Err("提供 1–24 个有效 Python package spec，不可使用 pip 命令旗标或控制字符".into());
         }
         let seconds = timeout_seconds.unwrap_or(300);
-        if !(10..=600).contains(&seconds) { return Err("套件安裝預算需為 10–600 秒".into()); }
+        if !(10..=600).contains(&seconds) { return Err("套件安装预算需为 10–600 秒".into()); }
         let root = runtime_root();
         let managed = root.join("python");
         let executable = managed.join(if cfg!(windows) {"Scripts/python.exe"} else {"bin/python3"});
@@ -929,7 +929,7 @@ pub async fn install_cv_packages(app: tauri::AppHandle, packages: Vec<String>, t
             let mut create = clean_command(&seed, &directory)?;
             create.arg("-m").arg("venv").arg(&managed);
             let created = run_process(create, 60)?;
-            if created.code != Some(0) || created.timed_out { return Err(format!("建立專案 Python 環境失敗：{}",created.stderr)); }
+            if created.code != Some(0) || created.timed_out { return Err(format!("建立项目 Python 环境失败：{}",created.stderr)); }
         }
         let mut command = clean_command(&executable, &directory)?;
         command.arg("-m").arg("pip").arg("install").arg("--disable-pip-version-check").arg("--no-input").arg("--").args(&packages);
@@ -1151,7 +1151,7 @@ mod resident_tests {
   }
   json!({"title":"real OpenCV resident benchmark","mode":"scheme","parameters":{},
    "images":images,"sourceBinding":{"images":bindings,"workflowRevision":1,"projectEpoch":1,"schemeFingerprint":"resident-real-fixture"},
-   "justification":{"tool":{"reason":"以真實 OpenCV 影像驗證常駐執行與證據回傳。"}},"expectedOutputs":[]})
+   "justification":{"tool":{"reason":"以真实 OpenCV 影像验证常驻执行与证据返回。"}},"expectedOutputs":[]})
  }
  fn bind(mut request:Value, code:&str, workspace:&Path)->Value {
   request["workspaceRoot"]=json!(workspace);request["mode"]=json!("scheme");request["code"]=json!(code);request["parameters"]=json!({});request["expectedOutputs"]=json!([]);
@@ -1248,7 +1248,7 @@ pub(crate) fn headless_service()->Result<(),String>{
  let stdin=std::io::stdin();let mut input=stdin.lock();let stdout=std::io::stdout();let mut output=stdout.lock();
  loop{
   let mut bytes=Vec::new();let read=(&mut input).take(512*1024*1024+1).read_until(b'\n',&mut bytes).map_err(|e|e.to_string())?;
-  if read==0{break;}if bytes.len()>512*1024*1024{return Err("本機工程請求超過512MB".into());}
+  if read==0{break;}if bytes.len()>512*1024*1024{return Err("本机工程请求超过512MB".into());}
   let message:Value=serde_json::from_slice(&bytes).map_err(|e|e.to_string())?;
   let result:Result<Value,String>=(||match message["op"].as_str().unwrap_or(""){
    "replay_session"=>crate::inspection_session::replay(&message["request"]),
@@ -1266,19 +1266,19 @@ pub(crate) fn headless_service()->Result<(),String>{
    "audit_output_contracts"=>{let r=&message["request"];Ok(crate::output_contract::audit(&r["run"],r["expected"].as_array().ok_or("Missing expected outputs")?,&r["scheme"],&r["upstream"]))},
    "execute"=>execute_impl(desktop_root().join("scripts/cv-runtime.py"),message["request"].clone()),
    "resource_install"=>crate::cv_resources::cv_resource_install(message["request"].clone()),
-   "resource_status"=>crate::cv_resources::cv_resource_status(message["resources"].as_array().ok_or("缺少資產清單")?.clone()),
-   "release_export"=>{let root=PathBuf::from(message["root"].as_str().ok_or("缺少發布目錄")?);if !root.is_absolute(){return Err("需要發布絕對路徑".into());}crate::release_package::export(&root,&message["request"])},
-   "release_verify"=>crate::release_package::verify(Path::new(message["root"].as_str().ok_or("缺少發布目錄")?)),
-   "experience_library"=>crate::engineering_library::operate(Path::new(message["root"].as_str().ok_or("缺少經驗庫目錄")?),message["operation"].as_str().ok_or("缺少操作")?,message["request"].clone()),
+   "resource_status"=>crate::cv_resources::cv_resource_status(message["resources"].as_array().ok_or("缺少资产清单")?.clone()),
+   "release_export"=>{let root=PathBuf::from(message["root"].as_str().ok_or("缺少发布目录")?);if !root.is_absolute(){return Err("需要发布绝对路径".into());}crate::release_package::export(&root,&message["request"])},
+   "release_verify"=>crate::release_package::verify(Path::new(message["root"].as_str().ok_or("缺少发布目录")?)),
+   "experience_library"=>crate::engineering_library::operate(Path::new(message["root"].as_str().ok_or("缺少经验库目录")?),message["operation"].as_str().ok_or("缺少操作")?,message["request"].clone()),
    "save_unit"=>crate::inspection_files::save_headless_unit(message["request"].clone()),
    "read_unit"=>crate::inspection_files::read_headless_unit(&message["reference"]),
    "read_artifact"=>crate::inspection_files::read_headless_artifact(&message["reference"]),
-   "history_create"=>tauri::async_runtime::block_on(crate::git_workspace::create_solution_version(message["projectPath"].as_str().ok_or("缺少工程路徑")?.into(),message["content"].as_str().ok_or("缺少工程內容")?.into(),message["message"].as_str().unwrap_or("實算").into(),message["kind"].as_str().map(String::from),message["runId"].as_str().map(String::from))).and_then(|v|serde_json::to_value(v).map_err(|e|e.to_string())),
-   "save_workspace"=>{let root=PathBuf::from(message["root"].as_str().ok_or("缺少工程目錄")?);if !root.is_absolute(){return Err("需要工程絕對路徑".into());}fs::create_dir_all(&root).map_err(|e|e.to_string())?;crate::workspace::write_workspace(&root,&serde_json::to_string(&message["project"]).map_err(|e|e.to_string())?)?;Ok(json!({"root":root}))},
-   "read_workspace"=>{let root=PathBuf::from(message["root"].as_str().ok_or("缺少工程目錄")?);serde_json::from_str(&crate::workspace::read_workspace_lazy(&root)?).map_err(|e|e.to_string())},
-   "open_document"=>crate::project_documents::read_document(std::path::Path::new(message["path"].as_str().ok_or("缺少專案路徑")?)),
-   "export_project"=>crate::history_transfer::export_project(std::path::Path::new(message["source"].as_str().ok_or("缺少來源專案")?),std::path::Path::new(message["destination"].as_str().ok_or("缺少目標專案")?)).and_then(|r|serde_json::to_value(r).map_err(|e|e.to_string())),
-   _=>Err("未知本機執行操作".into())
+   "history_create"=>tauri::async_runtime::block_on(crate::git_workspace::create_solution_version(message["projectPath"].as_str().ok_or("缺少工程路径")?.into(),message["content"].as_str().ok_or("缺少工程内容")?.into(),message["message"].as_str().unwrap_or("实算").into(),message["kind"].as_str().map(String::from),message["runId"].as_str().map(String::from))).and_then(|v|serde_json::to_value(v).map_err(|e|e.to_string())),
+   "save_workspace"=>{let root=PathBuf::from(message["root"].as_str().ok_or("缺少工程目录")?);if !root.is_absolute(){return Err("需要工程绝对路径".into());}fs::create_dir_all(&root).map_err(|e|e.to_string())?;crate::workspace::write_workspace(&root,&serde_json::to_string(&message["project"]).map_err(|e|e.to_string())?)?;Ok(json!({"root":root}))},
+   "read_workspace"=>{let root=PathBuf::from(message["root"].as_str().ok_or("缺少工程目录")?);serde_json::from_str(&crate::workspace::read_workspace_lazy(&root)?).map_err(|e|e.to_string())},
+   "open_document"=>crate::project_documents::read_document(std::path::Path::new(message["path"].as_str().ok_or("缺少项目路径")?)),
+   "export_project"=>crate::history_transfer::export_project(std::path::Path::new(message["source"].as_str().ok_or("缺少来源项目")?),std::path::Path::new(message["destination"].as_str().ok_or("缺少目标项目")?)).and_then(|r|serde_json::to_value(r).map_err(|e|e.to_string())),
+   _=>Err("未知本机执行操作".into())
   })();
   // Diagnostic transport uses the exact desktop response encoder when asked.
   // Keep the legacy full-tree operation for differential test clients.

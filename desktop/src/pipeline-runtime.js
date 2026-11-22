@@ -16,12 +16,12 @@ async function sha256(bytes) {
 }
 function imagePixels(image) {
   const {width,height}=image||{};
-  if(!Number.isInteger(width)||!Number.isInteger(height)||width<1||height<1||width*height>16000000)throw new PipelineExecutionError('IMAGE_INVALID','影像寬高無效或超過 1600 萬像素');
+  if(!Number.isInteger(width)||!Number.isInteger(height)||width<1||height<1||width*height>16000000)throw new PipelineExecutionError('IMAGE_INVALID','影像宽高无效或超过 1600 万像素');
   const count=width*height,gray=new Uint8Array(count),hasProvidedGray=image.gray?.length===count;
   const originalInspection=hasProvidedGray?image.inputInspection||image.grayProvenance?.inputInspection||null:image.rgba?.length===count*4?inspectRgbaInput(image.rgba):null;
-  if(image.gray?.length===count)for(let index=0;index<count;index++){if(!Number.isFinite(image.gray[index]))throw new PipelineExecutionError('IMAGE_INVALID','灰階像素包含無效數值');gray[index]=Math.max(0,Math.min(255,Math.round(image.gray[index])));}
+  if(image.gray?.length===count)for(let index=0;index<count;index++){if(!Number.isFinite(image.gray[index]))throw new PipelineExecutionError('IMAGE_INVALID','灰阶像素包含无效数值');gray[index]=Math.max(0,Math.min(255,Math.round(image.gray[index])));}
   else if(image.rgba?.length===count*4)for(let index=0;index<count;index++)gray[index]=originalInspection.achromatic?image.rgba[index*4]:Math.round(image.rgba[index*4]*.299+image.rgba[index*4+1]*.587+image.rgba[index*4+2]*.114);
-  else throw new PipelineExecutionError('IMAGE_INVALID','需要與寬高一致的 gray 或 rgba 像素');
+  else throw new PipelineExecutionError('IMAGE_INVALID','需要与宽高一致的 gray 或 rgba 像素');
   const normalizedInspection=inspectGrayInput(gray);
   return {width,height,gray,inputMetadata:{representation:image.gray?.length===count?'provided-gray':'rgba',originalStorageType:(image.gray?.length===count?image.gray:image.rgba)?.constructor?.name||'unknown',rgbConversionApplied:image.gray?.length!==count&&originalInspection?.achromatic!==true,conversionStage:'pipeline-input-normalization',colorAvailableToOperators:false,inputInspection:clone(originalInspection),normalizedInspection,upstreamGrayProvenance:image.gray?.length===count?clone(image.grayProvenance??null):null}};
 }
@@ -74,21 +74,21 @@ function otsu({image},params) {
   const search={criterion:'w0 * w1 * (mean0 - mean1)^2',normalization:'w0 and w1 are class fractions; rawScore uses class counts and differs only by pixelCount^2.',thresholdScores,optimalThresholds,optimalPlateaus,tieBreak:'first-lowest-threshold',maximumBetweenClassVariance:best<0?null:best/(gray.length*gray.length),selectedThreshold:params.threshold??optimalThresholds[0]??null,selectionMethod:params.threshold===undefined?'otsu-variance-maximum':'prescribed-threshold',selectedInOptimalSet:optimalThresholds.includes(threshold),scope:'All 256 gray8 thresholds evaluated on this raster; this optimizes the Otsu criterion only, not segmentation correctness.'};
   if(binaryPassThrough)Object.assign(search,{criterion:null,normalization:null,tieBreak:null,selectedThreshold:127,selectionMethod:'binary-input-pass-through',selectedInOptimalSet:null,scope:'Input contains only 0 and 255. Otsu search was skipped; 127 only separates the existing labels and does not optimize segmentation.',executionMode:'pass-through',inputLevels:[0,255],equivalentSeparators:{minimum:0,maximum:254}});
   const histogramArtifact={type:'histogram',id:'otsu-histogram',values:histogram,threshold:search.selectedThreshold,betweenClassVariance:thresholdScores.map(score=>score.variance),...search};
-  const searchArtifact={type:'curves',id:'otsu-threshold-variance',curves:[{id:'between-class-variance',label:'Otsu 間類方差',xLabel:'閾值',yLabel:'間類方差',points:thresholdScores.map(score=>({x:score.threshold,y:score.variance,valid:score.valid})),threshold:search.selectedThreshold}],data:{optimalThresholds,optimalPlateaus,tieBreak:search.tieBreak,selectionMethod:search.selectionMethod,selectedThreshold:search.selectedThreshold}};
+  const searchArtifact={type:'curves',id:'otsu-threshold-variance',curves:[{id:'between-class-variance',label:'Otsu 间类方差',xLabel:'阈值',yLabel:'间类方差',points:thresholdScores.map(score=>({x:score.threshold,y:score.variance,valid:score.valid})),threshold:search.selectedThreshold}],data:{optimalThresholds,optimalPlateaus,tieBreak:search.tieBreak,selectionMethod:search.selectionMethod,selectedThreshold:search.selectedThreshold}};
   const artifacts=[histogramArtifact,...(binaryPassThrough?[]:[searchArtifact])];
   const occupied=histogram.reduce((count,value)=>count+(value>0),0);
-  if(occupied<2)throw new PipelineExecutionError('UNIFORM_IMAGE','影像只有單一灰階，無法分割前景與背景',{thresholdSearch:search},artifacts);
+  if(occupied<2)throw new PipelineExecutionError('UNIFORM_IMAGE','影像只有单一灰阶，无法分割前景与背景',{thresholdSearch:search},artifacts);
   let borderDark=0,borderCount=0;
   for(let x=0;x<width;x++){borderDark+=(gray[x]<=threshold);borderCount++;if(height>1){borderDark+=(gray[(height-1)*width+x]<=threshold);borderCount++;}}
   for(let y=1;y<height-1;y++){borderDark+=(gray[y*width]<=threshold);borderCount++;if(width>1){borderDark+=(gray[y*width+width-1]<=threshold);borderCount++;}}
   const borderRatio=borderDark/borderCount;
   const ambiguous=Math.abs(borderRatio-.5)<.05,polarityBasis={threshold,borderDarkPixels:borderDark,borderPixels:borderCount,borderDarkRatio:borderRatio,configuredPolarity:params.polarity,ambiguityHalfWidth:.05,ambiguous,rule:'auto: dark-border ratio > 0.5 selects bright foreground; otherwise dark foreground. abs(ratio - 0.5) < 0.05 is ambiguous.',source:'operator-default',comparison:'Boundary intensity occupancy only; alternative segmentation methods were not compared.'};
   artifacts.push({id:'otsu-polarity',type:'evidence',data:polarityBasis});
-  if(params.polarity==='auto'&&ambiguous)throw new PipelineExecutionError('POLARITY_AMBIGUOUS','影像邊界亮暗比例相近，需要明確指定前景極性',{threshold,borderDarkRatio:borderRatio,polarityBasis},artifacts);
+  if(params.polarity==='auto'&&ambiguous)throw new PipelineExecutionError('POLARITY_AMBIGUOUS','影像边界亮暗比例相近，需要明确指定前景极性',{threshold,borderDarkRatio:borderRatio,polarityBasis},artifacts);
   const polarity=params.polarity==='auto'?(borderRatio>.5?'bright':'dark'):params.polarity;
   const mask=new Uint8Array(gray.length);let foregroundPixels=0;
   for(let index=0;index<gray.length;index++){mask[index]=polarity==='dark'?+(gray[index]<=threshold):+(gray[index]>threshold);foregroundPixels+=mask[index];}
-  if(!foregroundPixels||foregroundPixels===gray.length)throw new PipelineExecutionError('EMPTY_SEGMENTATION','閾值未產生可分離的前景',{threshold,polarity,foregroundPixels},artifacts);
+  if(!foregroundPixels||foregroundPixels===gray.length)throw new PipelineExecutionError('EMPTY_SEGMENTATION','阈值未产生可分离的前景',{threshold,polarity,foregroundPixels},artifacts);
   return {outputs:{binary:{width,height,mask,threshold,polarity}},artifacts:[maskArtifact(mask,width,height,'segmented-mask'),...artifacts],summary:{width,height,threshold,polarity,borderDarkRatio:borderRatio,foregroundPixels,fullResolution:true,executionMode:binaryPassThrough?'pass-through':'segmentation',inputInspection:image.inputMetadata?.inputInspection||image.inputMetadata?.normalizedInspection,thresholdSearch:{optimalThresholds,optimalPlateaus,tieBreak:search.tieBreak,selectionMethod:search.selectionMethod,maximumBetweenClassVariance:search.maximumBetweenClassVariance},polarityBasis}};
 }
 
@@ -115,13 +115,13 @@ function components({binary},params) {
   const eligible=candidates.filter(candidate=>candidate.eligible),summary={candidateCount:candidates.length,eligibleCount:eligible.length,candidates:candidates.slice(0,1000),candidatesTruncated:candidates.length>1000,selection:params.selection,connectivity:{foreground:8,background:4},fullResolution:true};
   const selectionEvidence={strategy:params.selection,requestedComponentId:params.componentId??null,selectedComponentId:null,tieBreak:params.selection==='largest'?'first-raster-label-if-equal-area':null,optimizationPerformed:false};
   const candidateArtifact={id:'component-candidates',type:'evidence',data:{...summary,candidates,candidatesTruncated:false,detailCoverage:'all-candidates',selectionEvidence}};
-  if(!eligible.length)throw new PipelineExecutionError('NO_FOREGROUND_REGION','找不到符合最小面積及邊界條件的前景物件',summary,[candidateArtifact]);
+  if(!eligible.length)throw new PipelineExecutionError('NO_FOREGROUND_REGION','找不到符合最小面积及边界条件的前景对象',summary,[candidateArtifact]);
   let selected;
   if(params.selection==='component')selected=eligible.find(candidate=>candidate.id===params.componentId);
   else if(params.selection==='largest')selected=eligible.reduce((best,candidate)=>!best||candidate.area>best.area?candidate:best,null);
   else if(eligible.length===1)selected=eligible[0];
-  else {for(const candidate of eligible)candidate.selectionStatus='ambiguous';throw new PipelineExecutionError('AMBIGUOUS_REGIONS',`找到 ${eligible.length} 個前景候選，需明確選擇物件`,summary,[candidateArtifact]);}
-  if(!selected)throw new PipelineExecutionError('COMPONENT_NOT_ELIGIBLE','指定候選不存在或未通過邊界/面積條件',summary,[candidateArtifact]);
+  else {for(const candidate of eligible)candidate.selectionStatus='ambiguous';throw new PipelineExecutionError('AMBIGUOUS_REGIONS',`找到 ${eligible.length} 个前景候选，需明确选择对象`,summary,[candidateArtifact]);}
+  if(!selected)throw new PipelineExecutionError('COMPONENT_NOT_ELIGIBLE','指定候选不存在或未通过边界/面积条件',summary,[candidateArtifact]);
   selected.selectionStatus='selected';selectionEvidence.selectedComponentId=selected.id;
   selectionEvidence.selectedArea=selected.area;
   if(params.selection==='largest')selectionEvidence.equalMaximumAreaCandidateIds=eligible.filter(candidate=>candidate.area===selected.area).map(candidate=>candidate.id);
@@ -153,10 +153,10 @@ function evidenceArtifacts(analysis) {
   for(const [key,value] of Object.entries(evidence)) {
     circle(key,value);
     if(value&&Number.isFinite(value.x)&&Number.isFinite(value.y))points.push({id:key,...value});
-    if(key==='radialCurve'&&Array.isArray(value))curves.push({id:key,label:'徑向輪廓',xLabel:'角度 (rad)',yLabel:'半徑 (px)',points:value.map(point=>({x:point.angleRad,y:point.smoothedRadiusPx??point.radiusPx})),series:[{id:'observed',label:'觀測/內插半徑',points:value.map(point=>({x:point.angleRad,y:point.radiusPx}))}]});
+    if(key==='radialCurve'&&Array.isArray(value))curves.push({id:key,label:'径向轮廓',xLabel:'角度 (rad)',yLabel:'半径 (px)',points:value.map(point=>({x:point.angleRad,y:point.smoothedRadiusPx??point.radiusPx})),series:[{id:'observed',label:'观测/内插半径',points:value.map(point=>({x:point.angleRad,y:point.radiusPx}))}]});
     if(Array.isArray(value))for(const [index,item] of value.entries()){
       circle(`${key}-${index}`,item?.circle);
-      if(item?.point&&Number.isFinite(item.point.x)&&Number.isFinite(item.point.y))points.push({id:`${key}-${index}`,role:key,...(key==='peaks'?{label:`齒 ${index+1}`} : {}),...clone(item.point)});
+      if(item?.point&&Number.isFinite(item.point.x)&&Number.isFinite(item.point.y))points.push({id:`${key}-${index}`,role:key,...(key==='peaks'?{label:`齿 ${index+1}`} : {}),...clone(item.point)});
       if(item?.center&&Number.isFinite(item.center.x)&&Number.isFinite(item.center.y))points.push({id:`${key}-center-${index}`,role:'hole-center',...clone(item.center)});
     }
     if(Array.isArray(value)&&value.length&&value.every(item=>Number.isFinite(item?.x)&&Number.isFinite(item?.y))) {
@@ -240,16 +240,16 @@ function appendGearHoleCenterGates(evidence,gates,evidenceRefs) {
     const status=!saved?'NOT_EVALUATED':!unique?'NOT_APPLICABLE':blocked||requiresQuality&&!quality||actual===null||actual===undefined||threshold===null||threshold===undefined?'NOT_EVALUATED':predicate(actual,threshold)?'PASS':'FAIL';
     gates.push({id:`gear.hole_center.${suffix}`,label,role:'hole-center-acceptance',actual:clone(actual??null),actualSource:'data-derived',operator,threshold:clone(threshold??null),source,setBy:source==='data-derived'?'operator-default':source,status,evidenceRefs,thresholdSources:parts??null,evidencePath:path??'holeCenterSelection',executionBasis:'instrumented holeCenterSelection and its saved candidate circle; independent of subsequent gear-model acceptance',candidateId:selection?.candidateId??null,adopted:selection?.adopted??null,reason:!saved?'The feature returned before saving hole-center selection; this quality check is not reported as executed.':!unique?'A single bore center requires exactly one enclosed-hole candidate; single-bore quality checks are not applicable.':blocked?'An earlier condition in the existing circleQuality check short-circuited this comparison.':!quality&&requiresQuality?'No instrumented circleQuality result is available.':'Existing hole-center fit-quality check with fixed engineering limits; it is not a part tolerance or a parameter search.'});
   };
-  add('candidate_count','孔中心：封閉孔候選須恰為一個',count??null,'==',1,{requiresQuality:false,predicate:(actual,threshold)=>actual===threshold,path:'holeCenterSelection.candidateCount'});
-  add('finite_fit','孔中心：須有有限圓擬合',candidate===undefined?null:!!circle,'==',true,{predicate:(actual,threshold)=>actual===threshold,path:'holeCenterCandidates[candidateId].circle'});
-  add('radius','孔中心：最小擬合半徑',circle?.radius??null,'>=',4,{blocked:!circle,predicate:(actual,threshold)=>actual>=threshold,path:'holeCenterCandidates[candidateId].circle.radius'});
-  add('support','孔中心：最少邊界支持點',circle?.supportCount??null,'>=',24,{blocked:!circle||circle.radius<4,predicate:(actual,threshold)=>actual>=threshold,path:'holeCenterCandidates[candidateId].circle.supportCount'});
+  add('candidate_count','孔中心：封闭孔候选须恰为一个',count??null,'==',1,{requiresQuality:false,predicate:(actual,threshold)=>actual===threshold,path:'holeCenterSelection.candidateCount'});
+  add('finite_fit','孔中心：须有有限圆拟合',candidate===undefined?null:!!circle,'==',true,{predicate:(actual,threshold)=>actual===threshold,path:'holeCenterCandidates[candidateId].circle'});
+  add('radius','孔中心：最小拟合半径',circle?.radius??null,'>=',4,{blocked:!circle,predicate:(actual,threshold)=>actual>=threshold,path:'holeCenterCandidates[candidateId].circle.radius'});
+  add('support','孔中心：最少边界支持点',circle?.supportCount??null,'>=',24,{blocked:!circle||circle.radius<4,predicate:(actual,threshold)=>actual>=threshold,path:'holeCenterCandidates[candidateId].circle.supportCount'});
   const coverage=parameter('minAngularCoverageDeg'),noCoverage=!circle||circle.radius<4||circle.supportCount<24;
-  add('coverage','孔中心：最小角度覆蓋',circle?.angularCoverageDeg??null,'>=',coverage.value,{blocked:noCoverage,source:coverage.source,predicate:(actual,threshold)=>actual>=threshold,path:'holeCenterCandidates[candidateId].circle.angularCoverageDeg',parts:{minAngularCoverageDeg:coverage}});
+  add('coverage','孔中心：最小角度覆盖',circle?.angularCoverageDeg??null,'>=',coverage.value,{blocked:noCoverage,source:coverage.source,predicate:(actual,threshold)=>actual>=threshold,path:'holeCenterCandidates[candidateId].circle.angularCoverageDeg',parts:{minAngularCoverageDeg:coverage}});
   const noRms=noCoverage||coverage.value===null||circle.angularCoverageDeg<coverage.value;
-  add('rms','孔中心：徑向 RMS 與組合允許值',circle?.rmsResidual??null,'<=',quality?.rmsAllowancePx??null,{blocked:noRms,source:'data-derived',predicate:(actual,threshold)=>actual<=threshold,path:'holeCenterCandidates[candidateId].circle.rmsResidual',parts:thresholdSources});
-  add('max_abs','孔中心：最大絕對徑向殘差',circle?.maxAbsResidual??null,'<=',quality?.maxAbsAllowancePx??null,{blocked:noRms||circle.rmsResidual>(quality?.rmsAllowancePx??-1),source:'data-derived',predicate:(actual,threshold)=>actual<=threshold,path:'holeCenterCandidates[candidateId].circle.maxAbsResidual',parts:{...thresholdSources,multiplier:{value:3,source:'operator-default'}}});
-  add('adopted','孔中心：已記錄的採用結果',selection?.adopted??null,'==',true,{predicate:(actual,threshold)=>actual===threshold,path:'holeCenterSelection.adopted'});
+  add('rms','孔中心：径向 RMS 与组合允许值',circle?.rmsResidual??null,'<=',quality?.rmsAllowancePx??null,{blocked:noRms,source:'data-derived',predicate:(actual,threshold)=>actual<=threshold,path:'holeCenterCandidates[candidateId].circle.rmsResidual',parts:thresholdSources});
+  add('max_abs','孔中心：最大绝对径向残差',circle?.maxAbsResidual??null,'<=',quality?.maxAbsAllowancePx??null,{blocked:noRms||circle.rmsResidual>(quality?.rmsAllowancePx??-1),source:'data-derived',predicate:(actual,threshold)=>actual<=threshold,path:'holeCenterCandidates[candidateId].circle.maxAbsResidual',parts:{...thresholdSources,multiplier:{value:3,source:'operator-default'}}});
+  add('adopted','孔中心：已记录的采用结果',selection?.adopted??null,'==',true,{predicate:(actual,threshold)=>actual===threshold,path:'holeCenterSelection.adopted'});
 }
 
 function appendGearCenterRefinementGates(evidence,gates,evidenceRefs) {
@@ -259,14 +259,14 @@ function appendGearCenterRefinementGates(evidence,gates,evidenceRefs) {
       const status=blocked||actual===null||actual===undefined||threshold===null||threshold===undefined?'NOT_EVALUATED':predicate(actual,threshold)?'PASS':'FAIL';
       gates.push({id:`gear.center_refinement.${index}.${suffix}`,label:`中心精修 ${index+1}：${label}`,role:'workpiece-center-refinement',iteration:candidate.iteration??index,actual:clone(actual??null),actualSource:'data-derived',operator,threshold:clone(threshold??null),source,setBy:source==='data-derived'?'operator-default':source,status,evidenceRefs,thresholdSources:parts??null,evidencePath:`centerEstimation.candidates[${index}]${path?'.'+path:''}`,executionBasis:'instrumented centerEstimation candidate; independent of subsequent gear-model acceptance',reason:blocked?'A preceding candidate-quality condition short-circuited this check.':'Existing observed tooth-cap center refinement check; a rejected optional refinement retains the previous workpiece center. It is not a bore-center substitution or parameter optimum search.'});
     };
-    add('finite_fit','須有有限齒帽圓中心',finiteFit,'==',true,{predicate:(actual,threshold)=>actual===threshold,path:'center'});
-    add('rms','齒帽圓 RMS',candidate.rmsResidual??null,'<=',candidate.rmsAllowancePx??null,{blocked:noRms,source:'data-derived',predicate:(actual,threshold)=>actual<=threshold,path:'rmsResidual',parts:{formula:'max(1 px, iteration radialRangeP95MinusP05 * 0.15)',minimumPx:{value:1,source:'operator-default'},rangeFraction:{value:.15,source:'operator-default'}}});
-    add('max_abs','最大絕對殘差',candidate.maxAbsResidual??null,'<=',candidate.maxAbsAllowancePx??null,{blocked:noMax,source:'data-derived',predicate:(actual,threshold)=>actual<=threshold,path:'maxAbsResidual',parts:{rmsAllowancePx:{value:candidate.rmsAllowancePx??null,source:'data-derived'},multiplier:{value:3,source:'operator-default'}}});
-    add('coverage','角度覆蓋',candidate.angularCoverageDeg??null,'>=',candidate.minimumCoverageDeg??null,{blocked:noCoverage,predicate:(actual,threshold)=>actual>=threshold,path:'angularCoverageDeg'});
-    add('shift_from_initial','相對初始外輪廓中心的偏移',candidate.shiftFromInitialPx??null,'<=',candidate.maximumShiftFromInitialPx??null,{blocked:noShift,source:'data-derived',predicate:(actual,threshold)=>actual<=threshold,path:'shiftFromInitialPx',parts:{formula:'initialOuterCircle.radius * 0.1',initialRadius:{value:evidence.centerFit?.radius??null,source:'data-derived'},radiusFraction:{value:.1,source:'operator-default'}}});
-    add('cap_truncated','齒帽支持未被截斷',candidate.capTruncated??null,'==',false,{blocked:noCap,predicate:(actual,threshold)=>actual===threshold,path:'capTruncated',parts:{capTruncatedCount:{value:candidate.capTruncatedCount??null,source:'data-derived'}}});
-    add('next_profile_valid','新中心的實算徑向訊號有效',candidate.nextProfileValid??null,'==',true,{blocked:candidate.accepted!==true,predicate:(actual,threshold)=>actual===threshold,path:'nextProfileValid'});
-    add('adopted','已記錄的中心採用結果',candidate.adopted??null,'==',true,{predicate:(actual,threshold)=>actual===threshold,path:'adopted'});
+    add('finite_fit','须有有限齿帽圆中心',finiteFit,'==',true,{predicate:(actual,threshold)=>actual===threshold,path:'center'});
+    add('rms','齿帽圆 RMS',candidate.rmsResidual??null,'<=',candidate.rmsAllowancePx??null,{blocked:noRms,source:'data-derived',predicate:(actual,threshold)=>actual<=threshold,path:'rmsResidual',parts:{formula:'max(1 px, iteration radialRangeP95MinusP05 * 0.15)',minimumPx:{value:1,source:'operator-default'},rangeFraction:{value:.15,source:'operator-default'}}});
+    add('max_abs','最大绝对残差',candidate.maxAbsResidual??null,'<=',candidate.maxAbsAllowancePx??null,{blocked:noMax,source:'data-derived',predicate:(actual,threshold)=>actual<=threshold,path:'maxAbsResidual',parts:{rmsAllowancePx:{value:candidate.rmsAllowancePx??null,source:'data-derived'},multiplier:{value:3,source:'operator-default'}}});
+    add('coverage','角度覆盖',candidate.angularCoverageDeg??null,'>=',candidate.minimumCoverageDeg??null,{blocked:noCoverage,predicate:(actual,threshold)=>actual>=threshold,path:'angularCoverageDeg'});
+    add('shift_from_initial','相对初始外轮廓中心的偏移',candidate.shiftFromInitialPx??null,'<=',candidate.maximumShiftFromInitialPx??null,{blocked:noShift,source:'data-derived',predicate:(actual,threshold)=>actual<=threshold,path:'shiftFromInitialPx',parts:{formula:'initialOuterCircle.radius * 0.1',initialRadius:{value:evidence.centerFit?.radius??null,source:'data-derived'},radiusFraction:{value:.1,source:'operator-default'}}});
+    add('cap_truncated','齿帽支持未被截断',candidate.capTruncated??null,'==',false,{blocked:noCap,predicate:(actual,threshold)=>actual===threshold,path:'capTruncated',parts:{capTruncatedCount:{value:candidate.capTruncatedCount??null,source:'data-derived'}}});
+    add('next_profile_valid','新中心的实算径向讯号有效',candidate.nextProfileValid??null,'==',true,{blocked:candidate.accepted!==true,predicate:(actual,threshold)=>actual===threshold,path:'nextProfileValid'});
+    add('adopted','已记录的中心采用结果',candidate.adopted??null,'==',true,{predicate:(actual,threshold)=>actual===threshold,path:'adopted'});
   }
 }
 
@@ -415,7 +415,7 @@ function nodeDecision(trace,node,plan,context,execution) {
 
 export async function runPipeline(image,plan,{inputIdentity,scale}={}) {
   const snapshot=clone(plan),validation=validatePipeline(snapshot);
-  if(!validation.valid){const error=new PipelineExecutionError('PIPELINE_INVALID','算子圖驗證失敗',{errors:validation.errors});error.validation=validation;throw error;}
+  if(!validation.valid){const error=new PipelineExecutionError('PIPELINE_INVALID','算子图验证失败',{errors:validation.errors});error.validation=validation;throw error;}
   const source=imagePixels(image),pixelFingerprint=`${source.width}x${source.height}:${fingerprintBytes(source.gray)}`,header=new TextEncoder().encode(`${source.width}x${source.height}:gray8:`),imageBytes=new Uint8Array(header.length+source.gray.length);imageBytes.set(header);imageBytes.set(source.gray,header.length);
   const [imageSha,planHash]=await Promise.all([sha256(imageBytes),sha256(new TextEncoder().encode(stable(snapshot)))]);
   const context={scale:normalizeScale(clone(scale))},result={schema:PIPELINE_RESULT_SCHEMA,pipelineId:snapshot.id,pipelineRevision:snapshot.revision,planHash,planFingerprint:pipelineFingerprint(snapshot),runId:uuid(),startedAt:new Date().toISOString(),status:'OK',inputIdentity:clone(inputIdentity??null),image:{width:source.width,height:source.height,sha256:imageSha,sourceSha256:image.sha256??null,pixelFingerprint},calibration:context.scale,nodes:[],measurements:{},classification:{status:'UNKNOWN',reason:'SPEC_MISSING',rules:[]},artifacts:[],limitations:[],validationWarnings:validation.warnings},outputs=new Map(),byId=new Map(snapshot.nodes.map(node=>[node.id,node]));
@@ -426,7 +426,7 @@ export async function runPipeline(image,plan,{inputIdentity,scale}={}) {
     const trace={id:node.id,op:node.op,version:node.version,inputs:clone(node.inputs),status:'OK',durationMs:0,parameters:clone(params),parameterSources,parameterDerivations:{},justification:clone(node.justification),artifacts:[],outputSummary:{}};
     const inputs={};let missing;
     for(const [key,value] of Object.entries(node.inputs)){const ref=referenceOf(value);if(ref.source)inputs[key]=source;else{const producer=outputs.get(ref.node);if(!producer||!(ref.output in producer)){missing=ref.node;break;}inputs[key]=producer[ref.output];}}
-    if(missing){trace.status='SKIPPED';trace.error={code:'UPSTREAM_FAILED',message:`上游節點 ${missing} 沒有產生所需輸出`};trace.decision=nodeDecision(trace,node,snapshot,context);result.nodes.push(trace);continue;}
+    if(missing){trace.status='SKIPPED';trace.error={code:'UPSTREAM_FAILED',message:`上游节点 ${missing} 没有产生所需输出`};trace.decision=nodeDecision(trace,node,snapshot,context);result.nodes.push(trace);continue;}
     const began=now();let execution;
     try {
       execution=await executors[node.op](inputs,params,context);
@@ -443,7 +443,7 @@ export async function runPipeline(image,plan,{inputIdentity,scale}={}) {
     trace.durationMs=Math.max(0,now()-began);trace.decision=nodeDecision(trace,node,snapshot,context,execution);result.nodes.push(trace);result.artifacts.push(...trace.artifacts);
   }
   if(result.nodes.some(node=>node.status==='FAILED')){result.status=Object.keys(result.measurements).length?'PARTIAL':'FAILED';if(result.classification.reason==='SPEC_MISSING')result.classification={status:'UNKNOWN',reason:'PIPELINE_FAILED',rules:[]};}
-  if(!context.scale.valid)result.limitations.push({code:'UNCALIBRATED',reason:context.scale.reason,message:'缺少有效且可追溯的毫米標定；尺寸僅保留像素單位。'});
+  if(!context.scale.valid)result.limitations.push({code:'UNCALIBRATED',reason:context.scale.reason,message:'缺少有效且可追溯的毫米标定；尺寸仅保留像素单位。'});
   result.completedAt=new Date().toISOString();result.durationMs=result.nodes.reduce((sum,node)=>sum+node.durationMs,0);
   // Bind only artifacts and decisions actually produced above. Author promises stay
   // on the plan and never become observed evidence by being copied into a trace.

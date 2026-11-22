@@ -31,12 +31,12 @@ test('source IDs stay bound to captured run and parameters after switching image
 test('fromElement freezes visible canvas immediately and refuses invalid pipeline placeholders and remote images',async()=>{
  const {sources,pipelineView,first}=fixture(),live=fakeCanvas(120,260,'shown-old');pipelineView.canvases=[{canvas:live,type:'result'}];
  const pending=sources.fromElement(live);live.pixels='shown-new';first.pipelineResult.runId='changed-after-right-click';const ref=await pending;assert.equal(ref.width,120);assert.equal(ref.height,260);assert.equal(ref.dataURL,url('image-a:run-a:features:360:120x260'));assert.equal(ref.source.runId,'run-a');assert.equal(ref.source.displayZoom,7);assert.equal(pipelineView.zoom,7);assert.deepEqual(pipelineView.pan,{x:32,y:11});assert.equal(pipelineView.lastOverlayLabelLayout,undefined);assert.deepEqual([...pipelineView.cache],[['live','unchanged']]);
- first.pipelineResult.status='STALE';await assert.rejects(sources.fromElement(live),/有效運算結果/);
+ first.pipelineResult.status='STALE';await assert.rejects(sources.fromElement(live),/有效运算结果/);
  await assert.rejects(sources.fromElement({nodeType:1,tagName:'IMG',src:'https://example.com/image.png',naturalWidth:20,naturalHeight:20,closest:()=>null,getAttribute:()=>null}),/本地 PNG/);
  live.width=NaN;await assert.rejects(new VisualImageSources({project:sources.project}).fromElement(live),/尺寸/);
 });
 test('an unpainted arbitrary canvas is rejected before becoming a registered source',async()=>{
- const {sources}=fixture(),empty=fakeCanvas(300,150,'');await assert.rejects(sources.fromElement(empty),/透明占位圖/);assert.equal(sources.entries.size,0);assert.equal(sources.keys.size,0);
+ const {sources}=fixture(),empty=fakeCanvas(300,150,'');await assert.rejects(sources.fromElement(empty),/透明占位图/);assert.equal(sources.entries.size,0);assert.equal(sources.keys.size,0);
 });
 test('image strip uses its own image ID, and saved inquiry snapshots retain historical provenance',async()=>{
  const {sources,project,second}=fixture(),picture={nodeType:1,tagName:'IMG',src:second.dataURL,naturalWidth:300,naturalHeight:90,getAttribute:()=>null,closest:selector=>selector.startsWith('.image-tile')?{dataset:{imageId:second.id}}:null},ref=await sources.fromElement(picture);assert.equal(ref.source.imageId,second.id);assert.equal(ref.dataURL,second.dataURL);
@@ -48,7 +48,7 @@ test('safe app SVG rasterizes its frozen serialized payload; active/external SVG
  globalThis.Image=FakeImage;globalThis.XMLSerializer=class{serializeToString(node){return node.xml}};URL.createObjectURL=blob=>{serialized='snapshot-svg';return 'blob:local'};URL.revokeObjectURL=()=>revoked++;
  const svg={nodeType:1,tagName:'svg',localName:'svg',ownerDocument:doc,attributes:[],viewBox:{baseVal:{width:920,height:420}},xml:'<svg viewBox="0 0 920 420"><rect/></svg>',getAttribute:()=>null,querySelectorAll:()=>[],closest:()=>null,cloneNode(){return {...this,setAttribute(){}}}};
  try{const pending=sources.fromElement(svg);svg.xml='<svg>changed</svg>';const ref=await pending;assert.equal(ref.width,920);assert.equal(ref.height,420);assert.equal(ref.source.currentAtCapture,false);assert.equal(ref.source.coordinateSpace,'render-pixels');assert.equal(revoked,1);assert.equal(loaded,1);
- svg.attributes=[{name:'onload',value:'run()'}];await assert.rejects(sources.fromElement(svg),/外部內容/);svg.attributes=[{name:'href',value:'https://evil.invalid/a.png'}];await assert.rejects(sources.fromElement(svg),/外部連結/);assert.equal(loaded,1);
+ svg.attributes=[{name:'onload',value:'run()'}];await assert.rejects(sources.fromElement(svg),/外部内容/);svg.attributes=[{name:'href',value:'https://evil.invalid/a.png'}];await assert.rejects(sources.fromElement(svg),/外部链接/);assert.equal(loaded,1);
  }finally{globalThis.XMLSerializer=oldSerializer;globalThis.Image=oldImage;URL.createObjectURL=oldCreate;URL.revokeObjectURL=oldRevoke}
 });
 test('collectImages returns actual local images without changing project state and records per-image failures',async()=>{

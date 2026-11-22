@@ -32,5 +32,5 @@ test('OpenCV photo detections drive typed measurements, saved projects, immutabl
 
 test('annotations, unchecked candidates, injected numbers and cross-image references cannot become feature measurements',async()=>{
  const {p,board,item,ids}=await actual(),before=JSON.stringify(p.data);for(const input of [{itemId:item.id,toolIds:['arrow',ids[0]],mode:'line-circle-gap'},{itemId:item.id,toolIds:ids,mode:'circle-center',value:1},{itemId:item.id,toolIds:[ids[0],ids[0]],mode:'circle-center'},{itemId:'other-image',toolIds:ids,mode:'circle-center'}]){assert.throws(()=>p.addFeatureMeasurement(board.id,input));assert.equal(JSON.stringify(p.data),before);}
- p.selectInquiryGeometryCandidate(board.id,item.id,ids[0],null);assert.throws(()=>p.addFeatureMeasurement(board.id,{itemId:item.id,toolIds:ids,mode:'circle-center'}),/確認/);
+ p.selectInquiryGeometryCandidate(board.id,item.id,ids[0],null);assert.throws(()=>p.addFeatureMeasurement(board.id,{itemId:item.id,toolIds:ids,mode:'circle-center'}),/确认/);
 });

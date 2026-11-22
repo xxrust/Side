@@ -23,7 +23,7 @@ try{
  });
  await wait(()=>ready||failure,'Pi ready',30000);if(failure)throw Error(failure);if(!report.vision)throw Error('Configured Pi model does not declare vision input');
  await page.evaluate(()=>{const v=AgentCVDesktop.inquiryView,r=AgentCVDesktop.project.data.canvasRelations[0];v.relationSelection=r.id;v.selected=new Set([r.fromItemId,r.toItemId]);v.openLocalQuestion();});
- await page.getByLabel('畫板問題',{exact:true}).fill('這條連線是什麼意思？能用它直接比較兩張圖的實際尺寸嗎？');await page.locator('[data-intent-action="send"]').click();
+ await page.getByLabel('画板问题',{exact:true}).fill('这条连线是什么意思？能用它直接比较两张图的实际尺寸吗？');await page.locator('[data-intent-action="send"]').click();
  await wait(()=>done||failure,'real model response',180000);await queue;if(failure)throw Error(failure);
  const actual=await page.evaluate(()=>{const v=AgentCVDesktop.inquiryView;v.syncLocalReply();return {bubble:v.localReply?.innerText||'',messages:AgentCVDesktop.project.data.chat.filter(m=>m.role==='assistant').map(m=>m.text),status:v.currentLocalThread()?.status,annotations:v.currentLocalThread()?.snapshot?.selection?.annotations};});
  report.board=await page.evaluate(()=>({page:AgentCVDesktop.page,id:AgentCVDesktop.inquiryView.boardId,items:AgentCVDesktop.inquiryView.board().items.map(i=>({id:i.id,assetId:i.assetId})),relations:AgentCVDesktop.project.data.canvasRelations||[],embedded:AgentCVDesktop.inquiryView.embedded}));if(report.board.page!==6||!report.board.embedded||report.board.items.length<2||!report.board.relations.length)throw Error('Real Pi did not add image and relation to source canvas');report.answer=actual.messages.join('\n');report.bubble=actual.bubble;report.threadStatus=actual.status;report.selectedAnnotationCount=actual.annotations?.length;

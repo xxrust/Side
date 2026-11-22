@@ -38,7 +38,7 @@ test('execution states repaint both flow sizes without changing geometry, includ
  try{
   await h.api.startupReady;
   const map=h.api.inquiryView.programFlow.map;
-  const flow={nodes:[{id:'a',title:'計算',kind:'procedure',status:'DECLARED'},{id:'b',title:'分類',kind:'category',status:'DECLARED'}],edges:[{id:'a-b',from:'a',to:'b',kind:'dependency'}],roots:['a'],diagnostics:[]};
+  const flow={nodes:[{id:'a',title:'计算',kind:'procedure',status:'DECLARED'},{id:'b',title:'分类',kind:'category',status:'DECLARED'}],edges:[{id:'a-b',from:'a',to:'b',kind:'dependency'}],roots:['a'],diagnostics:[]};
   await map.update({flow,runId:'state-regression'});map.expand();await map.expanded.layoutReady;
   const geometry=map.geometry;
   for(const [status,key] of [['RUNNING','running'],['SUCCEEDED','succeeded'],['FAILED','fault'],['SKIPPED','skipped'],['SUCCEEDED','succeeded']]){
@@ -63,9 +63,9 @@ test('toolbar does not label the gap between batch units as a fault and settles 
   await h.api.startupReady;
   const p=h.api.project,output=h.w.document.querySelector('.flow-execution-controls output');
   p.data.datasetExecutions=[{id:'batch-external',status:'RUNNING',processed:1,total:2}];h.api.render();
-  assert.doesNotMatch(output.textContent,/執行故障/);
+  assert.doesNotMatch(output.textContent,/执行故障/);
   p.data.datasetExecutions[0].status='COMPLETED';p.data.datasetExecutions[0].processed=2;h.api.render();
-  assert.match(output.textContent,/執行結束.*2 \/ 2/);
+  assert.match(output.textContent,/执行结束.*2 \/ 2/);
   p.data.datasetExecutions.push({id:'cancelled-external',status:'CANCELLED',processed:1,total:33});h.api.render();
   assert.match(output.textContent,/已停止.*1 \/ 33/);
   assert.deepEqual(h.errors,[]);

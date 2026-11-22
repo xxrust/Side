@@ -31,13 +31,13 @@ export function buildProgramFlow(projectOrRuns,{imageId,runId,shareImmutableFact
   const runNodeId=key(run.runId,'run'),artifacts=hydratedArtifacts(project,run),trace=run.procedureTrace;
   const observed=trace?.schema==='agentcv-procedure-trace-1'?asList(trace.nodes):[];
   const sourceImages=clone(asList(run.sourceBinding?.images));
-  const root={id:runNodeId,runId:run.runId,stepId:null,instanceId:null,parentId:null,title:run.title||'算法程式',kind:'run',status:status(run.status),judgement:judgement(run.result?.judgement),backend:run.backend||run.executionBackend||null,artifacts:clone(artifacts),ownArtifacts:clone(artifacts.filter(a=>!a.traceNodeId)),evidenceVisuals:clone(run.evidenceVisuals||[]),justification:clone(run.justification)||null,documentation:(run.sourceBinding?.schemeFingerprint===basis?scheme?.operatorGraph?.nodes?.find(n=>n.id===run.schemeNodeId)?.documentation:undefined)??run.documentation,sourceImages,explanationRevision:run.explanationRevision||0,explanationScope:run.explanationScope||null,explanationParameterNotes:run.explanationParameterNotes||null,legacy:!observed.length,startedAt:run.startedAt,finishedAt:run.finishedAt,durationMs:run.durationMs,codeSha256:run.codeSha256||null,parameters:clone(run.parameters)||{},outputs:clone(run.result)||{},inputs:clone(run.sourceBinding)||{},error:clone(run.error)||null,inputImpact:clone(run.inputImpact)||null,evidenceAudit:clone(run.evidenceAudit)||null};
+  const root={id:runNodeId,runId:run.runId,stepId:null,instanceId:null,parentId:null,title:run.title||'算法程序',kind:'run',status:status(run.status),judgement:judgement(run.result?.judgement),backend:run.backend||run.executionBackend||null,artifacts:clone(artifacts),ownArtifacts:clone(artifacts.filter(a=>!a.traceNodeId)),evidenceVisuals:clone(run.evidenceVisuals||[]),justification:clone(run.justification)||null,documentation:(run.sourceBinding?.schemeFingerprint===basis?scheme?.operatorGraph?.nodes?.find(n=>n.id===run.schemeNodeId)?.documentation:undefined)??run.documentation,sourceImages,explanationRevision:run.explanationRevision||0,explanationScope:run.explanationScope||null,explanationParameterNotes:run.explanationParameterNotes||null,legacy:!observed.length,startedAt:run.startedAt,finishedAt:run.finishedAt,durationMs:run.durationMs,codeSha256:run.codeSha256||null,parameters:clone(run.parameters)||{},outputs:clone(run.result)||{},inputs:clone(run.sourceBinding)||{},error:clone(run.error)||null,inputImpact:clone(run.inputImpact)||null,evidenceAudit:clone(run.evidenceAudit)||null};
   nodes.push(root);roots.push(root.id);
-  if(trace&&trace.schema!=='agentcv-procedure-trace-1')diagnostics.push({runId:run.runId,code:'UNSUPPORTED_TRACE',message:'程序追蹤格式未支援，僅顯示原始運算紀錄。'});
+  if(trace&&trace.schema!=='agentcv-procedure-trace-1')diagnostics.push({runId:run.runId,code:'UNSUPPORTED_TRACE',message:'程序追踪格式未支持，仅显示原始运算记录。'});
   const byInstance=new Map();
   for(const item of observed){
    if(typeof item?.instanceId!=='string'||!item.instanceId||byInstance.has(item.instanceId)){
-    diagnostics.push({runId:run.runId,code:'INVALID_TRACE_INSTANCE',message:'步驟實例不存在或重複；未自行猜測步驟身份。'});continue;
+    diagnostics.push({runId:run.runId,code:'INVALID_TRACE_INSTANCE',message:'步骤实例不存在或重复；未自行猜测步骤身份。'});continue;
    }
    byInstance.set(item.instanceId,item);
   }
@@ -46,18 +46,18 @@ export function buildProgramFlow(projectOrRuns,{imageId,runId,shareImmutableFact
    const ancestors=new Set([item.instanceId]);let ancestor=byInstance.get(item.parentInstanceId);
    while(ancestor){
     if(ancestors.has(ancestor.instanceId)){
-     parent=runNodeId;diagnostics.push({runId:run.runId,instanceId:item.instanceId,code:'CYCLIC_PARENT',message:'保存的父程序關係有循環，改列於原始運算下供核對。'});break;
+     parent=runNodeId;diagnostics.push({runId:run.runId,instanceId:item.instanceId,code:'CYCLIC_PARENT',message:'保存的父程序关系有循环，改列于原始运算下供核对。'});break;
     }
     ancestors.add(ancestor.instanceId);ancestor=byInstance.get(ancestor.parentInstanceId);
    }
-   if(item.parentInstanceId&&!byInstance.has(item.parentInstanceId))diagnostics.push({runId:run.runId,instanceId:item.instanceId,code:'MISSING_PARENT',message:'保存紀錄缺少父程序；暫列在本次運算下。'});
+   if(item.parentInstanceId&&!byInstance.has(item.parentInstanceId))diagnostics.push({runId:run.runId,instanceId:item.instanceId,code:'MISSING_PARENT',message:'保存记录缺少父程序；暂列在本次运算下。'});
    const own=artifacts.filter(a=>a.traceNodeId?a.traceNodeId===item.instanceId:asList(item.artifactIds).includes(a.id));
-   const node={id:key(run.runId,item.instanceId),runId:run.runId,stepId:item.id,instanceId:item.instanceId,parentId:parent,title:item.name||item.id||'未命名步驟',kind:item.kind==='procedure'?'procedure':'step',status:status(item.status??(run.status==='SUCCEEDED'?'SUCCEEDED':run.status)),judgement:judgement(item.judgement),backend:run.backend||run.executionBackend||null,inputs:clone(item.inputs),outputs:clone(item.outputs),declaredOutputs:clone(item.declaredOutputs),parameters:clone(item.parameters),parameterSources:clone(item.parameterSources),condition:clone(item.condition),skipReason:item.skipReason||null,error:clone(item.error)||null,justification:clone(item.justification)||null,documentation:item.documentation,sourceImages,evidenceVisuals:clone(run.evidenceVisuals||[]),explanationRevision:run.explanationRevision||0,explanationScope:run.explanationScope||null,explanationEvidenceGap:item.explanationEvidenceGap||null,explanationParameterNotes:run.explanationParameterNotes||null,artifacts:clone(own),ownArtifacts:clone(own),legacy:false,startedAt:item.startedAt,finishedAt:item.finishedAt,durationMs:item.durationMs,declaredDependencies:clone(asList(item.dependsOn)),codeSha256:run.codeSha256||null};
+   const node={id:key(run.runId,item.instanceId),runId:run.runId,stepId:item.id,instanceId:item.instanceId,parentId:parent,title:item.name||item.id||'未命名步骤',kind:item.kind==='procedure'?'procedure':'step',status:status(item.status??(run.status==='SUCCEEDED'?'SUCCEEDED':run.status)),judgement:judgement(item.judgement),backend:run.backend||run.executionBackend||null,inputs:clone(item.inputs),outputs:clone(item.outputs),declaredOutputs:clone(item.declaredOutputs),parameters:clone(item.parameters),parameterSources:clone(item.parameterSources),condition:clone(item.condition),skipReason:item.skipReason||null,error:clone(item.error)||null,justification:clone(item.justification)||null,documentation:item.documentation,sourceImages,evidenceVisuals:clone(run.evidenceVisuals||[]),explanationRevision:run.explanationRevision||0,explanationScope:run.explanationScope||null,explanationEvidenceGap:item.explanationEvidenceGap||null,explanationParameterNotes:run.explanationParameterNotes||null,artifacts:clone(own),ownArtifacts:clone(own),legacy:false,startedAt:item.startedAt,finishedAt:item.finishedAt,durationMs:item.durationMs,declaredDependencies:clone(asList(item.dependsOn)),codeSha256:run.codeSha256||null};
    node.evidenceAudit=clone(asList(run.evidenceAudit?.procedureAudit?.nodes).find(audit=>audit.nodeId===item.instanceId))||null;
    nodes.push(node);edges.push({id:`contains:${parent}:${node.id}`,from:parent,to:node.id,kind:'contains'});
    for(const instanceId of asList(item.dependencyInstances)){
     if(byInstance.has(instanceId))edges.push({id:`dependency:${run.runId}:${instanceId}:${item.instanceId}`,from:key(run.runId,instanceId),to:node.id,kind:'dependency'});
-    else diagnostics.push({runId:run.runId,instanceId:item.instanceId,dependencyInstanceId:instanceId,code:'MISSING_DEPENDENCY',message:'實際依賴實例不存在，未以同名步驟代替。'});
+    else diagnostics.push({runId:run.runId,instanceId:item.instanceId,dependencyInstanceId:instanceId,code:'MISSING_DEPENDENCY',message:'实际依赖实例不存在，未以同名步骤代替。'});
    }
   }
   // Parent panels include descendant outputs, but ownArtifacts retains exact
@@ -66,13 +66,13 @@ export function buildProgramFlow(projectOrRuns,{imageId,runId,shareImmutableFact
   for(const node of runNodes.filter(node=>node.kind!=='run')){
    const visited=new Set([node.id]);let parent=byId.get(node.parentId);
    while(parent&&parent.kind!=='run'){
-    if(visited.has(parent.id)){diagnostics.push({runId:run.runId,code:'CYCLIC_PARENT',message:'父程序關係有循環，停止展開。'});break;}
+    if(visited.has(parent.id)){diagnostics.push({runId:run.runId,code:'CYCLIC_PARENT',message:'父程序关系有循环，停止展开。'});break;}
     visited.add(parent.id);
     for(const artifact of node.ownArtifacts)if(!parent.artifacts.some(a=>a.id===artifact.id))parent.artifacts.push(clone(artifact));
     parent=byId.get(parent.parentId);
    }
   }
-  for(const artifact of artifacts)if(artifact.traceNodeId&&!byInstance.has(artifact.traceNodeId))diagnostics.push({runId:run.runId,artifactId:artifact.id,code:'MISSING_ARTIFACT_PRODUCER',message:'產物綁定的步驟不存在，保留在原始運算下。'});
+  for(const artifact of artifacts)if(artifact.traceNodeId&&!byInstance.has(artifact.traceNodeId))diagnostics.push({runId:run.runId,artifactId:artifact.id,code:'MISSING_ARTIFACT_PRODUCER',message:'产物绑定的步骤不存在，保留在原始运算下。'});
  }
  return {schema:'agentcv-program-flow-1',nodes,edges,roots,diagnostics};
 }
@@ -85,9 +85,9 @@ export function programFlowForAsset(projectOrRuns,asset){
  const source=asset?.source||{},runs=runsOf(projectOrRuns);
  if(source.runId){
   const run=runs.find(run=>run.runId===source.runId);
-  if(!run)return {nodes:[],unavailable:'此圖對應的算法運算紀錄不存在。'};
+  if(!run)return {nodes:[],unavailable:'此图对应的算法运算记录不存在。'};
   const artifact=source.artifactId&&asList(run.artifacts).find(a=>a.id===source.artifactId);
-  if(source.artifactId&&!artifact||source.codeSha256&&source.codeSha256!==run.codeSha256||source.artifactSha256&&source.artifactSha256!==artifact?.sha256)return {nodes:[],unavailable:'此圖的程式或產物來源不一致，未改用其他運算。'};
+  if(source.artifactId&&!artifact||source.codeSha256&&source.codeSha256!==run.codeSha256||source.artifactSha256&&source.artifactSha256!==artifact?.sha256)return {nodes:[],unavailable:'此图的程序或产物来源不一致，未改用其他运算。'};
   const flow=buildProgramFlow([run]);
   const node=artifact?.traceNodeId&&programFlowNode(flow,key(run.runId,artifact.traceNodeId));
   return {flow,nodes:[node||programFlowNode(flow,key(run.runId,'run'))],artifactId:artifact?.id||null};

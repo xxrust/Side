@@ -25,5 +25,5 @@ test('actual Pi SDK plugin tool is active only while its package is enabled',asy
  const noSkills=await boot(dir,[{...cv,enabled:false}]);assert.equal(noSkills.type,'ready',noSkills.error);assert.deepEqual(noSkills.runtime.skills,[]);
 });
 test('an enabled extension cannot impersonate the host resource reader',async t=>{
- const dir=await fixture(t),extra=await plugin(dir,'read');const e=await boot(dir,[cv,extra]);assert.equal(e.type,'fatal');assert.match(e.error,/不可覆蓋宿主工具 read/);
+ const dir=await fixture(t),extra=await plugin(dir,'read');const e=await boot(dir,[cv,extra]);assert.equal(e.type,'fatal');assert.match(e.error,/不可覆盖宿主工具 read/);
 });

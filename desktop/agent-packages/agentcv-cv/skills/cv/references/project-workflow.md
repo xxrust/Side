@@ -1,37 +1,37 @@
-# 從圖像源形成可編譯的單件方案
+# 从图像源形成可编译的单件方案
 
-先讀 get_context、get_canvas_project_context、get_purpose_scheme_capabilities。圖像源、參考資料、標記、關係和分類卡均在畫板上；不能要求工程師先從固定形狀或算子清單選需求。大量圖片用 get_dataset_images 分頁；需要看哪一張再取其像素。
+先读 get_context、get_canvas_project_context、get_purpose_scheme_capabilities。图像源、参考资料、标记、关系和分类卡均在画板上；不能要求工程师先从固定形状或算子清单选需求。大量图片用 get_dataset_images 分页；需要看哪一张再取其像素。
 
-## 先確定輸出類別
+## 先确定输出类别
 
-classificationSpec 聲明 categories（品質 good/bad/undetermined 與類別ID分開）、metrics（型別、單位與範圍）、rules、coverage、missing、conflicts、aggregation 與 fault。最終結果 categoryId 只有一個，categoryIds相容陣列長度也必須1；同件多個瑕疵另放defectLabels。aggregation.multilabel不能作最終分類。來源記錄人類、文件或獲授權的推論，不能自稱 human confirmed。良品可以有多個尺寸分檔；區間端點、重疊優先、缺量測和定位失敗映射必須清楚。UNKNOWN 只有工程規格明確聲明時才是合法產品類別；不要讓工具內部狀態自動變產品分類。
+classificationSpec 声明 categories（品质 good/bad/undetermined 与类别ID分开）、metrics（型别、单位与范围）、rules、coverage、missing、conflicts、aggregation 与 fault。最终结果 categoryId 只有一个，categoryIds相容数组长度也必须1；同件多个瑕疵另放defectLabels。aggregation.multilabel不能作最终分类。来源记录人类、文件或获授权的推论，不能自称 human confirmed。良品可以有多个尺寸分档；区间端点、重叠优先、缺量测和定位失败映射必须清楚。UNKNOWN 只有工程规格明确声明时才是合法产品类别；不要让工具内部状态自动变产品分类。
 
-缺資訊時保存可追溯問題：使用 add_canvas_card kind=consultation 並在當前對話提出具體問題。compile_scheme 回傳 questions/errors 的 path/code/hint 也會顯示在諮詢卡。工程師回答後，保留回答來源再修訂分類規格；不要猜測或替人填 confirmed。已授權以good樣本暫訂試驗值時，可做明確標為試驗的提案，不冒充工業規格或獨立真值。
+缺信息时保存可追溯问题：使用 add_canvas_card kind=consultation 并在当前对话提出具体问题。compile_scheme 返回 questions/errors 的 path/code/hint 也会显示在咨询卡。工程师回答后，保留回答来源再修订分类规格；不要猜测或替人填 confirmed。已授权以good样本暂订试验值时，可做明确标为试验的提案，不冒充工业规格或独立真值。
 
-## 依輸出反推前提與節點
+## 依输出反推前提与节点
 
-由目的分類需要什麼量往前倒推，形成 operatorGraph；節點是有目的的算子組合，例如專用濾波、找線、構矩形可內聚為定位。真正共用的預處理獨立計算給下游。工程節點 parentId 最多三層，圖容器與內部算子不算一層。聲明完整分支，再由實際單件記錄標出走過／未走的路；不得由一次trace刪掉宣告分支。
+由目的分类需要什么量往前倒推，形成 operatorGraph；节点是有目的的算子组合，例如专用滤波、找线、构矩形可内聚为定位。真正共用的预处理独立计算给下游。工程节点 parentId 最多三层，图容器与内部算子不算一层。声明完整分支，再由实际单件记录标出走过／未走的路；不得由一次trace删掉宣告分支。
 
-固定參考資產用execution.referenceInputs:{slot:真實imageId}，Python references[slot]/reference_records[slot]讀取，影像身份依然綁來源。不可把模板放進待檢來源逐件計數，亦不可假裝成同工件多相機。
+固定参考资产用execution.referenceInputs:{slot:真实imageId}，Python references[slot]/reference_records[slot]读取，影像身份依然绑来源。不可把模板放进待检来源逐件计数，亦不可假装成同工件多相机。
 
-新方案使用 execution:{unit:'workpiece',inputSlots:[...],dataContracts:'required'}；常態只有一張image。多相機必須明確同工件分組及views，不能把整個圖像源作為一個輸入。節點保存 code、parameters、expected_outputs、節點文檔和具名 inputs；輸入引用用 {nodeId,artifactId,dataContract} 加真實 edge。產出與輸入的型別、座標系、單位依 [data-contracts.md](data-contracts.md) 聲明，由平台驗證。下游用 upstream[slot].image（真圖片）或 upstream[slot].artifact.data（真JSON），不得重算後冒稱共享。
+新方案使用 execution:{unit:'workpiece',inputSlots:[...],dataContracts:'required'}；常态只有一张image。多相机必须明确同工件分组及views，不能把整个图像源作为一个输入。节点保存 code、parameters、expected_outputs、节点文档和具名 inputs；输入引用用 {nodeId,artifactId,dataContract} 加真实 edge。产出与输入的型别、坐标系、单位依 [data-contracts.md](data-contracts.md) 声明，由平台验证。下游用 upstream[slot].image（真图片）或 upstream[slot].artifact.data（真JSON），不得重算后冒称共享。
 
-result 以 valid:true 加真實量測值，或 valid:false,code:'NOT_FOUND' 表示正常未找到；metricBindings 把 nodeId/result path 綁定到分類指標。FAULT 是運行故障獨立出口，不作NG證據。內部 invoke 的 requires/any_of/when 統一阻擋依賴並讓獨立支路繼續。具體可執行介面讀 execution.md 與 capabilities，別虛構接口。
+result 以 valid:true 加真实量测值，或 valid:false,code:'NOT_FOUND' 表示正常未找到；metricBindings 把 nodeId/result path 绑定到分类指标。FAULT 是运行故障独立出口，不作NG证据。内部 invoke 的 requires/any_of/when 统一阻挡依赖并让独立支路继续。具体可执行接口读 execution.md 与 capabilities，别虚构接口。
 
-## 編譯、單件驗證、資料集回歸
+## 编译、单件验证、资料集回归
 
-1. 先 validate_purpose_scheme 提交完整候選 JSON；這是只讀預檢，不覆寫目前方案。依 errors 的 code/path/hint 與 questions 修正，再 set_purpose_scheme 保存並 compile_scheme 核對。格式、引用與拓撲由平台檢查，不能只在對話中宣稱修好；結構可編譯不代表算法已驗收。
-2. run_workpiece_scheme 先執行當前一件，核對真圖、圖層、數據、節點文檔、正常NOT_FOUND和FAULT出口；get_algorithm_run按需讀資料。把結果放回發問畫板，不跳到舊頁。
-3. run_dataset_scheme 對圖像源逐件執行同一編譯方案，get_dataset_execution分頁讀進度／單件摘要，get_inspection_unit按ref讀回選件。不把所有產圖展開在畫板，也不把整圖集逐張傳模型。
-4. 將真實有來源的人工標籤與推斷分開。get_dataset_execution 統計未標註不計準確率；FAULT獨列，不能當正確NG。人類確認的expected若透過 units_json 提供必須附 provenance，不能自行生成human標籤。
-5. 核對每步三依據、獨立樣本／反例、召回和誤判、時間及未測限制。保存圖像源關聯的classification/statistics卡。未標答案、未給節拍或未完成現場驗收時明說，delivered:false；三依據完整與案例通過不能取代發布條件。
+1. 先 validate_purpose_scheme 提交完整候选 JSON；这是只读预检，不覆写目前方案。依 errors 的 code/path/hint 与 questions 修正，再 set_purpose_scheme 保存并 compile_scheme 核对。格式、引用与拓扑由平台检查，不能只在对话中宣称修好；结构可编译不代表算法已验收。
+2. run_workpiece_scheme 先执行当前一件，核对真图、图层、数据、节点文档、正常NOT_FOUND和FAULT出口；get_algorithm_run按需读资料。把结果放回发问画板，不跳到旧页。
+3. run_dataset_scheme 对图像源逐件执行同一编译方案，get_dataset_execution分页读进度／单件摘要，get_inspection_unit按ref读回选件。不把所有产图展开在画板，也不把整图集逐张传模型。
+4. 将真实有来源的人工标签与推断分开。get_dataset_execution 统计未标注不计准确率；FAULT独列，不能当正确NG。人类确认的expected若通过 units_json 提供必须附 provenance，不能自行生成human标签。
+5. 核对每步三依据、独立样本／反例、召回和误判、时间及未测限制。保存图像源关联的classification/statistics卡。未标答案、未给节拍或未完成现场验收时明说，delivered:false；三依据完整与案例通过不能取代发布条件。
 
-舊 purposeCard/imagingConstraintCard/acceptanceCard 與逐圖 cases 大腳本僅作既有專案相容路徑；不要用它替新需求建立全資料集一次運算。
+旧 purposeCard/imagingConstraintCard/acceptanceCard 与逐图 cases 大脚本仅作既有项目相容路径；不要用它替新需求建立全资料集一次运算。
 
-## 圖形與執行語意
+## 图形与执行语意
 
-方案概覽必須連通待檢影像／固定參考、目的節點、分類條件、產品出口與獨立故障出口。目的節點可展開其真算子／輸入／產物；不要拿一排結果圖代替完整方案。主圖的角色由 schema 決定，Agent 不必拼 HTML 假造可執行流程。
+方案概览必须连通待检影像／固定参考、目的节点、分类条件、产品出口与独立故障出口。目的节点可展开其真算子／输入／产物；不要拿一排结果图代替完整方案。主图的角色由 schema 决定，Agent 不必拼 HTML 假造可执行流程。
 
-用具名 inputs、metricBindings、when 與依賴實例交代線的實質內容：產生者 → 消費者是資料流，條件決定是否執行是控制流，parentId 是包含而不是先後。若同一對節點兼具資料與執行前提，兩種來源都保留；不能依排列順序或時間戳補線。來源可用不等於使用過、節點已執行不等於產品合格；圖上的本件路徑只能來自保存的單件事實。
+用具名 inputs、metricBindings、when 与依赖实例交代线的实质内容：产生者 → 消费者是资料流，条件决定是否执行是控制流，parentId 是包含而不是先后。若同一对节点兼具资料与执行前提，两种来源都保留；不能依排列顺序或时间戳补线。来源可用不等于使用过、节点已执行不等于产品合格；图上的本件路径只能来自保存的单件事实。
 
-給目的節點、指標與分類取工程師可理解的名稱，細節放入可展開的節點文檔。禁止為美化流程而增造量測結果、分支或刪掉未走過的路。驗收時分別看側欄概覽、完整方案、節點內部，並核對正常、否定與真實故障的呈現。
+给目的节点、指标与分类取工程师可理解的名称，细节放入可展开的节点文档。禁止为美化流程而增造量测结果、分支或删掉未走过的路。验收时分别看侧栏概览、完整方案、节点内部，并核对正常、否定与真实故障的呈现。

@@ -53,7 +53,7 @@ async function locked(root,id,fn){const lock=path.join(root,'locks',id);let acqu
 function idOf(id){if(typeof id!=='string'||!/^visual-[a-f0-9]{64}$/.test(id))fail('invalid asset ID');return id}
 async function readEntry(root,id){const filename=path.join(root,'entries',idOf(id)+'.json');const stat=await fs.lstat(filename);if(!stat.isFile()||stat.isSymbolicLink()||stat.size>128*1024)fail('invalid entry metadata');const entry=JSON.parse(await fs.readFile(filename,'utf8'));if(entry.id!==id||entry.sha256!==id.slice(7)||entry.schema!=='agentcv-reusable-visual-1')fail('asset metadata identity mismatch');return entry}
 function metadata(input,payload){
- const title=text(input.title,'title',300)||'未命名圖像',role=input.role??'reference';if(!roles.has(role))fail('invalid asset role');
+ const title=text(input.title,'title',300)||'未命名图像',role=input.role??'reference';if(!roles.has(role))fail('invalid asset role');
  return {title,role,tags:strings(input.tags,'tags'),topics:strings(input.topics,'topics'),method:text(input.method,'method',1000),applicability:text(input.applicability,'applicability'),limits:text(input.limits,'limits'),provenance:provenance(input.provenance),mime:payload.mime,sha256:payload.sha256,bytes:payload.bytes.length};
 }
 export async function saveVisualAsset(input,{root=defaultVisualAssetLibraryRoot()}={}){
@@ -63,7 +63,7 @@ export async function saveVisualAsset(input,{root=defaultVisualAssetLibraryRoot(
   let previous;try{previous=await readEntry(root,id)}catch(e){if(e.code!=='ENOENT')throw e}
   const blob=path.join(root,'blobs',payload.sha256);try{await fs.writeFile(blob,payload.bytes,{flag:'wx',mode:0o600})}catch(e){if(e.code!=='EEXIST')throw e;const stat=await fs.lstat(blob);if(!stat.isFile()||stat.isSymbolicLink()||stat.size>MAX_BYTES||digest(await fs.readFile(blob))!==payload.sha256)fail('existing content blob failed integrity verification')}
   const now=new Date().toISOString(),capture={...meta,at:now};delete capture.sha256;delete capture.bytes;delete capture.mime;
-  const entry={schema:'agentcv-reusable-visual-1',...(previous||meta),id,sha256:payload.sha256,mime:payload.mime,bytes:payload.bytes.length,createdAt:previous?.createdAt||now,updatedAt:now,tags:[...new Set([...(previous?.tags||[]),...meta.tags])],topics:[...new Set([...(previous?.topics||[]),...meta.topics])],captures:[...(previous?.captures||[]),capture].slice(-64),scope:'可重用的歷史圖解／產物；不代表當前圖像的量測證據。',metadataStatus:meta.method&&meta.applicability&&meta.limits?'author-described':'incomplete'};
+  const entry={schema:'agentcv-reusable-visual-1',...(previous||meta),id,sha256:payload.sha256,mime:payload.mime,bytes:payload.bytes.length,createdAt:previous?.createdAt||now,updatedAt:now,tags:[...new Set([...(previous?.tags||[]),...meta.tags])],topics:[...new Set([...(previous?.topics||[]),...meta.topics])],captures:[...(previous?.captures||[]),capture].slice(-64),scope:'可重用的历史图解／产物；不代表当前图像的量测证据。',metadataStatus:meta.method&&meta.applicability&&meta.limits?'author-described':'incomplete'};
   if(!previous&&(await fs.readdir(path.join(root,'entries'))).filter(f=>f.endsWith('.json')).length>=MAX_ENTRIES)fail('asset library limit reached');
   while(Buffer.byteLength(JSON.stringify(entry))>120*1024&&entry.captures.length>1)entry.captures.shift();
   if(Buffer.byteLength(JSON.stringify(entry))>120*1024)fail('metadata exceeds library entry limit');

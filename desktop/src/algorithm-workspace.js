@@ -23,7 +23,7 @@ const clone=value=>value===undefined?undefined:JSON.parse(JSON.stringify(value))
 const record=value=>!!value&&typeof value==='object'&&!Array.isArray(value);
 const text=value=>typeof value==='string'&&value.trim().length>0;
 const locks=new WeakSet();
-export function lockAlgorithmExecution(project){if(locks.has(project))throw Error('目前已有算法程式正在執行');locks.add(project);return ()=>locks.delete(project);}
+export function lockAlgorithmExecution(project){if(locks.has(project))throw Error('目前已有算法程序正在执行');locks.add(project);return ()=>locks.delete(project);}
 const compiledSessions=new WeakMap();
 const originalInputResources=new WeakMap();
 function originalResourceStore(project){let store=originalInputResources.get(project);if(!store){store=new WeakMap();originalInputResources.set(project,store);}return store;}
@@ -57,21 +57,21 @@ export function adaptNativePipelineResponse(native,request){
  const params=feature?.parameters||request.nativePipeline?.plan?.nodes?.find(n=>n.op==='geometry.two_boundary')?.params||{};
  const sourceHints=feature?.parameterSources||request.nativePipeline?.plan?.nodes?.find(node=>node.op==='geometry.two_boundary')?.parameterSources||{};
  const parameterSources=Object.fromEntries(Object.keys(params).map(name=>[name,sourceHints[name]||'native-default']));
- const nativeJustification={tool:{reason:'以 Rust gray8 typed pipeline 執行兩層邊界，保留實測支持與估計邊界的區分。',expectedEvidence:[{kind:'artifact',type:'evidence',id:'geometry_data'}]},parameters:Object.keys(params).map(name=>({name,source:parameterSources[name],reason:parameterSources[name]==='native-default'?'本次方案未提供此值，使用 Rust 算子明示的工程預設；不可視為人類確認。':'沿用目前方案已保存的工程參數；本次實算由 Rust 原生核心重新核對。',verification:{kind:'artifact',type:'evidence',id:'geometry_data'}})),boundaries:[{condition:'需要獨立 pkg 外露支持與有限幾何；否則保持 UNKNOWN。',check:{kind:'artifact',type:'evidence',id:'geometry_data'},onFailure:'UNKNOWN'}]};
+ const nativeJustification={tool:{reason:'以 Rust gray8 typed pipeline 执行两层边界，保留实测支持与估计边界的区分。',expectedEvidence:[{kind:'artifact',type:'evidence',id:'geometry_data'}]},parameters:Object.keys(params).map(name=>({name,source:parameterSources[name],reason:parameterSources[name]==='native-default'?'本次方案未提供此值，使用 Rust 算子明示的工程默认；不可视为人类确认。':'沿用目前方案已保存的工程参数；本次实算由 Rust 原生核心重新核对。',verification:{kind:'artifact',type:'evidence',id:'geometry_data'}})),boundaries:[{condition:'需要独立 pkg 外露支持与有限几何；否则保持 UNKNOWN。',check:{kind:'artifact',type:'evidence',id:'geometry_data'},onFailure:'UNKNOWN'}]};
  const traceNode={instanceId:`${request.runtimePlan?.nodeId||'native'}#1`,id:request.runtimePlan?.nodeId||'native',kind:'step',status:'SUCCEEDED',judgement:status==='SKEW'?'NG':status==='GOOD'?'OK':'UNKNOWN',parameters:clone(params),parameterSources:clone(parameterSources),outputs:{...geometry,skewSupported:status==='SKEW',containedSupported:status==='GOOD',boundaryChecks:checks},artifactIds:artifacts.map(a=>a.id),justification:nativeJustification};
  const duration=Number.isFinite(native?.durationMs)?native.durationMs:0;
  return {runId:native?.runId||`rust-${Date.now()}`,status:native?.status==='OK'?'SUCCEEDED':'FAILED',artifacts,backend:'rust-native',executionBackend:'rust-native',language:'rust',nativeResult:clone(native),result:{valid:status!=='UNKNOWN',status,skewSupported:status==='SKEW',containedSupported:status==='GOOD',geometry,measurements:clone(native?.measurements||{}),boundaryChecks:checks,backend:'rust-native'},procedureTrace:{schema:'agentcv-procedure-trace-1',nodes:[traceNode]},execution:{status:native?.status==='OK'?'COMPLETED':'FAULT',backend:'rust-native'},timing:{programMs:duration,native:{backend:'rust-native',processMs:duration,totalMs:duration,queueMs:0,preparationMs:0,resultReadMs:0,verificationMs:0,resultWriteMs:0}}};
 }
 function fingerprint(raster){
- if(!raster?.gray)throw Error('原圖像素尚未解碼');let a=2166136261,b=2246822507;
+ if(!raster?.gray)throw Error('原图像素尚未解码');let a=2166136261,b=2246822507;
  const values=raster.gray,bytes=ArrayBuffer.isView(values)?new Uint8Array(values.buffer,values.byteOffset,values.byteLength):new TextEncoder().encode(JSON.stringify(values));
  for(const byte of bytes){a=Math.imul(a^byte,16777619);b=Math.imul(b^byte,3266489909)}
  return `${raster.width}x${raster.height}:`+(a>>>0).toString(16).padStart(8,'0')+(b>>>0).toString(16).padStart(8,'0');
 }
 function selectedImages(project,ids,inputPreparation){
  const requested=ids??[project.image?.id];
- if(!Array.isArray(requested)||!requested.length||new Set(requested).size!==requested.length)throw Error('請指定不重複的已導入圖片');
- return requested.map(id=>{const image=project.imageRecord?.(id)||project.data.images.find(image=>image.id===id);if(!image||!project.pixels.has(id)&&!pendingInputAllows(project,inputPreparation,image))throw Error('算法輸入必須是目前專案的已導入原圖');return image});
+ if(!Array.isArray(requested)||!requested.length||new Set(requested).size!==requested.length)throw Error('请指定不重复的已导入图片');
+ return requested.map(id=>{const image=project.imageRecord?.(id)||project.data.images.find(image=>image.id===id);if(!image||!project.pixels.has(id)&&!pendingInputAllows(project,inputPreparation,image))throw Error('算法输入必须是目前项目的已导入原图');return image});
 }
 function imageSource(project,image){return image.assetRef||isWorkpiecePlan(project.data.purposeScheme)?{imageId:image.id,imageSha256:image.sha256,width:image.width,height:image.height,contentSha256:image.contentSha256||image.assetRef?.sha256||image.sha256}:{imageId:image.id,imageSha256:image.sha256,width:image.width,height:image.height,pixelFingerprint:fingerprint(project.pixels.get(image.id)),assetFingerprint:assetFingerprint(image.dataURL)}}
 function visualReferences(value,result=[]){
@@ -108,30 +108,30 @@ export function algorithmContext(project,{imageIds}={}){
  const {source}=context;
  const schemeNodes=project.data.purposeScheme?.operatorGraph?.nodes||[];
  const backendRows=schemeNodes.map(node=>{const backend=executionBackendForNode(node);return {nodeId:node.id,backend,label:executionBackendLabel(backend),explicit:!!node.nativePlan||node.executionBackend==='rust-native'}});
- return {sourceFingerprint:sourceFingerprint(source),scheme:clone(project.data.purposeScheme || null),schema:'agentcv-algorithm-context-1',source,images:images.map(image=>({id:image.id,name:image.name,width:image.width,height:image.height,sha256:image.sha256})),calibration:images.map(image=>({imageId:image.id,...project.scale(image.id)})),calibrationPolicy:{pixelDevelopment:'allowed in px units',physicalUnits:'requires calibration status VALID',batchDispatch:'mm/m schemes block when any workpiece input is UNKNOWN or THEORETICAL'},executionPolicy:clone(algorithmCapabilities().executionPolicy),schemeBackends:backendRows,targets:clone(project.targets?.map(target=>({id:target.id,name:target.name,description:target.description,regions:Object.fromEntries(images.filter(image=>target.regions?.[image.id]).map(image=>[image.id,target.regions[image.id]]))}))||[]),runs:algorithmRunSummaries(project),next:'run_algorithm',scope:'輸入為完整原圖；固定方案按節點明確選擇 Rust 原生或 Python fallback，任意 Python 算法仍可在 draft 或明確 fallback 節點中使用。像素結果、作者理由與正式驗收分別保存。'};
+ return {sourceFingerprint:sourceFingerprint(source),scheme:clone(project.data.purposeScheme || null),schema:'agentcv-algorithm-context-1',source,images:images.map(image=>({id:image.id,name:image.name,width:image.width,height:image.height,sha256:image.sha256})),calibration:images.map(image=>({imageId:image.id,...project.scale(image.id)})),calibrationPolicy:{pixelDevelopment:'allowed in px units',physicalUnits:'requires calibration status VALID',batchDispatch:'mm/m schemes block when any workpiece input is UNKNOWN or THEORETICAL'},executionPolicy:clone(algorithmCapabilities().executionPolicy),schemeBackends:backendRows,targets:clone(project.targets?.map(target=>({id:target.id,name:target.name,description:target.description,regions:Object.fromEntries(images.filter(image=>target.regions?.[image.id]).map(image=>[image.id,target.regions[image.id]]))}))||[]),runs:algorithmRunSummaries(project),next:'run_algorithm',scope:'输入为完整原图；固定方案按节点明确选择 Rust 原生或 Python fallback，任意 Python 算法仍可在 draft 或明确 fallback 节点中使用。像素结果、作者理由与正式验收分别保存。'};
 }
-export function algorithmCapabilities(environment=null){return {schema:'agentcv-programmable-cv-1',mode:'hybrid-native-first',legacyMode:'programmable-python',executionEngine:'rust-native-with-python-fallback',algorithmAllowlist:null,environment,executionModel:'hybrid-native-first',executionPolicy:{defaultBackend:'rust-native',fallbackBackend:'python-extension',selection:'每個方案節點明確記錄 resolved backend；有 nativePlan 時走 Rust typed pipeline，沒有 nativePlan 的 Python 節點才走 fallback，不能只看全局 mode'},nativePipeline:{execute:'run_pipeline',backend:'rust-native',operators:['image.grayscale','segment.otsu','regions.components','topology.holes','geometry.annulus','geometry.two_boundary','rules.evaluate'],note:'新建固定算子方案用 nativePlan 明確走 Rust；任意 Python/OpenCV 程式是相容 fallback。'},tools:{context:'get_algorithm_context',execute:'run_algorithm',read:'get_algorithm_run',view:'show_algorithm_run',dependencies:'install_algorithm_packages'},sdk:{structuredLayers:{save:'save_layers(name, layers, section="tool")',artifact:'保存為type=json產物；expected_outputs宣告同名{id:name,type:"evidence"}。',contract:sharedLayerContract,defaults:sharedLayerContract['x-agentcv'].runtimeDefaults,types:sharedLayerContract['x-agentcv'].objectTypes,sourceIdentity:'imageId/sourceId 都來自本次 image_records[i]["id"]，不是檔名或canvas asset id；stepId自動綁當前實際step instanceId。單圖可省imageId，多圖必須明確指定。',polygon:'type=polygon 不合法，也沒有silent alias。封閉多邊形使用 type=roi，geometry.points=[{x,y},...]。',measurement:'geometry:{points:[{x,y},{x,y}],value:實算有限數值,unit:"px"}；不可用geometry.from/to，也不可把value/unit放物件外層。',example:'with step("measure"):\n    centre=(float(image.shape[1])/2, float(image.shape[0])/2)\n    save_layers("geometry", [{"id":"actual-image-centre","objects":[{"id":"centre-note","type":"note","geometry":{"points":[{"x":centre[0],"y":centre[1]}],"text":"輸入影像幾何中心，非工件定位"}}]}])',failure:'保存前整批驗證；錯誤包含code/path/type/hint，不寫入非法layer artifact。歷史非法層會被隔離並出diagnostics，不轉寫歷史fact。'},invoke:'invoke(id, callback, requires=[priorInvocation], any_of=[alternativeInvocation], when=True): captures exception as FAULT, blocks unavailable prerequisites, independent branch continues; found(value) or not_found(message) gives explicit normal result. run_step also captures callbacks; with step/procedure cannot skip Python body and unhandled exceptions still propagate.',procedures:'with procedure(id,name=...,inputs={...},outputs={...},depends_on=[...],parameters={...},parameter_sources={...},documentation="自由設計說明") as p:; inside use with step(...) as s. Each real step may carry free-form documentation and records its actual save_image/save_json artifacts. Use s.set_output(name,value); run_step/skip_step preserve branches and reasons. Do not replace a multi-step plan with one untracked block.',upstream:'Explicit graph inputs:{slot:{nodeId,artifactId}} with matching dependency edge receive upstream[slot]={nodeId,runId,artifactId}; JSON is artifact.data. Only completed real upstream artifacts are transferred.',images:'完整原圖的 OpenCV BGR numpy array清單；image=images[0]，gray=第一張灰階。image_records 保存對應身份。',imports:'可自行 import、定義函數及組合任意已安裝套件。np、cv2 預載；raw_images 保留位深及原始通道；缺依賴可 install_algorithm_packages。',parameters:'parameters 是本次明確保存的 JSON 參數，source 是來源綁定。',outputs:'save_image("edges", array, section="tool")；save_json("stats", object, section="parameters")，id 為傳入名稱。section 可為 tool / parameters / boundary；其他模型或數據檔可用 save_file(id,path,section)。expected_outputs可用role:result或intermediate宣告節點輸出與內部產物；未宣告不猜最後一張是結果。',result:'將結構化輸出指派給 result；邊界觀察放 result.boundaryChecks=[{id,status:"PASS"|"FAIL"|"NOT_EVALUATED",actual,threshold}]。這些是此程式的自檢，不能冒充獨立驗收。'},dataContractSchema,evidenceContract:{required:['title','code','parameters_json','source','expected_outputs'],parameterSources:'parameters_json 保存實際具名設定；圖像推導值應在程式輸出記錄推導，不冒稱人工規格。',artifacts:'expected_outputs 自行宣告 {id,type:"image"|"evidence"|"file"}；實際 save_image / save_json 必須發出同名輸出；普通檢測可將無下游消費的純 JSON 診斷標為 NOT_CAPTURED，不代表已有完整內容。需完整診斷時指定圖片並使用 diagnostics:true 重跑。',documentation:'自由 Markdown 設計說明，無固定欄目、逐參數填表或專用依據圖要求；舊 justification 保留引用相容性',scope:'宿主驗證執行結構、來源和真實輸出引用；算法及其邊界檢查仍需工程審核、反例與獨立圖片驗證。'},limits:{algorithmTypes:'無固定清單',execution:'每個固定節點的 backend 在方案中明確可見；Rust nativePlan 優先，Python 只作明確 fallback。',adoption:'執行不自動改寫人工答案、既有方案或正式發布。'}}}
+export function algorithmCapabilities(environment=null){return {schema:'agentcv-programmable-cv-1',mode:'hybrid-native-first',legacyMode:'programmable-python',executionEngine:'rust-native-with-python-fallback',algorithmAllowlist:null,environment,executionModel:'hybrid-native-first',executionPolicy:{defaultBackend:'rust-native',fallbackBackend:'python-extension',selection:'每个方案节点明确记录 resolved backend；有 nativePlan 时走 Rust typed pipeline，没有 nativePlan 的 Python 节点才走 fallback，不能只看全局 mode'},nativePipeline:{execute:'run_pipeline',backend:'rust-native',operators:['image.grayscale','segment.otsu','regions.components','topology.holes','geometry.annulus','geometry.two_boundary','rules.evaluate'],note:'新建固定算子方案用 nativePlan 明确走 Rust；任意 Python/OpenCV 程序是相容 fallback。'},tools:{context:'get_algorithm_context',execute:'run_algorithm',read:'get_algorithm_run',view:'show_algorithm_run',dependencies:'install_algorithm_packages'},sdk:{structuredLayers:{save:'save_layers(name, layers, section="tool")',artifact:'保存为type=json产物；expected_outputs宣告同名{id:name,type:"evidence"}。',contract:sharedLayerContract,defaults:sharedLayerContract['x-agentcv'].runtimeDefaults,types:sharedLayerContract['x-agentcv'].objectTypes,sourceIdentity:'imageId/sourceId 都来自本次 image_records[i]["id"]，不是文件名或canvas asset id；stepId自动绑当前实际step instanceId。单图可省imageId，多图必须明确指定。',polygon:'type=polygon 不合法，也没有silent alias。封闭多边形使用 type=roi，geometry.points=[{x,y},...]。',measurement:'geometry:{points:[{x,y},{x,y}],value:实算有限数值,unit:"px"}；不可用geometry.from/to，也不可把value/unit放对象外层。',example:'with step("measure"):\n    centre=(float(image.shape[1])/2, float(image.shape[0])/2)\n    save_layers("geometry", [{"id":"actual-image-centre","objects":[{"id":"centre-note","type":"note","geometry":{"points":[{"x":centre[0],"y":centre[1]}],"text":"输入影像几何中心，非工件定位"}}]}])',failure:'保存前整批验证；错误包含code/path/type/hint，不写入非法layer artifact。历史非法层会被隔离并出diagnostics，不转写历史fact。'},invoke:'invoke(id, callback, requires=[priorInvocation], any_of=[alternativeInvocation], when=True): captures exception as FAULT, blocks unavailable prerequisites, independent branch continues; found(value) or not_found(message) gives explicit normal result. run_step also captures callbacks; with step/procedure cannot skip Python body and unhandled exceptions still propagate.',procedures:'with procedure(id,name=...,inputs={...},outputs={...},depends_on=[...],parameters={...},parameter_sources={...},documentation="自由设计说明") as p:; inside use with step(...) as s. Each real step may carry free-form documentation and records its actual save_image/save_json artifacts. Use s.set_output(name,value); run_step/skip_step preserve branches and reasons. Do not replace a multi-step plan with one untracked block.',upstream:'Explicit graph inputs:{slot:{nodeId,artifactId}} with matching dependency edge receive upstream[slot]={nodeId,runId,artifactId}; JSON is artifact.data. Only completed real upstream artifacts are transferred.',images:'完整原图的 OpenCV BGR numpy array清单；image=images[0]，gray=第一张灰阶。image_records 保存对应身份。',imports:'可自行 import、定义函数及组合任意已安装套件。np、cv2 预载；raw_images 保留位深及原始通道；缺依赖可 install_algorithm_packages。',parameters:'parameters 是本次明确保存的 JSON 参数，source 是来源绑定。',outputs:'save_image("edges", array, section="tool")；save_json("stats", object, section="parameters")，id 为传入名称。section 可为 tool / parameters / boundary；其他模型或数据档可用 save_file(id,path,section)。expected_outputs可用role:result或intermediate宣告节点输出与内部产物；未宣告不猜最后一张是结果。',result:'将结构化输出指派给 result；边界观察放 result.boundaryChecks=[{id,status:"PASS"|"FAIL"|"NOT_EVALUATED",actual,threshold}]。这些是此程序的自检，不能冒充独立验收。'},dataContractSchema,evidenceContract:{required:['title','code','parameters_json','source','expected_outputs'],parameterSources:'parameters_json 保存实际具名设置；图像推导值应在程序输出记录推导，不冒称人工规格。',artifacts:'expected_outputs 自行宣告 {id,type:"image"|"evidence"|"file"}；实际 save_image / save_json 必须发出同名输出；普通检测可将无下游消费的纯 JSON 诊断标为 NOT_CAPTURED，不代表已有完整内容。需完整诊断时指定图片并使用 diagnostics:true 重跑。',documentation:'自由 Markdown 设计说明，无固定栏目、逐参数填表或专用依据图要求；旧 justification 保留引用相容性',scope:'宿主验证执行结构、来源和真实输出引用；算法及其边界检查仍需工程审核、反例与独立图片验证。'},limits:{algorithmTypes:'无固定清单',execution:'每个固定节点的 backend 在方案中明确可见；Rust nativePlan 优先，Python 只作明确 fallback。',adoption:'执行不自动改写人工答案、既有方案或正式发布。'}}}
 export function algorithmRunSummaries(project){return (project.data.algorithmRuns||[]).slice(-30).map(run=>({runId:run.runId,title:run.title,mode:run.mode,isDraft:run.isDraft,status:run.status,at:run.startedAt,backend:run.backend||run.executionBackend||'python-extension',executionBackend:run.executionBackend||run.backend||'python-extension',language:run.language||((run.backend||run.executionBackend)==='rust-native'?'rust':'python'),executionPolicy:run.executionBackend==='rust-native'?'nativePlan':'python-fallback',sourceBinding:clone(run.sourceBinding),current:algorithmRunCurrent(project,run),artifacts:(run.artifacts||[]).map(({id,name,type,width,height,section,collection})=>({id,name,type,width,height,section,...(collection?{collection}:{})})),evidenceStatus:run.evidenceAudit?.status}))}
 export function algorithmRunCurrent(project,run){
  if(!auditSchemeUnderstanding(project,project.data.purposeScheme).ok||run?.inputImpact?.status==='STALE'||run?.intentBinding&&captureBoardIntent(project,run.intentBinding.scope).snapshot!==run.intentBinding.snapshot)return false;
  const bindings=run?.sourceBinding?.images||[];return run?.sourceBinding?.schemeFingerprint===schemeFingerprint(project.data.purposeScheme)&&run?.sourceBinding?.workflowRevision===project.workflow.revision&&bindings.length>0&&bindings.every(binding=>{const image=project.imageRecord?.(binding.imageId)||project.data.images.find(image=>image.id===binding.imageId),raster=project.pixels.get(binding.imageId);if(project.imageLoadErrors?.has(binding.imageId))return false;if(binding.contentSha256)return !!image&&(image.contentSha256||image.assetRef?.sha256||image.sha256)===binding.contentSha256&&image.width===binding.width&&image.height===binding.height;return !!image&&image.sha256===binding.imageSha256&&image.width===binding.width&&image.height===binding.height&&(!raster||fingerprint(raster)===binding.pixelFingerprint)&&typeof image.dataURL==='string'&&assetFingerprint(image.dataURL)===binding.assetFingerprint});
 }
 function validateRequest(project,args){
- if(!text(args.title)||args.title.length>300)fail('ALGORITHM_TITLE_REQUIRED','title','需要可辨識的算法名稱。','填寫本次要解決的問題及方法。');
+ if(!text(args.title)||args.title.length>300)fail('ALGORITHM_TITLE_REQUIRED','title','需要可辨识的算法名称。','填写本次要解决的问题及方法。');
  const node=args.mode==='scheme'?project.data.purposeScheme?.operatorGraph?.nodes?.find(n=>n.id===args.scheme_node_id):null;
  const nativeOnly=!!(args.nativePlan||node?.nativePlan);
- if((!nativeOnly&&!text(args.code))||(typeof args.code==='string'&&args.code.length>500000))fail('ALGORITHM_CODE_REQUIRED','code',nativeOnly?'Rust nativePlan 節點可省略 Python code；請保持 nativePlan 完整。':'需要完整 Python 程式（最多 500000 字）。','使用 SDK 讀原圖與保存實算輸出；可以自行 import 和定義算法。');
- let parameters;try{parameters=JSON.parse(args.parameters_json??'{}')}catch{fail('ALGORITHM_PARAMETERS_INVALID','parameters_json','參數不是有效 JSON。','傳送 JSON 物件字串，例如 {"threshold":18}。')}
- if(!record(parameters))fail('ALGORITHM_PARAMETERS_INVALID','parameters_json','算法參數必須是 JSON 物件。','數字、陣列和其他配置放在具名參數中。');
- if(args.timeout_seconds!==undefined&&(!Number.isInteger(args.timeout_seconds)||args.timeout_seconds<1||args.timeout_seconds>600))fail('ALGORITHM_BUDGET_INVALID','timeout_seconds','本次執行時間預算需為 1–600 秒。','在本機資源預算內分階段執行或調整時間。');
+ if((!nativeOnly&&!text(args.code))||(typeof args.code==='string'&&args.code.length>500000))fail('ALGORITHM_CODE_REQUIRED','code',nativeOnly?'Rust nativePlan 节点可省略 Python code；请保持 nativePlan 完整。':'需要完整 Python 程序（最多 500000 字）。','使用 SDK 读原图与保存实算输出；可以自行 import 和定义算法。');
+ let parameters;try{parameters=JSON.parse(args.parameters_json??'{}')}catch{fail('ALGORITHM_PARAMETERS_INVALID','parameters_json','参数不是有效 JSON。','传送 JSON 对象字符串，例如 {"threshold":18}。')}
+ if(!record(parameters))fail('ALGORITHM_PARAMETERS_INVALID','parameters_json','算法参数必须是 JSON 对象。','数字、数组和其他配置放在具名参数中。');
+ if(args.timeout_seconds!==undefined&&(!Number.isInteger(args.timeout_seconds)||args.timeout_seconds<1||args.timeout_seconds>600))fail('ALGORITHM_BUDGET_INVALID','timeout_seconds','本次执行时间预算需为 1–600 秒。','在本机资源预算内分阶段执行或调整时间。');
  const context=algorithmExecutionContext(project,{imageIds:args.image_ids,inputPreparation:args.inputPreparation});
- if(stable(args.source)!==stable(context.source))fail('ALGORITHM_SOURCE_STALE','source','原圖或專案已改變，不能沿用舊來源執行。','重新 get_algorithm_context 並原樣傳回 source。');
+ if(stable(args.source)!==stable(context.source))fail('ALGORITHM_SOURCE_STALE','source','原图或项目已改变，不能沿用旧来源执行。','重新 get_algorithm_context 并原样传回 source。');
  validateNodeDocumentation(args.documentation);
  const outputs=args.expected_outputs;
- if(!Array.isArray(outputs)||!outputs.length||outputs.length>48||outputs.some(output=>!record(output)||!text(output.id)||!/^[\w.-]{1,120}$/.test(output.id)||!['image','evidence','file'].includes(output.type)||output.role!==undefined&&!['result','intermediate'].includes(output.role))||new Set(outputs.map(output=>output.id)).size!==outputs.length)fail('ALGORITHM_OUTPUTS_REQUIRED','expected_outputs','需要不重複的預期圖像／數據輸出名稱（單次最多48項）。','宣告 {id:"edges",type:"image"} 或 {id:"stats",type:"evidence"}，在程式以同名 save_image/save_json 產生。');
- for(const [i,o]of outputs.entries())if(o.dataContract){const errors=dataContractIssues(o.dataContract,`expected_outputs.${i}.dataContract`);if(errors.length)throw new PipelineEvidenceContractError('DATA_CONTRACT_INVALID',{valid:false,errors},'資料契約格式錯誤。');}
+ if(!Array.isArray(outputs)||!outputs.length||outputs.length>48||outputs.some(output=>!record(output)||!text(output.id)||!/^[\w.-]{1,120}$/.test(output.id)||!['image','evidence','file'].includes(output.type)||output.role!==undefined&&!['result','intermediate'].includes(output.role))||new Set(outputs.map(output=>output.id)).size!==outputs.length)fail('ALGORITHM_OUTPUTS_REQUIRED','expected_outputs','需要不重复的预期图像／数据输出名称（单次最多48项）。','宣告 {id:"edges",type:"image"} 或 {id:"stats",type:"evidence"}，在程序以同名 save_image/save_json 产生。');
+ for(const [i,o]of outputs.entries())if(o.dataContract){const errors=dataContractIssues(o.dataContract,`expected_outputs.${i}.dataContract`);if(errors.length)throw new PipelineEvidenceContractError('DATA_CONTRACT_INVALID',{valid:false,errors},'资料契约格式错误。');}
  const gates=(args.justification?.boundaries||[]).filter(row=>row.check?.kind==='gate').map(row=>row.check.id),externalVisuals=visualReferences(args.justification).map(ref=>{if(ref.kind==='project-image'){const image=project.data.images?.find(item=>item.id===ref.id);return image&&{...ref,type:'image',width:image.width,height:image.height,bytes:1,sha256:image.sha256,dataURL:image.dataURL||'data:image/png;base64,AA=='}}const asset=project.data.visualInquiry?.assets?.find(item=>item.id===ref.id);return asset&&{...ref,type:'image',width:asset.width,height:asset.height,bytes:1,sha256:'0'.repeat(64),dataURL:asset.dataURL}}).filter(Boolean),proposal=validateOperationEvidenceJustification(args.justification,{nodeId:'program',requiredParameters:Object.keys(parameters).map(name=>({name,source:'agent-proposal'})),evidenceArtifacts:outputs,gateIds:gates,allowVisuals:true,evidenceVisuals:externalVisuals});
- if(!proposal.valid)throw new PipelineEvidenceContractError('ALGORITHM_EVIDENCE_PROPOSAL_REJECTED',proposal,'舊版說明的引用無效，請依錯誤補正。');
+ if(!proposal.valid)throw new PipelineEvidenceContractError('ALGORITHM_EVIDENCE_PROPOSAL_REJECTED',proposal,'旧版说明的引用无效，请依错误补正。');
  return {context,parameters,proposal,outputs};
 }
 function resolveRunInputs(project,args,active,stagedRuns){
@@ -143,9 +143,9 @@ function resolveRunInputs(project,args,active,stagedRuns){
   const parent=stagedRuns?.find(r=>r.runId===supplied?.runId)||project.data.algorithmRuns?.find(r=>r.runId===supplied?.runId);
   const sameExecution=active?.basis===schemeFingerprint(project.data.purposeScheme)&&(isWorkpiecePlan(project.data.purposeScheme)?!!args.workpieceUnit&&stable(parent?.workpieceUnit)===stable(args.workpieceUnit):active.legacyRunIds?.has(parent?.runId));
   if(!sameExecution||!parent||parent.schemeNodeId!==input.nodeId||supplied.nodeId!==input.nodeId||supplied.artifact?.id!==input.artifactId||parent.execution?.status==='FAULT'||parent.status!=='SUCCEEDED'||parent.result?.valid===false||!algorithmRunCurrent(project,parent))
-   fail('ALGORITHM_UPSTREAM_UNAVAILABLE',`inputs.${slot}`,'輸入不是目前編譯方案、同一工件的有效上游結果。','使用 run_workpiece_scheme 由平台依圖執行；不要把歷史產物或自行重算的資料冒充上游。');
+   fail('ALGORITHM_UPSTREAM_UNAVAILABLE',`inputs.${slot}`,'输入不是目前编译方案、同一工件的有效上游结果。','使用 run_workpiece_scheme 由平台依图执行；不要把历史产物或自行重算的资料冒充上游。');
   const artifact=parent.artifacts?.find(a=>a.id===input.artifactId);
-  if(!artifact)fail('ALGORITHM_UPSTREAM_UNAVAILABLE',`inputs.${slot}`,'目前上游未產生所需產物。','檢查上游 execution、dataContractAudit 與實際產物，再重新執行方案。');
+  if(!artifact)fail('ALGORITHM_UPSTREAM_UNAVAILABLE',`inputs.${slot}`,'目前上游未产生所需产物。','检查上游 execution、dataContractAudit 与实际产物，再重新执行方案。');
   resolved[slot]={nodeId:parent.schemeNodeId,runId:parent.runId,artifact};
  }
  return resolved;
@@ -160,18 +160,18 @@ export function auditAlgorithmRun(run,expected){
  errors.push(...authored.errors.filter(error=>['EVIDENCE_VISUALS_INVALID','EVIDENCE_VISUAL_UNAVAILABLE','EVIDENCE_CAPTION_REQUIRED'].includes(error.code)||error.path?.includes('.visuals[')));
  const resolve=(selector,path)=>{
   if(!selector)return;
-  if(selector.kind==='execution-status'){if(run.status!=='SUCCEEDED')errors.push({path,message:'程式未成功完成'});return}
-  if(selector.kind==='artifact'){if(!artifacts.some(artifact=>(artifact.type==='json'?'evidence':artifact.type)===selector.type&&(!selector.id||artifact.id===selector.id)))errors.push({path,message:'未產生所引用的實際輸出'});return}
-  const check=checks.find(check=>check.id===selector.id);if(!check||!['PASS','FAIL','NOT_EVALUATED'].includes(check.status))errors.push({path,message:'程式未回傳有效邊界觀察'});
-  else if(check.status!=='PASS')errors.push({path,message:`邊界自檢 ${check.status}，保留拒因或未知`});
-  else if(!Object.hasOwn(check,'actual')||!Object.hasOwn(check,'threshold'))errors.push({path,message:'邊界自檢需保存實際觀察 actual 與比較條件 threshold，不以 PASS 文字代替'});
+  if(selector.kind==='execution-status'){if(run.status!=='SUCCEEDED')errors.push({path,message:'程序未成功完成'});return}
+  if(selector.kind==='artifact'){if(!artifacts.some(artifact=>(artifact.type==='json'?'evidence':artifact.type)===selector.type&&(!selector.id||artifact.id===selector.id)))errors.push({path,message:'未产生所引用的实际输出'});return}
+  const check=checks.find(check=>check.id===selector.id);if(!check||!['PASS','FAIL','NOT_EVALUATED'].includes(check.status))errors.push({path,message:'程序未返回有效边界观察'});
+  else if(check.status!=='PASS')errors.push({path,message:`边界自检 ${check.status}，保留拒因或未知`});
+  else if(!Object.hasOwn(check,'actual')||!Object.hasOwn(check,'threshold'))errors.push({path,message:'边界自检需保存实际观察 actual 与比较条件 threshold，不以 PASS 文字代替'});
  };
- for(const output of expected)if(!artifacts.some(artifact=>artifact.id===output.id&&(artifact.type==='json'?'evidence':artifact.type)===output.type))errors.push({path:`expected_outputs.${output.id}`,message:'預期產物未產生'});
+ for(const output of expected)if(!artifacts.some(artifact=>artifact.id===output.id&&(artifact.type==='json'?'evidence':artifact.type)===output.type))errors.push({path:`expected_outputs.${output.id}`,message:'预期产物未产生'});
  (run.justification?.tool?.expectedEvidence||[]).forEach((selector,index)=>resolve(selector,`tool.expectedEvidence.${index}`));
  (run.justification?.parameters||[]).forEach(row=>resolve(row.verification,`parameters.${row.name}.verification`));
  (run.justification?.boundaries||[]).forEach((row,index)=>resolve(row.check,`boundaries.${index}.check`));
  const procedureAudit=auditAlgorithmProcedureTrace(run);errors.push(...procedureAudit.errors);
- return {schema:'agentcv-algorithm-evidence-audit-1',...(artifacts.some(isUncapturedArtifact)?{uncapturedArtifacts:artifacts.filter(isUncapturedArtifact).map(a=>a.id)}:{}),procedureStatus:procedureAudit.status,procedureAudit,status:run.status==='SUCCEEDED'&&run.execution?.status!=='FAULT'&&!errors.length?'READY_FOR_REVIEW':'DIAGNOSTIC_ONLY',delivered:false,errors,scope:'保存的程式自檢及產物引用核對；不是獨立精度驗證、人工採用或正式發布。'};
+ return {schema:'agentcv-algorithm-evidence-audit-1',...(artifacts.some(isUncapturedArtifact)?{uncapturedArtifacts:artifacts.filter(isUncapturedArtifact).map(a=>a.id)}:{}),procedureStatus:procedureAudit.status,procedureAudit,status:run.status==='SUCCEEDED'&&run.execution?.status!=='FAULT'&&!errors.length?'READY_FOR_REVIEW':'DIAGNOSTIC_ONLY',delivered:false,errors,scope:'保存的程序自检及产物引用核对；不是独立精度验证、人工采用或正式发布。'};
 }
 
 export function findReusableAlgorithmRun(project,{mode='draft',schemeNodeId=null,code='',parameters={},sourceBinding,expectedOutputs,workpieceUnit}={}){
@@ -210,7 +210,7 @@ export function assembleAlgorithmRunEnvelope(response,{args,mode,compilation,con
 }
 export async function prepareAlgorithmExecution(project,args,{deferUpstream=false}={}){
  const phaseStart=performance.now();
- if(locks.has(project))throw Error('目前已有算法程式正在執行');
+ if(locks.has(project))throw Error('目前已有算法程序正在执行');
  const mode=args.mode || (project.data.purposeScheme ? 'scheme' : 'draft');
  if(!['scheme','draft'].includes(mode))fail('ALGORITHM_MODE_INVALID','mode','无效运行模式。','使用 scheme 或 draft。');
  const active=compiledSessions.get(project);
@@ -223,7 +223,7 @@ export async function prepareAlgorithmExecution(project,args,{deferUpstream=fals
    if(!node || node.code!==args.code || stable(node.parameters||{})!==stable(JSON.parse(args.parameters_json||'{}')) || (!canonical&&stable(node.source)!==stable(args.source)) || stable(node.expected_outputs)!==stable(args.expected_outputs))
      fail('SCHEME_EXECUTION_MISMATCH','scheme_node_id','运行请求与已编译节点不一致。','通过方案运行入口执行已保存的节点。');
  }
- if(args.inputPreparation&&(!active||mode!=='scheme'||!args.fileBackedInputs||schemeNode?.nativePlan||args.nativePlan))throw Error('待核驗原圖只允許檔案型Python工件派發');
+ if(args.inputPreparation&&(!active||mode!=='scheme'||!args.fileBackedInputs||schemeNode?.nativePlan||args.nativePlan))throw Error('待核验原图只允许文件型Python工件派发');
  const {context,parameters,proposal,outputs}=validateRequest(project,args),visualEvidence=await resolveEvidenceVisuals(project,args.justification),data=project.data,epoch=project.epoch;
  const reusable=findReusableAlgorithmRun(project,{mode,schemeNodeId:args.scheme_node_id,code:args.code||'',parameters,sourceBinding:context.source,expectedOutputs:outputs,workpieceUnit:args.workpieceUnit});if(reusable){return {reusable:{...clone(reusable),reused:true,reusedAt:new Date().toISOString()}};}
  let upstream=deferUpstream?{}:resolveRunInputs(project,{...args,mode},active);
@@ -242,9 +242,9 @@ export async function prepareAlgorithmExecution(project,args,{deferUpstream=fals
   return {request,compilation,publish,complete(response,{hostStart=preparedAt,nativeSession=false,upstream:sessionUpstream,deferPublication=false,stagedRuns}={}){
   const returnedAt=performance.now();
   if(deferUpstream)upstream=resolveRunInputs(project,{...args,mode,upstream:sessionUpstream},active,stagedRuns);
-  if(project.data!==data||project.epoch!==epoch||JSON.stringify(algorithmExecutionContext(project,{imageIds:context.images.map(image=>image.id)}).source)!==JSON.stringify(context.source))fail('ALGORITHM_SOURCE_CHANGED','source','執行期間原圖或專案已改變，結果僅留在執行目錄，不作當前專案結果。','重新讀取來源後重跑。');
-  if(!text(response?.runId)||!['SUCCEEDED','FAILED','TIMEOUT'].includes(response.status)||!Array.isArray(response.artifacts))throw Error('算法執行器沒有回傳有效運算記錄');
-  if(response.dispatchSourceBinding&&stable(response.dispatchSourceBinding)!==stable(context.source))fail('ALGORITHM_DISPATCH_MISMATCH','source','執行器的派發來源與目前請求不一致。','重新核對運算來源，保留原紀錄並重跑。');
+  if(project.data!==data||project.epoch!==epoch||JSON.stringify(algorithmExecutionContext(project,{imageIds:context.images.map(image=>image.id)}).source)!==JSON.stringify(context.source))fail('ALGORITHM_SOURCE_CHANGED','source','执行期间原图或项目已改变，结果仅留在执行目录，不作当前项目结果。','重新读取来源后重跑。');
+  if(!text(response?.runId)||!['SUCCEEDED','FAILED','TIMEOUT'].includes(response.status)||!Array.isArray(response.artifacts))throw Error('算法执行器没有返回有效运算记录');
+  if(response.dispatchSourceBinding&&stable(response.dispatchSourceBinding)!==stable(context.source))fail('ALGORITHM_DISPATCH_MISMATCH','source','执行器的派发来源与目前请求不一致。','重新核对运算来源，保留原记录并重跑。');
   if(active&&compiledSessions.get(project)===active&&/^[a-f0-9]{64}$/.test(response.runtimePlanToken||''))active.planToken=response.runtimePlanToken;
   for(const reference of response.runtimeInputResources||[]){const image=context.images.find(i=>i.id===reference.imageId),original=image&&(project.imageRecord?.(image.id)||project.data.images.find(i=>i.id===image.id));if(original?.assetRef&&reference.kind==='runtime-original'&&reference.sha256===(image.contentSha256||original.contentSha256||original.assetRef.sha256)&&reference.width===image.width&&reference.height===image.height)originalStore.set(original,{identity:originalResourceIdentity(original,image),reference:clone(reference)});}
   const {runtimeInputResources:_runtimeInputs,...runtimeResponse}=response;
@@ -278,13 +278,13 @@ export async function prepareAlgorithmExecution(project,args,{deferUpstream=fals
  }};
 }
 export function readAlgorithmRun(project,runId){
- const run=(project.data.algorithmRuns||[]).find(run=>run.runId===runId)||(runId?null:project.data.algorithmRuns?.at(-1));if(!run)throw Error('尚無這筆算法運算紀錄');
+ const run=(project.data.algorithmRuns||[]).find(run=>run.runId===runId)||(runId?null:project.data.algorithmRuns?.at(-1));if(!run)throw Error('尚无这笔算法运算记录');
  const described=describeAlgorithmRun(project,run),unitId=run.workpieceUnit?.id;
  if(unitId&&Array.isArray(described.artifacts))described.artifacts=described.artifacts.map(artifact=>{const dataURL=artifact.dataURL||artifact.dataUrl||workpieceArtifactPixel(project,unitId,run.runId,artifact.id);return dataURL?{...artifact,dataURL,dataUrl:dataURL}:artifact;});
  return described;
 }
 export function describeAlgorithmRun(project,run){
- return {...clone(effectiveAlgorithmRun(run)),explanationRevision:(run.evidenceRevisions||[]).length,current:algorithmRunCurrent(project,run),scope:'程式運算與實際產物；是否適合正式檢測仍須審查。'};
+ return {...clone(effectiveAlgorithmRun(run)),explanationRevision:(run.evidenceRevisions||[]).length,current:algorithmRunCurrent(project,run),scope:'程序运算与实际产物；是否适合正式检测仍须审查。'};
 }
 function compactProcedureValue(value,path,budget={remaining:6000},depth=0){
  const readWith=`get_algorithm_run(path="${path}", offset=0, limit=32)`;
@@ -306,7 +306,7 @@ export function compactAlgorithmRun(run,{includeCode=false}={}){
  const rerun=diagnosticRerun(run);if(rerun)result.diagnosticRerun=rerun;
  result.artifacts=(result.artifacts||[]).map(({dataUrl,dataURL,data,...artifact})=>({...artifact,...(data===undefined?{}:{dataSummary:{kind:Array.isArray(data)?'array':typeof data,count:Array.isArray(data)?data.length:record(data)?Object.keys(data).length:null,keys:record(data)?Object.keys(data).slice(0,32):undefined,readWith:'get_algorithm_run(artifact_id, path, offset, limit)'}})}));
  const summarize=(value,depth=0)=>{
-  if(typeof value==='string')return value.length>12000?value.slice(0,12000)+'\n[後續內容保存在運算記錄，使用 get_algorithm_run 分頁讀取]':value;
+  if(typeof value==='string')return value.length>12000?value.slice(0,12000)+'\n[后续内容保存在运算记录，使用 get_algorithm_run 分页读取]':value;
   if(!value||typeof value!=='object')return value;
   if(depth>7)return {omitted:true,readWith:'get_algorithm_run(path)'};
   if(Array.isArray(value))return value.length>16?{kind:'array',count:value.length,preview:value.slice(0,8).map(item=>summarize(item,depth+1)),readWith:'get_algorithm_run(path, offset, limit)'}:value.map(item=>summarize(item,depth+1));
@@ -335,9 +335,9 @@ export function readAlgorithmData(project,{runId,artifactId,path='',offset=0,lim
 }
 export function readAlgorithmRunData(run,{artifactId,path='',offset=0,limit=32}={}){
  let value=run;
- if(artifactId){const artifact=run.artifacts.find(artifact=>artifact.id===artifactId);if(!artifact)throw Error('算法產物不存在');if(isUncapturedArtifact(artifact))return {runId:run.runId,artifactId,type:'not-captured',status:'NOT_CAPTURED',diagnosticRerun:diagnosticRerun(run)};value=artifact.data??{id:artifact.id,type:artifact.type,path:artifact.path,width:artifact.width,height:artifact.height,sha256:artifact.sha256};}
- if(typeof path!=='string'||path.length>1000||!Number.isInteger(offset)||offset<0||!Number.isInteger(limit)||limit<1||limit>16000)throw Error('請使用有效資料路徑、offset 與 limit（1–16000）');
- for(const key of path.split('.').filter(Boolean)){if(!value||!Object.hasOwn(value,key)||['__proto__','constructor','prototype'].includes(key))throw Error('資料路徑不存在，請先讀取上一層可用欄位');value=value[key];}
+ if(artifactId){const artifact=run.artifacts.find(artifact=>artifact.id===artifactId);if(!artifact)throw Error('算法产物不存在');if(isUncapturedArtifact(artifact))return {runId:run.runId,artifactId,type:'not-captured',status:'NOT_CAPTURED',diagnosticRerun:diagnosticRerun(run)};value=artifact.data??{id:artifact.id,type:artifact.type,path:artifact.path,width:artifact.width,height:artifact.height,sha256:artifact.sha256};}
+ if(typeof path!=='string'||path.length>1000||!Number.isInteger(offset)||offset<0||!Number.isInteger(limit)||limit<1||limit>16000)throw Error('请使用有效资料路径、offset 与 limit（1–16000）');
+ for(const key of path.split('.').filter(Boolean)){if(!value||!Object.hasOwn(value,key)||['__proto__','constructor','prototype'].includes(key))throw Error('资料路径不存在，请先读取上一层可用字段');value=value[key];}
  const base={runId:run.runId,sourceBinding:run.sourceBinding,artifactId:artifactId||null,path,offset,current:run.current};
  if(isUncapturedProcedureValue(value))return {...base,type:'not-captured',status:'NOT_CAPTURED',diagnosticRerun:diagnosticRerun(run)};
  if(typeof value==='string')return {...base,type:'string',total:value.length,count:Math.min(limit,Math.max(0,value.length-offset)),value:value.slice(offset,offset+limit)};
@@ -348,8 +348,8 @@ export function readAlgorithmRunData(run,{artifactId,path='',offset=0,limit=32}=
 }
 export function prepareAlgorithmRuns(data){
  if(data.algorithmRuns===undefined){data.algorithmRuns=[];return}
- if(!Array.isArray(data.algorithmRuns)||data.algorithmRuns.length>1000)throw Error('算法運算紀錄格式錯誤或數量超出單一專案保存範圍');
- const ids=new Set();for(const run of data.algorithmRuns){if(!record(run)||!text(run.runId)||ids.has(run.runId)||!text(run.code)||!Array.isArray(run.artifacts)||!Array.isArray(run.sourceBinding?.images)||!['SUCCEEDED','FAILED','TIMEOUT'].includes(run.status))throw Error('算法運算紀錄缺少程式、來源或有效狀態');ids.add(run.runId);prepareAlgorithmEvidenceRevisions(run);for(const artifact of run.artifacts)if(!record(artifact)||!text(artifact.id)||!text(artifact.type))throw Error('算法產物紀錄格式錯誤');}
+ if(!Array.isArray(data.algorithmRuns)||data.algorithmRuns.length>1000)throw Error('算法运算记录格式错误或数量超出单一项目保存范围');
+ const ids=new Set();for(const run of data.algorithmRuns){if(!record(run)||!text(run.runId)||ids.has(run.runId)||!text(run.code)||!Array.isArray(run.artifacts)||!Array.isArray(run.sourceBinding?.images)||!['SUCCEEDED','FAILED','TIMEOUT'].includes(run.status))throw Error('算法运算记录缺少程序、来源或有效状态');ids.add(run.runId);prepareAlgorithmEvidenceRevisions(run);for(const artifact of run.artifacts)if(!record(artifact)||!text(artifact.id)||!text(artifact.type))throw Error('算法产物记录格式错误');}
 }
 
 // The same executor is used by the UI and Agent. Every result row is bound to
@@ -387,19 +387,19 @@ export async function runPurposeScheme(project,execute,options={}){
  if(isWorkpiecePlan(project.data.purposeScheme))return runDatasetScheme(project,execute,options);
  if(project.ensureImagePixels)for(const node of project.data.purposeScheme?.operatorGraph?.nodes||[])for(const binding of node.source?.images||[])await project.ensureImagePixels(binding.imageId);
  const compilation=compileScheme(project.data.purposeScheme || {},{mode:'scheme',policy:'strict'});
- if(!compilation.ok)throw new PipelineEvidenceContractError('SCHEME_COMPILE_FAILED',{valid:false,status:'MISSING',errors:compilation.errors},'方案編譯失敗，未執行；先讀 get_purpose_scheme_capabilities 並依 errors 的 path/hint 修正。');
- if(compiledSessions.has(project))throw Error('目前已有方案正在執行');
+ if(!compilation.ok)throw new PipelineEvidenceContractError('SCHEME_COMPILE_FAILED',{valid:false,status:'MISSING',errors:compilation.errors},'方案编译失败，未执行；先读 get_purpose_scheme_capabilities 并依 errors 的 path/hint 修正。');
+ if(compiledSessions.has(project))throw Error('目前已有方案正在执行');
  const releaseSession=beginCompiledSession(project,compilation);compiledSessions.get(project).legacyRunIds=new Set();
  try{
  const scheme=clone(project.data.purposeScheme),pending=[...scheme.operatorGraph.nodes],completed=new Set(),runs=[],blockedNodes=[],boundaryDecisions=[];
  const basis=schemeFingerprint(scheme),epoch=project.epoch;
  // Reject stale source/metadata and ambiguous cases before any Python dispatch.
- for(const c of scheme.acceptanceCard.cases)if(!resolveCaseImage(project,c.imageRef))fail('ACCEPTANCE_IMAGE_UNAVAILABLE',`acceptanceCard.cases.${c.id}.imageRef`,'案例原圖不存在或引用不唯一。','使用目前專案真實且唯一的 image ID。');
+ for(const c of scheme.acceptanceCard.cases)if(!resolveCaseImage(project,c.imageRef))fail('ACCEPTANCE_IMAGE_UNAVAILABLE',`acceptanceCard.cases.${c.id}.imageRef`,'案例原图不存在或引用不唯一。','使用目前项目真实且唯一的 image ID。');
  for(const node of pending)validateRequest(project,{mode:'scheme',scheme_node_id:node.id,title:node.title||node.id,code:node.code,nativePlan:node.nativePlan,parameters_json:JSON.stringify(node.parameters||{}),source:node.source,image_ids:node.source.images?.map(i=>i.imageId),expected_outputs:node.expected_outputs,justification:node.justification});
  while(pending.length){
-   if(project.epoch!==epoch||schemeFingerprint(project.data.purposeScheme)!==basis)fail('SCHEME_CHANGED_DURING_EXECUTION','scheme','執行期間方案或專案已改變。','保留已完成歷史，重新讀取及編譯後再跑。');
+   if(project.epoch!==epoch||schemeFingerprint(project.data.purposeScheme)!==basis)fail('SCHEME_CHANGED_DURING_EXECUTION','scheme','执行期间方案或项目已改变。','保留已完成历史，重新读取及编译后再跑。');
    const index=pending.findIndex(n=>(scheme.operatorGraph.edges||[]).filter(e=>e.to===n.id).every(e=>completed.has(e.from)));
-   if(index<0)throw Error('方案依賴無法排序；未生成虛構運算。');
+   if(index<0)throw Error('方案依赖无法排序；未生成虚构运算。');
    const node=pending.splice(index,1)[0],parents=(scheme.operatorGraph.edges||[]).filter(e=>e.to===node.id).map(e=>e.from);
    if(parents.some(id=>!runs.some(r=>r.schemeNodeId===id&&r.status==='SUCCEEDED'&&r.execution?.status!=='FAULT'&&r.result?.valid!==false))){blockedNodes.push({nodeId:node.id,reason:'UPSTREAM_UNAVAILABLE',dependsOn:parents});completed.add(node.id);continue;}
    const upstream={};let missingInput=false;
@@ -445,8 +445,8 @@ export async function runPurposeScheme(project,execute,options={}){
  const counts={OK:0,NG:0,UNKNOWN:0};for(const image of imageJudgements)counts[image.classification]++;
  const items=scheme.purposeCard.items.map(item=>({itemId:item.id,classification:aggregateClassifications(imageJudgements.map(image=>image.items.find(i=>i.itemId===item.id)?.classification||'UNKNOWN')),evidence:imageJudgements.flatMap(image=>image.items.find(i=>i.itemId===item.id)?.evidence.map(e=>({...e,imageId:image.imageId}))||[])}));
  const evaluation={schema:'agentcv-purpose-acceptance-2',schemeFingerprint:basis,runIds:runs.map(r=>r.runId),cases:acceptance,status:acceptance.length&&acceptance.every(c=>c.status==='PASS')?'PASS':'NOT_ACCEPTED',blockedNodes,
-  judgement:{classification:aggregateClassifications(imageJudgements.map(i=>i.classification)),images:imageJudgements,counts,items,boundaryDecisions,scope:scheme.purposeCard.items.map(i=>i.label).join('; '),meaning:'逐圖目的規則判定；整批摘要不代表每張產品合格。案例PASS只代表已知案例比對，不代表獨立精度驗收或發布。'},humanConfirmed:false,delivered:false};
+  judgement:{classification:aggregateClassifications(imageJudgements.map(i=>i.classification)),images:imageJudgements,counts,items,boundaryDecisions,scope:scheme.purposeCard.items.map(i=>i.label).join('; '),meaning:'逐图目的规则判定；整批摘要不代表每张产品合格。案例PASS只代表已知案例比对，不代表独立精度验收或发布。'},humanConfirmed:false,delivered:false};
  project.mutate('purpose_scheme_evaluated',()=>{project.data.purposeAcceptance=evaluation;},{schemeFingerprint:basis,runIds:evaluation.runIds,caseStatus:evaluation.status,imageCounts:counts});
- return {compilation,runs,acceptance:evaluation,scope:'真實圖像集逐圖分析及已知案例回歸；不是獨立精度驗證或人工發布。'};
+ return {compilation,runs,acceptance:evaluation,scope:'真实图像集逐图分析及已知案例回归；不是独立精度验证或人工发布。'};
  }finally{releaseSession();}
 }

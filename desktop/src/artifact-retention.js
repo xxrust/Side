@@ -11,7 +11,7 @@ export const DEFAULT_BATCH_ARTIFACT_RETENTION={
  keepLast:true,
  keepFailures:true,
  keepNonGood:true,
- note:'每件保存分類、量測、耗時、依據與圖像摘要；像素只保留故障、不良／待定、首尾及定期樣本。'
+ note:'每件保存分类、量测、耗时、依据与图像摘要；像素只保留故障、不良／待定、首尾及定期样本。'
 };
 
 function positive(value,fallback){return Number.isSafeInteger(value)&&value>0?value:fallback;}

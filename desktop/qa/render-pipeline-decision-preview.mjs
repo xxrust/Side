@@ -12,7 +12,7 @@ const input=task.inputs.at(-1),bytes=await fs.readFile(path.join(packet,input.fi
 const h=await createHarness();
 try{
  await h.api.addImages([{name:input.file,dataUrl:'data:image/png;base64,'+bytes.toString('base64')}]);
- const p=h.api.project;p.createPipeline({task:'gear',goal:'核對既有 T01 的實算選擇依據',parameters:{features:{expectedTeeth:task.normalSpecification.nominalTeeth}}});
+ const p=h.api.project;p.createPipeline({task:'gear',goal:'核对既有 T01 的实算选择依据',parameters:{features:{expectedTeeth:task.normalSpecification.nominalTeeth}}});
  await p.runPipelineImage();await h.api.go(6);
  const records=[];
  for(const [nodeId,section,parameterName,figureId,comparisonIndex,name]of [

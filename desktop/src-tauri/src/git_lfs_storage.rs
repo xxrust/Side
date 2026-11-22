@@ -38,33 +38,33 @@ pub fn descriptor(bytes: &[u8]) -> Result<Descriptor, String> {
         });
     }
     if bytes.len() >= 1024 {
-        return Err("Git LFS 指標過大或格式不受支援".into());
+        return Err("Git LFS 指标过大或格式不受支持".into());
     }
-    let text = std::str::from_utf8(bytes).map_err(|_| "Git LFS 指標不是 UTF-8")?;
+    let text = std::str::from_utf8(bytes).map_err(|_| "Git LFS 指标不是 UTF-8")?;
     let rest = text
         .strip_prefix(HEADER)
-        .ok_or("Git LFS 指標版本不受支援")?;
-    let (oid_line, size_line) = rest.split_once('\n').ok_or("Git LFS 指標缺少內容識別")?;
+        .ok_or("Git LFS 指标版本不受支持")?;
+    let (oid_line, size_line) = rest.split_once('\n').ok_or("Git LFS 指标缺少内容识别")?;
     let oid = oid_line
         .strip_prefix("oid sha256:")
-        .ok_or("Git LFS 指標雜湊類型不受支援")?;
+        .ok_or("Git LFS 指标哈希类型不受支持")?;
     if oid.len() != 64
         || !oid
             .bytes()
             .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
     {
-        return Err("Git LFS 指標 SHA-256 無效".into());
+        return Err("Git LFS 指标 SHA-256 无效".into());
     }
     let size_text = size_line
         .strip_prefix("size ")
         .and_then(|s| s.strip_suffix('\n'))
-        .ok_or("Git LFS 指標大小格式無效")?;
-    let size: u64 = size_text.parse().map_err(|_| "Git LFS 指標大小無效")?;
+        .ok_or("Git LFS 指标大小格式无效")?;
+    let size: u64 = size_text.parse().map_err(|_| "Git LFS 指标大小无效")?;
     if size == 0 {
-        return Err("Git LFS 空檔必須使用標準空指標".into());
+        return Err("Git LFS 空档必须使用标准空指标".into());
     }
     if format!("{HEADER}oid sha256:{oid}\nsize {size}\n") != text {
-        return Err("Git LFS 指標不是可核對的標準格式".into());
+        return Err("Git LFS 指标不是可核对的标准格式".into());
     }
     Ok(Descriptor {
         oid: oid.into(),
@@ -76,27 +76,27 @@ fn regular_file(path: &Path, label: &str) -> Result<File, String> {
     let meta =
         fs::symlink_metadata(path).map_err(|_| format!("{label}不存在：{}", path.display()))?;
     if !meta.is_file() || meta.file_type().is_symlink() {
-        return Err(format!("{label}不是安全的一般檔案：{}", path.display()));
+        return Err(format!("{label}不是安全的一般文件：{}", path.display()));
     }
-    File::open(path).map_err(|_| format!("無法讀取{label}：{}", path.display()))
+    File::open(path).map_err(|_| format!("无法读取{label}：{}", path.display()))
 }
 fn checked_directory(path: &Path) -> Result<(), String> {
     match fs::symlink_metadata(path) {
         Ok(m) if m.is_dir() && !m.file_type().is_symlink() => Ok(()),
-        Ok(_) => Err(format!("Git LFS 儲存路徑不安全：{}", path.display())),
+        Ok(_) => Err(format!("Git LFS 储存路径不安全：{}", path.display())),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            fs::create_dir(path).map_err(|_| format!("無法建立 Git LFS 目錄：{}", path.display()))
+            fs::create_dir(path).map_err(|_| format!("无法建立 Git LFS 目录：{}", path.display()))
         }
-        Err(_) => Err(format!("無法檢查 Git LFS 目錄：{}", path.display())),
+        Err(_) => Err(format!("无法检查 Git LFS 目录：{}", path.display())),
     }
 }
 fn repo_path(repo: &Path) -> Result<PathBuf, String> {
-    let meta = fs::symlink_metadata(repo).map_err(|_| "Git LFS 專案版本庫不存在")?;
+    let meta = fs::symlink_metadata(repo).map_err(|_| "Git LFS 项目版本库不存在")?;
     if !meta.is_dir() || meta.file_type().is_symlink() {
-        return Err("Git LFS 版本庫路徑不安全".into());
+        return Err("Git LFS 版本库路径不安全".into());
     }
     repo.canonicalize()
-        .map_err(|_| "無法定位 Git LFS 版本庫".into())
+        .map_err(|_| "无法定位 Git LFS 版本库".into())
 }
 fn storage(repo: &Path) -> Result<PathBuf, String> {
     let repo = repo_path(repo)?;
@@ -116,7 +116,7 @@ pub fn object_path(repo: &Path, item: &Descriptor) -> Result<PathBuf, String> {
             .bytes()
             .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
     {
-        return Err("Git LFS 內容識別無效".into());
+        return Err("Git LFS 内容识别无效".into());
     }
     let repo = repo_path(repo)?;
     let mut component = repo;
@@ -124,12 +124,12 @@ pub fn object_path(repo: &Path, item: &Descriptor) -> Result<PathBuf, String> {
         component.push(name);
         match fs::symlink_metadata(&component) {
             Ok(meta) if meta.is_dir() && !meta.file_type().is_symlink() => {}
-            Ok(_) => return Err(format!("Git LFS 儲存路徑不安全：{}", component.display())),
+            Ok(_) => return Err(format!("Git LFS 储存路径不安全：{}", component.display())),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
                 // Missing parents cannot contain existing descendants; merely
                 // compute the remaining path, with no mkdir side effect.
             }
-            Err(_) => return Err(format!("無法檢查 Git LFS 目錄：{}", component.display())),
+            Err(_) => return Err(format!("无法检查 Git LFS 目录：{}", component.display())),
         }
     }
     Ok(component.join(&item.oid))
@@ -151,15 +151,15 @@ fn digest(mut input: File, mut output: Option<&mut File>) -> Result<Descriptor, 
     loop {
         let n = input
             .read(&mut buffer)
-            .map_err(|_| "讀取 Git LFS 內容失敗")?;
+            .map_err(|_| "读取 Git LFS 内容失败")?;
         if n == 0 {
             break;
         }
-        size = size.checked_add(n as u64).ok_or("Git LFS 檔案大小溢位")?;
+        size = size.checked_add(n as u64).ok_or("Git LFS 文件大小溢位")?;
         hash.update(&buffer[..n]);
         if let Some(dest) = output.as_deref_mut() {
             dest.write_all(&buffer[..n])
-                .map_err(|_| "寫入 Git LFS 內容失敗")?;
+                .map_err(|_| "写入 Git LFS 内容失败")?;
         }
     }
     Ok(Descriptor {
@@ -175,7 +175,7 @@ fn verify_item(repo: &Path, item: &Descriptor) -> Result<(), String> {
     let actual = digest(regular_file(&object, "Git LFS 原件")?, None)?;
     if actual != *item {
         return Err(format!(
-            "Git LFS 原件損壞：{}，預期 {} bytes；未用縮圖或其他圖像代替",
+            "Git LFS 原件损坏：{}，预期 {} bytes；未用缩图或其他图像代替",
             item.oid, item.size
         ));
     }
@@ -195,7 +195,7 @@ fn executable() -> Result<PathBuf, String> {
         return if path.is_file() {
             Ok(path)
         } else {
-            Err("AGENTCV_GIT_LFS 指定的執行檔不存在，未切換到其他版本".into())
+            Err("AGENTCV_GIT_LFS 指定的执行档不存在，未切换到其他版本".into())
         };
     }
     if let Some(paths) = std::env::var_os("PATH") {
@@ -220,7 +220,7 @@ fn executable() -> Result<PathBuf, String> {
         PathBuf::from("/usr/bin/git-lfs"),
     ]);
     candidates.into_iter().find(|p| p.is_file()).ok_or_else(|| {
-        "找不到 Git LFS；大型原件未保存，請配置 Git LFS 後重試（不會改存普通 Git blob）".into()
+        "找不到 Git LFS；大型原件未保存，请配置 Git LFS 后重试（不会改存普通 Git blob）".into()
     })
 }
 #[cfg(test)]
@@ -272,7 +272,7 @@ fn command(repo: &Path) -> Result<Command, String> {
     ]);
     cmd.env(
         "PATH",
-        std::env::join_paths(paths).map_err(|_| "Git LFS 執行路徑無效")?,
+        std::env::join_paths(paths).map_err(|_| "Git LFS 执行路径无效")?,
     );
     for key in ["SYSTEMROOT", "WINDIR"] {
         if let Some(value) = std::env::var_os(key) {
@@ -285,10 +285,10 @@ fn command(repo: &Path) -> Result<Command, String> {
 fn cli_output(mut command: Command, operation: &str) -> Result<Vec<u8>, String> {
     let result = command
         .output()
-        .map_err(|e| format!("{operation}無法啟動：{e}"))?;
+        .map_err(|e| format!("{operation}无法启动：{e}"))?;
     if !result.status.success() {
         return Err(format!(
-            "{operation}失敗：{}",
+            "{operation}失败：{}",
             String::from_utf8_lossy(&result.stderr)
                 .trim()
                 .chars()
@@ -297,7 +297,7 @@ fn cli_output(mut command: Command, operation: &str) -> Result<Vec<u8>, String> 
         ));
     }
     if result.stdout.len() >= 1024 {
-        return Err(format!("{operation}回傳非標準指標"));
+        return Err(format!("{operation}返回非标准指标"));
     }
     Ok(result.stdout)
 }
@@ -317,10 +317,10 @@ fn temporary(parent: &Path) -> Result<(TempFile, File), String> {
         match OpenOptions::new().write(true).create_new(true).open(&path) {
             Ok(f) => return Ok((TempFile(path), f)),
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
-            Err(_) => return Err("無法建立 Git LFS 原子寫入暫存".into()),
+            Err(_) => return Err("无法建立 Git LFS 原子写入暂存".into()),
         }
     }
-    Err("無法建立唯一 Git LFS 暫存".into())
+    Err("无法建立唯一 Git LFS 暂存".into())
 }
 /// Generate the canonical pointer with the real Git LFS CLI and write its
 /// corresponding standard local object atomically. `clean` is deliberately not
@@ -330,13 +330,13 @@ pub fn store(repo: &Path, source: &Path) -> Result<Vec<u8>, String> {
     // Hash directly rather than spawning git-lfs once for every asset in every
     // inspection. The canonical pointer and object layout remain Git LFS v1;
     // integration tests verify these with the real git-lfs CLI and fsck.
-    let expected = digest(regular_file(source, "Git LFS 來源")?, None)?;
+    let expected = digest(regular_file(source, "Git LFS 来源")?, None)?;
     let pointer = if expected.size == 0 { Vec::new() } else {
         format!("{HEADER}oid sha256:{}\nsize {}\n", expected.oid, expected.size).into_bytes()
     };
     if expected.size == 0 {
-        if digest(regular_file(&source, "Git LFS 來源")?, None)? != expected {
-            return Err("Git LFS 來源在保存期間已改變".into());
+        if digest(regular_file(&source, "Git LFS 来源")?, None)? != expected {
+            return Err("Git LFS 来源在保存期间已改变".into());
         }
         return Ok(pointer);
     }
@@ -345,13 +345,13 @@ pub fn store(repo: &Path, source: &Path) -> Result<Vec<u8>, String> {
         verify_item(repo, &expected)?;
     } else {
         let (temp, mut output) = temporary(target.parent().unwrap())?;
-        let actual = digest(regular_file(&source, "Git LFS 來源")?, Some(&mut output))?;
+        let actual = digest(regular_file(&source, "Git LFS 来源")?, Some(&mut output))?;
         if actual != expected {
-            return Err("Git LFS 來源在保存期間已改變，未建立快照".into());
+            return Err("Git LFS 来源在保存期间已改变，未建立快照".into());
         }
-        output.sync_all().map_err(|_| "Git LFS 原件同步失敗")?;
+        output.sync_all().map_err(|_| "Git LFS 原件同步失败")?;
         drop(output);
-        fs::rename(&temp.0, &target).map_err(|_| "Git LFS 原件保存失敗")?;
+        fs::rename(&temp.0, &target).map_err(|_| "Git LFS 原件保存失败")?;
     }
     verify_item(repo, &expected)?;
     Ok(pointer)
@@ -360,21 +360,21 @@ pub fn store(repo: &Path, source: &Path) -> Result<Vec<u8>, String> {
 /// request, lossy conversion, thumbnail substitute or deletion is performed.
 pub fn materialize(repo: &Path, pointer: &[u8], destination: &Path) -> Result<(), String> {
     let expected = descriptor(pointer)?;
-    let parent = destination.parent().ok_or("Git LFS 還原路徑無效")?;
-    let meta = fs::symlink_metadata(parent).map_err(|_| "Git LFS 還原目錄不存在")?;
+    let parent = destination.parent().ok_or("Git LFS 还原路径无效")?;
+    let meta = fs::symlink_metadata(parent).map_err(|_| "Git LFS 还原目录不存在")?;
     if !meta.is_dir() || meta.file_type().is_symlink() {
-        return Err("Git LFS 還原目錄不安全".into());
+        return Err("Git LFS 还原目录不安全".into());
     }
     if let Ok(meta) = fs::symlink_metadata(destination) {
         if !meta.is_file() || meta.file_type().is_symlink() {
-            return Err("Git LFS 還原目的地不安全".into());
+            return Err("Git LFS 还原目的地不安全".into());
         }
-        let actual = digest(regular_file(destination, "還原目的檔案")?, None)?;
+        let actual = digest(regular_file(destination, "还原目的文件")?, None)?;
         if actual == expected {
             verify_item(repo, &expected)?;
             return Ok(());
         }
-        return Err("Git LFS 還原目的地已有不同內容，未覆寫".into());
+        return Err("Git LFS 还原目的地已有不同内容，未覆写".into());
     }
     let (temp, mut output) = temporary(parent)?;
     let actual = if expected.size == 0 && expected.oid == EMPTY_OID {
@@ -384,11 +384,11 @@ pub fn materialize(repo: &Path, pointer: &[u8], destination: &Path) -> Result<()
         digest(regular_file(&object, "Git LFS 原件")?, Some(&mut output))?
     };
     if actual != expected {
-        return Err(format!("Git LFS 原件損壞：{}，未還原", expected.oid));
+        return Err(format!("Git LFS 原件损坏：{}，未还原", expected.oid));
     }
-    output.sync_all().map_err(|_| "Git LFS 還原內容同步失敗")?;
+    output.sync_all().map_err(|_| "Git LFS 还原内容同步失败")?;
     drop(output);
-    fs::rename(&temp.0, destination).map_err(|_| "Git LFS 原件無法原子還原")?;
+    fs::rename(&temp.0, destination).map_err(|_| "Git LFS 原件无法原子还原")?;
     Ok(())
 }
 
@@ -522,9 +522,9 @@ mod tests {
         fs::write(&object, b"corrupt").unwrap();
         assert!(materialize(&r, &pointer, &output)
             .unwrap_err()
-            .contains("損壞"));
+            .contains("损坏"));
         assert!(!output.exists());
-        assert!(store(&r, &source).unwrap_err().contains("損壞"));
+        assert!(store(&r, &source).unwrap_err().contains("损坏"));
         assert_eq!(fs::read(object).unwrap(), b"corrupt");
     }
     #[test]

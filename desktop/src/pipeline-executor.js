@@ -11,7 +11,7 @@ export class PipelineExecutor {
     if(!this.worker){
       this.worker=new Worker(new URL('./pipeline-worker.js',import.meta.url),{type:'module'});
       this.worker.onmessage=({data})=>{const job=this.jobs.get(data.id);if(!job)return;this.jobs.delete(data.id);data.error?job.reject(Error(data.error)):job.resolve(data.result);};
-      this.worker.onerror=()=>{for(const job of this.jobs.values())job.reject(Error('算子執行服務中斷，請重試'));this.jobs.clear();this.worker.terminate();this.worker=null;};
+      this.worker.onerror=()=>{for(const job of this.jobs.values())job.reject(Error('算子执行服务中断，请重试'));this.jobs.clear();this.worker.terminate();this.worker=null;};
     }
     return new Promise((resolve,reject)=>{const id=++this.sequence;this.jobs.set(id,{resolve,reject});this.worker.postMessage({action:'pipeline',id,image:{width:image.width,height:image.height,gray:image.gray,sha256:image.sha256,grayProvenance:image.grayProvenance,inputInspection:image.inputInspection},plan,options});});
   }

@@ -2,11 +2,11 @@
 export const IMAGE_RELATION_SCHEMA='agentcv-canvas-image-relation-1';
 const fail=message=>{throw Error(message)};
 export function imageRelation(board,{id,fromItemId,toItemId,label='',author='human',at=new Date().toISOString()}){
- if(typeof id!=='string'||!id.trim()||id.length>200)fail('連線識別無效');
- if(!board?.items?.some(i=>i.id===fromItemId)||!board.items.some(i=>i.id===toItemId))fail('連線兩端必須是目前畫板上的圖像');
- if(fromItemId===toItemId)fail('請選取兩張不同圖像建立關係');
- if(typeof label!=='string'||label.length>4000)fail('關係說明最多 4000 字');
- if(!['human','agent'].includes(author))fail('關係作者無效');
+ if(typeof id!=='string'||!id.trim()||id.length>200)fail('连线识别无效');
+ if(!board?.items?.some(i=>i.id===fromItemId)||!board.items.some(i=>i.id===toItemId))fail('连线两端必须是目前画板上的图像');
+ if(fromItemId===toItemId)fail('请选取两张不同图像建立关系');
+ if(typeof label!=='string'||label.length>4000)fail('关系说明最多 4000 字');
+ if(!['human','agent'].includes(author))fail('关系作者无效');
  return {schema:IMAGE_RELATION_SCHEMA,id,boardId:board.id,fromItemId,toItemId,label,author,at};
 }
 // Cache contains geometry and identifiers only, never board/assets or image bytes.
@@ -71,7 +71,7 @@ export function imageRelationScene(board,relations){
  for(const r of [...valid].sort((a,b)=>String(a.id).localeCompare(String(b.id)))){const geometry=route(router,r.fromItemId,r.toItemId);if(!geometry)continue;const center=labelCenter(geometry,router,occupied);occupied.push(center);geometryById.set(r.id,{...geometry,center});}
  const result=new Map(valid.filter(r=>geometryById.has(r.id)).map(r=>[r.id,geometryById.get(r.id)]));router.scenes.set(key,result);if(router.scenes.size>16)router.scenes.delete(router.scenes.keys().next().value);return result;
 }
-export function imageRelationLabel(relation,index,{zoom=1,selectedId=null}={}){const raw=relation.label||'說明關係';return zoom<.65&&relation.id!==selectedId?String(index+1):raw.length>18?raw.slice(0,17)+'…':raw;}
+export function imageRelationLabel(relation,index,{zoom=1,selectedId=null}={}){const raw=relation.label||'说明关系';return zoom<.65&&relation.id!==selectedId?String(index+1):raw.length>18?raw.slice(0,17)+'…':raw;}
 export function imageRelationHit(board,relations,p,tolerance=8,measureLabel=null,options={}){
  const scene=imageRelationScene(board,relations),zoom=options.zoom??8/tolerance;
  for(let index=relations.length-1;index>=0;index--){const r=relations[index],g=scene.get(r.id);if(!g)continue;const label=imageRelationLabel(r,index,{...options,zoom}),labelWidth=((measureLabel?measureLabel(label):label.length*12)+12)/zoom;

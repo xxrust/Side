@@ -52,7 +52,7 @@ test('two_boundary is available as a typed Rust pipeline template',()=>{
 });
 
 test('the existing two-boundary Python-authored node migrates to a Rust native plan without deleting its source',()=>{
- const node={id:'objects',title:'兩層邊界',code:"import cv2\nSIDES=['top']\ndef pose_from_edges(x): return x",parameters:{search:{seedLevel:65},lidPrior:{width:683,height:529},pkgPrior:{width:708,height:550},quality:{externalLevel:80,minIndependentSeparationPx:4,cornerRadius:65},decision:{pixelTolerancePx:4}}};
+ const node={id:'objects',title:'两层边界',code:"import cv2\nSIDES=['top']\ndef pose_from_edges(x): return x",parameters:{search:{seedLevel:65},lidPrior:{width:683,height:529},pkgPrior:{width:708,height:550},quality:{externalLevel:80,minIndependentSeparationPx:4,cornerRadius:65},decision:{pixelTolerancePx:4}}};
  const data={purposeScheme:{operatorGraph:{nodes:[node]}}};
  const result=migrateNativePlans(data);
  assert.equal(result.count,1);assert.equal(node.executionBackend,'rust-native');assert.equal(node.nativePlan.backend,'rust-native');assert.equal(node.nativePlan.plan.nodes[0].op,'geometry.two_boundary');assert.match(node.code,/pose_from_edges/);

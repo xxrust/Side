@@ -1,7 +1,7 @@
 //! Workpiece decisions over recorded facts. No image processing or thresholds
 //! live here: the compiled scheme supplies the same rules as the JS oracle.
 use serde_json::{json, Value};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 fn list(v: &Value) -> &[Value] {
     v.as_array().map(Vec::as_slice).unwrap_or(&[])
 }
@@ -56,14 +56,15 @@ fn label<'a>(v: &'a Value, key: &str, fallback: &'a str) -> &'a str {
         .unwrap_or(fallback)
 }
 
-fn evaluate(rule: &Value, values: &BTreeMap<String, Option<Value>>) -> Option<bool> {
+fn evaluate(rule: &Value, values: &BTreeMap<String, Option<Value>>, disabled: &BTreeSet<String>) -> Option<Option<bool>> {
     if rule.get("all").is_some() || rule.get("any").is_some() {
         let all = rule.get("all").is_some();
         let checks: Vec<_> = list(&rule[if all { "all" } else { "any" }])
             .iter()
-            .map(|r| evaluate(r, values))
+            .filter_map(|r| evaluate(r, values, disabled))
             .collect();
-        return if all {
+        if checks.is_empty() { return None; }
+        return Some(if all {
             if checks.contains(&Some(false)) {
                 Some(false)
             } else if checks.contains(&None) {
@@ -77,26 +78,27 @@ fn evaluate(rule: &Value, values: &BTreeMap<String, Option<Value>>) -> Option<bo
             None
         } else {
             Some(false)
-        };
+        });
     }
     if let Some(not) = rule.get("not") {
-        return evaluate(not, values).map(|v| !v);
+        return evaluate(not, values, disabled).map(|v| v.map(|b| !b));
     }
-    let value = values.get(text(rule, "metric"))?.as_ref()?;
+    let metric = text(rule, "metric");
+    if disabled.contains(metric) { return None; }
+    let Some(Some(value)) = values.get(metric) else { return Some(None); };
     if let Some(target) = rule.get("equals") {
-        return Some(equal(value, target));
+        return Some(Some(equal(value, target)));
     }
     if let Some(target) = rule.get("in") {
-        return Some(includes(target, value));
+        return Some(Some(includes(target, value)));
     }
-    let x = value.as_f64()?;
+    let Some(x) = value.as_f64() else { return Some(None); };
     let interval = &rule["interval"];
-    let min = interval["min"].as_f64()?;
-    let max = interval["max"].as_f64()?;
-    Some(
+    let (Some(min), Some(max)) = (interval["min"].as_f64(), interval["max"].as_f64()) else { return Some(None); };
+    Some(Some(
         (x > min || interval["includeMin"] == true && x == min)
             && (x < max || interval["includeMax"] == true && x == max),
-    )
+    ))
 }
 
 pub fn classify(spec: &Value, observations: &Value, faults: &[Value]) -> Value {
@@ -108,11 +110,18 @@ pub fn classify(spec: &Value, observations: &Value, faults: &[Value]) -> Value {
         .map(|o| (text(o, "metric"), o))
         .collect();
     let mut values = BTreeMap::new();
+    let mut disabled = BTreeSet::new();
     let mut missing = Vec::new();
     let mut decisions = Vec::new();
     for metric in list(&spec["metrics"]) {
         let id = text(metric, "id");
         let observation = input.get(id).copied();
+        if observation.is_some_and(|o| text(o, "status") == "DISABLED") {
+            disabled.insert(id.to_owned());
+            values.insert(id.to_owned(), None);
+            decisions.push(json!({"metric":id,"value":Value::Null,"status":"DISABLED","categoryIds":[]}));
+            continue;
+        }
         let reason = match observation {
             None => Some("MISSING"),
             Some(o) if matches!(text(o, "status"), "UNKNOWN" | "NOT_FOUND" | "MISSING" | "SKIPPED") => {
@@ -155,7 +164,7 @@ pub fn classify(spec: &Value, observations: &Value, faults: &[Value]) -> Value {
     }
     let all_matched: Vec<_> = list(&spec["rules"])
         .iter()
-        .filter(|r| evaluate(&r["when"], &values) == Some(true))
+        .filter(|r| evaluate(&r["when"], &values, &disabled) == Some(Some(true)))
         .collect();
     let mut defects = Vec::new();
     for rule in &all_matched {
@@ -181,6 +190,12 @@ pub fn classify(spec: &Value, observations: &Value, faults: &[Value]) -> Value {
     }
     if ids.is_empty() && spec["coverage"]["policy"] == "fallback" {
         ids.push(spec["coverage"]["fallbackCategoryId"].clone());
+    }
+    if ids.is_empty() && !disabled.is_empty() {
+        let fb = spec["missing"].get("SKIPPED").filter(|v| !v.is_null()).cloned()
+            .or_else(|| spec["coverage"].get("fallbackCategoryId").filter(|v| !v.is_null()).cloned())
+            .or_else(|| spec["missing"].get("MISSING").filter(|v| !v.is_null()).cloned());
+        if let Some(fb) = fb { ids.push(fb); }
     }
     if spec["aggregation"]["mode"] == "priority" {
         ids.sort_by_key(|id| priority(&spec["aggregation"]["priority"], id));
@@ -300,7 +315,7 @@ pub fn evidence(scheme: &Value, record: &Value, runs: &Value) -> Value {
             actual(r) && r["status"] == "SUCCEEDED" && r["execution"]["status"] != "FAULT"
         });
         add(
-            json!({"id":"fault","title":"執行故障","kind":"fault","basis":"last-valid-before-fault","note":"以下僅為故障前最後有效圖，不是本件分類結果。"}),
+            json!({"id":"fault","title":"执行故障","kind":"fault","basis":"last-valid-before-fault","note":"以下仅为故障前最后有效图，不是本件分类结果。"}),
             run.map(|r| output_refs(node(&r["schemeNodeId"]), Some(r)))
                 .unwrap_or_default(),
         );
@@ -319,7 +334,7 @@ pub fn evidence(scheme: &Value, record: &Value, runs: &Value) -> Value {
         });
         let declared = category.get("evidence");
         add(
-            json!({"id":format!("category:{}",text(result,"categoryId")),"title":category_title,"kind":"category","basis":if declared.is_some(){"declared"}else{"last-declared-result"},"note":if declared.is_some(){"方案指定的結果總覽圖"}else{"本次最後執行節點所宣告的結果圖"}}),
+            json!({"id":format!("category:{}",text(result,"categoryId")),"title":category_title,"kind":"category","basis":if declared.is_some(){"declared"}else{"last-declared-result"},"note":if declared.is_some(){"方案指定的结果总览图"}else{"本次最后执行节点所宣告的结果图"}}),
             declared.map(|v| list(v).to_vec()).unwrap_or_else(|| {
                 run.map(|r| output_refs(node(&r["schemeNodeId"]), Some(r)))
                     .unwrap_or_default()
@@ -354,13 +369,13 @@ pub fn evidence(scheme: &Value, record: &Value, runs: &Value) -> Value {
                 .collect()
         });
         add(
-            json!({"id":format!("rule:{}",text(rule,"id")),"ruleId":rule["id"],"title":label(rule,"label",label(category_fn(spec,&rule["categoryId"]),"label",text(rule,"id"))),"kind":"rule","categoryId":rule["categoryId"],"primary":rule["categoryId"]==result["categoryId"],"basis":if declared.is_some(){"declared"}else{"metric-producer"},"condition":rule["when"],"observations":observations,"note":if declared.is_some(){"命中規則指定的依據圖"}else{"沿命中規則的量測來源，顯示該節點的結果圖"}}),
+            json!({"id":format!("rule:{}",text(rule,"id")),"ruleId":rule["id"],"title":label(rule,"label",label(category_fn(spec,&rule["categoryId"]),"label",text(rule,"id"))),"kind":"rule","categoryId":rule["categoryId"],"primary":rule["categoryId"]==result["categoryId"],"basis":if declared.is_some(){"declared"}else{"metric-producer"},"condition":rule["when"],"observations":observations,"note":if declared.is_some(){"命中规则指定的依据图"}else{"沿命中规则的量测来源，显示该节点的结果图"}}),
             refs,
         );
     }
     for decision in list(&result["decisions"])
         .iter()
-        .filter(|d| d["status"] != "MEASURED")
+        .filter(|d| !matches!(text(d, "status"), "MEASURED" | "DISABLED"))
     {
         let metric = list(&spec["metrics"])
             .iter()
@@ -394,7 +409,7 @@ pub fn evidence(scheme: &Value, record: &Value, runs: &Value) -> Value {
                 .collect()
         });
         add(
-            json!({"id":format!("missing:{}",text(decision,"metric")),"metric":decision["metric"],"title":format!("{} · {}",metric.map(|m|label(m,"label",text(decision,"metric"))).unwrap_or(text(decision,"metric")),text(decision,"status")),"kind":"missing","primary":includes(&decision["categoryIds"],&result["categoryId"]),"basis":if declared.is_some(){"declared"}else{"missing-producer"},"observations":observation.map(|o|vec![o.clone()]).unwrap_or_default(),"note":"量測未取得；沿實際前提失效鏈查找證據。"}),
+            json!({"id":format!("missing:{}",text(decision,"metric")),"metric":decision["metric"],"title":format!("{} · {}",metric.map(|m|label(m,"label",text(decision,"metric"))).unwrap_or(text(decision,"metric")),text(decision,"status")),"kind":"missing","primary":includes(&decision["categoryIds"],&result["categoryId"]),"basis":if declared.is_some(){"declared"}else{"missing-producer"},"observations":observation.map(|o|vec![o.clone()]).unwrap_or_default(),"note":"量测未取得；沿实际前提失效链查找证据。"}),
             refs,
         );
     }
@@ -406,7 +421,7 @@ pub fn evidence(scheme: &Value, record: &Value, runs: &Value) -> Value {
     if list(&model["reasons"]).is_empty() {
         append_reason(
             &mut model,
-            json!({"id":format!("category:{}",text(result,"categoryId")),"title":category_title,"kind":"category","basis":if category.get("evidence").is_some(){"declared"}else{"unavailable"},"note":"本件由分類保底規則決定；沒有逐條命中依據。"}),
+            json!({"id":format!("category:{}",text(result,"categoryId")),"title":category_title,"kind":"category","basis":if category.get("evidence").is_some(){"declared"}else{"unavailable"},"note":"本件由分类保底规则决定；没有逐条命中依据。"}),
             list(&category["evidence"]).to_vec(),
             record,
             runs,
@@ -447,14 +462,16 @@ pub fn observe(scheme: &Value, session: &Value) -> Value {
     json!(list(&scheme["classificationSpec"]["metrics"]).iter().map(|metric|{
   let candidates:Vec<_>=list(&scheme["metricBindings"]).iter().filter(|b|b["metric"]==metric["id"]).map(|binding|{
    let run=runs.iter().find(|r|r["schemeNodeId"]==binding["nodeId"]);
-   let state=states.iter().find(|s|s["nodeId"]==binding["nodeId"]).and_then(|s|s["status"].as_str()).unwrap_or_else(||match run{
+   let state_entry=states.iter().find(|s|s["nodeId"]==binding["nodeId"]);
+   let state=state_entry.and_then(|s|s["status"].as_str()).unwrap_or_else(||match run{
     None=>"SKIPPED",Some(r) if r["execution"]["status"]=="FAULT"||r["status"]!="SUCCEEDED"=>"FAULT",Some(r) if r["result"]["valid"]==false&&r["result"]["code"]=="UNKNOWN"=>"UNKNOWN",Some(r) if r["result"]["valid"]==false=>"NOT_FOUND",_=>"VALID"});
+   let disabled=state=="SKIPPED"&&state_entry.and_then(|s|s["reason"].as_str())==Some("NODE_DISABLED");
    let value=lookup(run.map(|r|&r["result"]),&text(binding,"path").split('.').collect::<Vec<_>>());
    let valid=state=="VALID"&&value.as_ref().is_some_and(|v|!v.is_null());
-   let mut observation=json!({"metric":metric["id"],"value":if valid{value.as_ref().unwrap()}else{&Value::Null},"valid":valid,"status":if valid{"MEASURED"}else if state=="UNKNOWN"{"UNKNOWN"}else if state=="NOT_FOUND"{"NOT_FOUND"}else if state=="SKIPPED"{"SKIPPED"}else{"MISSING"},"nodeId":binding["nodeId"]});
+   let mut observation=json!({"metric":metric["id"],"value":if valid{value.as_ref().unwrap()}else{&Value::Null},"valid":valid,"status":if valid{"MEASURED"}else if state=="UNKNOWN"{"UNKNOWN"}else if state=="NOT_FOUND"{"NOT_FOUND"}else if disabled{"DISABLED"}else if state=="SKIPPED"{"SKIPPED"}else{"MISSING"},"nodeId":binding["nodeId"]});
    if let Some(id)=run.and_then(|r|r.get("runId")){observation["runId"]=id.clone()}observation
   }).collect();
-   candidates.iter().find(|c|c["valid"]==true).or_else(||candidates.iter().find(|c|c["status"]=="UNKNOWN")).or_else(||candidates.iter().find(|c|c["status"]=="NOT_FOUND")).or_else(||candidates.first()).cloned().unwrap_or_else(||json!({"metric":metric["id"],"status":"MISSING"}))
+   candidates.iter().find(|c|c["valid"]==true).or_else(||candidates.iter().find(|c|c["status"]=="UNKNOWN")).or_else(||candidates.iter().find(|c|c["status"]=="NOT_FOUND")).or_else(||candidates.iter().find(|c|c["status"]!="DISABLED")).or_else(||candidates.first()).cloned().unwrap_or_else(||json!({"metric":metric["id"],"status":"MISSING"}))
  }).collect::<Vec<_>>())
 }
 

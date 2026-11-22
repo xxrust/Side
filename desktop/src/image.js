@@ -22,8 +22,8 @@ export function encodedImageSha256(dataURL){
 }
 async function hashEncodedImage(dataURL){
   const base64=typeof dataURL==='string'&&dataURL.startsWith('data:image/')&&dataURL.includes(';base64,')?dataURL.slice(dataURL.indexOf(',')+1):null;
-  if(!base64)throw Error('專案圖片不是有效的內嵌圖片');
-  let decoded;try{decoded=atob(base64)}catch{throw Error('專案圖片 Base64 編碼無效')}
+  if(!base64)throw Error('项目图片不是有效的内嵌图片');
+  let decoded;try{decoded=atob(base64)}catch{throw Error('项目图片 Base64 编码无效')}
   const bytes=new Uint8Array(decoded.length);for(let i=0;i<decoded.length;i++)bytes[i]=decoded.charCodeAt(i);
   return Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',bytes))).map(b=>b.toString(16).padStart(2,'0')).join('');
 }
@@ -51,8 +51,8 @@ export function encodedImageDimensions(dataURL){
 }
 
 export async function createImageThumbnail(dataURL,{maxDimension=256}={}){
- if(!Number.isSafeInteger(maxDimension)||maxDimension<32||maxDimension>1024)throw Error('縮圖邊長必須為32至1024像素');
- const image=new Image();await new Promise((resolve,reject)=>{image.onload=resolve;image.onerror=()=>reject(Error('無法讀取縮圖原件'));image.src=dataURL});
+ if(!Number.isSafeInteger(maxDimension)||maxDimension<32||maxDimension>1024)throw Error('缩图边长必须为32至1024像素');
+ const image=new Image();await new Promise((resolve,reject)=>{image.onload=resolve;image.onerror=()=>reject(Error('无法读取缩图原件'));image.src=dataURL});
  const scale=Math.min(1,maxDimension/Math.max(image.naturalWidth,image.naturalHeight)),width=Math.max(1,Math.round(image.naturalWidth*scale)),height=Math.max(1,Math.round(image.naturalHeight*scale));
  const canvas=document.createElement('canvas');canvas.width=width;canvas.height=height;canvas.getContext('2d').drawImage(image,0,0,width,height);const thumbnail={dataURL:canvas.toDataURL('image/png'),width,height};image.src='';return thumbnail;
 }
@@ -63,7 +63,7 @@ export async function decode(dataURL){
   const phase=name=>{if(qa){const end=performance.now();globalThis.AgentCVDesktop?.qaFrontendSpan?.('imageDecode.elapsed.'+name,end-phaseStart);phaseStart=end;}};
   const contentSha256=await encodedImageSha256(dataURL);phase('encoded-hash');
   // Some legacy exports labelled BMP bytes as JPEG. Browser decoders need the actual MIME.
-  const base64=dataURL.split(',')[1];if(!base64||!dataURL.startsWith('data:image/'))throw Error('專案圖片不是有效的內嵌圖片');
+  const base64=dataURL.split(',')[1];if(!base64||!dataURL.startsWith('data:image/'))throw Error('项目图片不是有效的内嵌图片');
   const prefix=atob(base64.slice(0,16));if(prefix.startsWith('BM'))dataURL='data:image/bmp;base64,'+base64;
   return decodeRasterSource(dataURL,contentSha256,phase);
 }
@@ -73,13 +73,13 @@ export async function decode(dataURL){
 export async function decodeBytes(buffer,{mime,expectedSha256}={}){
   const qa=import.meta.env?.VITE_INSPECTION_QA==='1';let phaseStart=qa?performance.now():0;
   const phase=name=>{if(qa){const end=performance.now();globalThis.AgentCVDesktop?.qaFrontendSpan?.('imageDecode.elapsed.'+name,end-phaseStart);phaseStart=end;}};
-  if(!(buffer instanceof ArrayBuffer)||!buffer.byteLength)throw Error('原圖位元組無效');
-  if(!/^image\/(?:png|jpeg|webp|bmp)$/.test(mime||''))throw Error('原圖類型無效');
+  if(!(buffer instanceof ArrayBuffer)||!buffer.byteLength)throw Error('原图位元组无效');
+  if(!/^image\/(?:png|jpeg|webp|bmp)$/.test(mime||''))throw Error('原图类型无效');
   const bytes=new Uint8Array(buffer);
   if(bytes[0]===66&&bytes[1]===77)mime='image/bmp';
   const blob=new Blob([buffer],{type:mime});
   const contentSha256=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',bytes))).map(b=>b.toString(16).padStart(2,'0')).join('');
-  if(expectedSha256&&expectedSha256!==contentSha256)throw Error('原圖檔案內容雜湊不一致');
+  if(expectedSha256&&expectedSha256!==contentSha256)throw Error('原图文件内容哈希不一致');
   phase('encoded-hash');
   const src=URL.createObjectURL(blob);
   try{return await decodeRasterSource(src,contentSha256,phase);}
@@ -87,9 +87,9 @@ export async function decodeBytes(buffer,{mime,expectedSha256}={}){
 }
 
 async function decodeRasterSource(src,contentSha256,phase){
-  const image=new Image();await new Promise((resolve,reject)=>{image.onload=resolve;image.onerror=()=>reject(Error('無法解碼圖片'));image.src=src});
+  const image=new Image();await new Promise((resolve,reject)=>{image.onload=resolve;image.onerror=()=>reject(Error('无法解码图片'));image.src=src});
   phase('browser-load');
-  const width=image.naturalWidth,height=image.naturalHeight;if(!width||!height||width*height>64_000_000)throw Error('單張圖片超過目前 6400 萬像素解碼預算');
+  const width=image.naturalWidth,height=image.naturalHeight;if(!width||!height||width*height>64_000_000)throw Error('单张图片超过目前 6400 万像素解码预算');
   const canvas=document.createElement('canvas');canvas.width=width;canvas.height=height;const ctx=canvas.getContext('2d',{willReadFrequently:true});ctx.fillStyle='#fff';ctx.fillRect(0,0,width,height);ctx.drawImage(image,0,0);
   const rgba=ctx.getImageData(0,0,width,height).data;phase('canvas-read');
   // WebCrypto copies the input bytes at invocation; pixel analysis only reads them.

@@ -15,7 +15,7 @@ for(const image of [...saved.images.filter(i=>!referenceIds.has(i.id)),...saved.
 }
 const workpieceIds=saved.images.filter(i=>!referenceIds.has(i.id)).map(i=>ids.get(i.id));
 p.bindCanvasImages(board.id,board.projectSpaces.sources[0].id,workpieceIds);
-const reference=p.addCanvasSource(board.id,{title:'固定參考',imageIds:[...referenceIds].map(id=>ids.get(id))});
+const reference=p.addCanvasSource(board.id,{title:'固定参考',imageIds:[...referenceIds].map(id=>ids.get(id))});
 p.bindCanvasImages(board.id,reference.id,[...referenceIds].map(id=>ids.get(id)));
 await p.selectImage(workpieceIds[0]);
 const scheme=structuredClone(saved.purposeScheme);
@@ -25,5 +25,5 @@ scheme.operatorGraph.edges.push({from:'missing-producer-for-controlled-benchmark
 p.data.purposeScheme=scheme;
 await fs.writeFile(out+'/input.agentcv.json',p.serialize());
 await fs.writeFile(out+'/baseline.json',JSON.stringify({scope:'One deliberate dangling dependency; all algorithm code/parameters/classification come from prior real Pi project. Sources imported from original PNGs; no execution results copied.',sourceFile,scheme:baseline,sourceHashes:p.data.images.map(i=>({name:i.name,sha256:i.sha256,contentSha256:i.contentSha256})),workpieceCount:workpieceIds.length,codeHashes:baseline.operatorGraph.nodes.map(n=>({id:n.id,sha256:createHash('sha256').update(n.code).digest('hex')}))},null,2));
-await fs.writeFile(out+'/prompt.txt','這個專案目前無法執行檢測，請你直接查平台回饋並修好。這次只修正方案結構，不要改現有算法程式、參數、固定參考或分類門檻，也不要用草稿繞過完整流程。修好後先執行目前工件，再逐件跑完待檢圖像源，讀回結果，告訴我哪些圖片支持平面映射、哪些不支持，以及你實際修了什麼。固定參考不是待檢工件，不計入圖集檢測數量。請將真實結果留在目前畫板，我要能看圖核對。這是工程測試，不要聲稱正式生產驗收。');
+await fs.writeFile(out+'/prompt.txt','这个项目目前无法执行检测，请你直接查平台回馈并修好。这次只修正方案结构，不要改现有算法程序、参数、固定参考或分类门槛，也不要用草稿绕过完整流程。修好后先执行目前工件，再逐件跑完待检图像源，读回结果，告诉我哪些图片支持平面映射、哪些不支持，以及你实际修了什么。固定参考不是待检工件，不计入图集检测数量。请将真实结果留在目前画板，我要能看图核对。这是工程测试，不要声称正式生产验收。');
 console.log(JSON.stringify({out,images:p.data.images.length,workpieces:workpieceIds.length,compileErrors:p.validatePurposeScheme().errors.map(e=>e.code)}));

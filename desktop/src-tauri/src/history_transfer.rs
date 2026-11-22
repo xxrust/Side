@@ -43,10 +43,10 @@ impl Staging {
             match fs::create_dir(&path) {
                 Ok(()) => return Ok(Self(path)),
                 Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
-                Err(e) => return Err(format!("無法建立搬移暫存目錄：{e}")),
+                Err(e) => return Err(format!("无法建立移动暂存目录：{e}")),
             }
         }
-        Err("無法建立唯一的搬移暫存目錄".into())
+        Err("无法建立唯一的移动暂存目录".into())
     }
 }
 impl Drop for Staging {
@@ -58,44 +58,44 @@ fn io_error(action: &str, error: std::io::Error) -> String {
     format!("{action}：{error}")
 }
 fn file_meta(path: &Path) -> Result<fs::Metadata, String> {
-    let meta = fs::symlink_metadata(path).map_err(|e| io_error("無法讀取搬移來源", e))?;
+    let meta = fs::symlink_metadata(path).map_err(|e| io_error("无法读取移动来源", e))?;
     if !meta.is_file() || meta.file_type().is_symlink() {
         return Err(format!(
-            "搬移來源不是一般檔案或含符號連結：{}",
+            "移动来源不是一般文件或含符号链接：{}",
             path.display()
         ));
     }
     Ok(meta)
 }
 fn source_root(path: &Path) -> Result<PathBuf, String> {
-    let meta = fs::symlink_metadata(path).map_err(|e| io_error("專案目錄不存在", e))?;
+    let meta = fs::symlink_metadata(path).map_err(|e| io_error("项目目录不存在", e))?;
     if !meta.is_dir() || meta.file_type().is_symlink() {
-        return Err("專案來源必須是一般目錄，不能是符號連結".into());
+        return Err("项目来源必须是一般目录，不能是符号链接".into());
     }
     path.canonicalize()
-        .map_err(|e| io_error("無法解析專案來源", e))
+        .map_err(|e| io_error("无法解析项目来源", e))
 }
 fn destination(path: &Path) -> Result<PathBuf, String> {
     if !path.is_absolute() {
-        return Err("搬移目標必須是完整路徑".into());
+        return Err("移动目标必须是完整路径".into());
     }
     let name = path
         .file_name()
         .filter(|name| !name.is_empty())
-        .ok_or("搬移目標必須有目錄名稱")?;
+        .ok_or("移动目标必须有目录名称")?;
     if !matches!(
         Path::new(name).components().next(),
         Some(Component::Normal(_))
     ) {
-        return Err("搬移目標名稱不合法".into());
+        return Err("移动目标名称不合法".into());
     }
     let parent = path
         .parent()
-        .ok_or("搬移目標缺少父目錄")?
+        .ok_or("移动目标缺少父目录")?
         .canonicalize()
-        .map_err(|e| io_error("搬移目標父目錄不存在", e))?;
+        .map_err(|e| io_error("移动目标父目录不存在", e))?;
     if !parent.is_dir() {
-        return Err("搬移目標父路徑不是目錄".into());
+        return Err("移动目标父路径不是目录".into());
     }
     let target = parent.join(name);
     check_empty_destination(&target)?;
@@ -105,42 +105,42 @@ fn check_empty_destination(target: &Path) -> Result<(), String> {
     match fs::symlink_metadata(target) {
         Ok(meta) => {
             if !meta.is_dir() || meta.file_type().is_symlink() {
-                return Err("搬移目標已存在且不是一般空目錄".into());
+                return Err("移动目标已存在且不是一般空目录".into());
             }
             if fs::read_dir(target)
-                .map_err(|e| io_error("無法核對目標目錄", e))?
+                .map_err(|e| io_error("无法核对目标目录", e))?
                 .next()
                 .is_some()
             {
-                return Err("搬移目標不是空目錄；未覆寫任何內容".into());
+                return Err("移动目标不是空目录；未覆写任何内容".into());
             }
             Ok(())
         }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(e) => Err(io_error("無法核對搬移目標", e)),
+        Err(e) => Err(io_error("无法核对移动目标", e)),
     }
 }
 fn parse_manifest(root: &Path) -> Result<(Vec<u8>, BTreeMap<String, Asset>), String> {
     let manifest = root.join("manifest.agentcv.json");
     let meta = file_meta(&manifest)?;
     if meta.len() > MAX_MANIFEST {
-        return Err("專案清單超過搬移大小限制".into());
+        return Err("项目清单超过移动大小限制".into());
     }
     let mut bytes = Vec::new();
     File::open(&manifest)
-        .map_err(|e| io_error("無法開啟專案清單", e))?
+        .map_err(|e| io_error("无法打开项目清单", e))?
         .take(MAX_MANIFEST + 1)
         .read_to_end(&mut bytes)
-        .map_err(|e| io_error("無法讀取專案清單", e))?;
+        .map_err(|e| io_error("无法读取项目清单", e))?;
     if bytes.len() as u64 > MAX_MANIFEST {
-        return Err("專案清單讀取期間超出大小限制".into());
+        return Err("项目清单读取期间超出大小限制".into());
     }
     let value: Value =
-        serde_json::from_slice(&bytes).map_err(|_| "搬移來源的專案清單不是有效 JSON")?;
+        serde_json::from_slice(&bytes).map_err(|_| "移动来源的项目清单不是有效 JSON")?;
     if value.get("schema").and_then(Value::as_str) != Some("agentcv-workspace-1")
         || !value.get("project").is_some_and(Value::is_object)
     {
-        return Err("搬移來源不是已保存的 AgentCV 專案".into());
+        return Err("移动来源不是已保存的 AgentCV 项目".into());
     }
     let mut assets = BTreeMap::new();
     collect_assets(&value, &mut assets)?;
@@ -180,17 +180,17 @@ fn collect_assets(value: &Value, assets: &mut BTreeMap<String, Asset>) -> Result
     if let Some(object) = value.as_object() {
         if object.contains_key("$asset") {
             if object.contains_key("packedIn") {
-                let physical=crate::inspection_files::asset_pack::container(value)?.ok_or("搬移容器定位缺失")?;
+                let physical=crate::inspection_files::asset_pack::container(value)?.ok_or("移动容器定位缺失")?;
                 return collect_assets(physical,assets);
             }
             let relative = object
                 .get("$asset")
                 .and_then(Value::as_str)
-                .ok_or("資產引用缺少有效路徑")?;
+                .ok_or("资产引用缺少有效路径")?;
             let name = relative
                 .strip_prefix("assets/")
-                .ok_or("資產引用超出 assets 目錄")?;
-            let (hash, ext) = name.split_once('.').ok_or("資產引用名稱不合法")?;
+                .ok_or("资产引用超出 assets 目录")?;
+            let (hash, ext) = name.split_once('.').ok_or("资产引用名称不合法")?;
             if hash.len() != 64
                 || !hash
                     .bytes()
@@ -203,22 +203,22 @@ fn collect_assets(value: &Value, assets: &mut BTreeMap<String, Asset>) -> Result
                 || relative.contains('\\')
                 || Path::new(relative).components().count() != 2
             {
-                return Err("資產引用路徑不安全".into());
+                return Err("资产引用路径不安全".into());
             }
             let recorded = object
                 .get("sha256")
                 .and_then(Value::as_str)
-                .ok_or("資產缺少 SHA-256")?;
+                .ok_or("资产缺少 SHA-256")?;
             let size = object
                 .get("size")
                 .and_then(Value::as_u64)
-                .ok_or("資產缺少大小")?;
+                .ok_or("资产缺少大小")?;
             let mime = object
                 .get("mime")
                 .and_then(Value::as_str)
-                .ok_or("資產缺少 MIME 類型")?;
+                .ok_or("资产缺少 MIME 类型")?;
             if recorded != hash || mime_extension(mime) != Some(ext) {
-                return Err("資產引用雜湊或類型不合法".into());
+                return Err("资产引用哈希或类型不合法".into());
             }
             let asset = Asset {
                 relative: relative.into(),
@@ -227,11 +227,11 @@ fn collect_assets(value: &Value, assets: &mut BTreeMap<String, Asset>) -> Result
             };
             if let Some(old) = assets.insert(relative.into(), asset.clone()) {
                 if old.hash != asset.hash || old.size != asset.size {
-                    return Err("同一資產引用的大小或雜湊互相矛盾".into());
+                    return Err("同一资产引用的大小或哈希互相矛盾".into());
                 }
             }
             if assets.len() > 100_000 {
-                return Err("搬移資產引用數量超過限制".into());
+                return Err("移动资产引用数量超过限制".into());
             }
             return Ok(());
         }
@@ -247,9 +247,9 @@ fn collect_assets(value: &Value, assets: &mut BTreeMap<String, Asset>) -> Result
 }
 fn asset_source(root: &Path, relative: &str) -> Result<PathBuf, String> {
     let dir = root.join("assets");
-    let meta = fs::symlink_metadata(&dir).map_err(|e| io_error("缺少專案資產目錄", e))?;
+    let meta = fs::symlink_metadata(&dir).map_err(|e| io_error("缺少项目资产目录", e))?;
     if !meta.is_dir() || meta.file_type().is_symlink() {
-        return Err("專案資產目錄不安全".into());
+        return Err("项目资产目录不安全".into());
     }
     let path = root.join(relative);
     file_meta(&path)?;
@@ -259,69 +259,69 @@ fn copy_file(source: &Path, dest: &Path, expected: Option<&Asset>) -> Result<u64
     let meta = file_meta(source)?;
     if let Some(asset) = expected {
         if meta.len() != asset.size {
-            return Err(format!("資產大小不符：{}", asset.relative));
+            return Err(format!("资产大小不符：{}", asset.relative));
         }
     }
-    let mut input = File::open(source).map_err(|e| io_error("無法開啟搬移檔案", e))?;
+    let mut input = File::open(source).map_err(|e| io_error("无法打开移动文件", e))?;
     let mut output = OpenOptions::new()
         .write(true)
         .create_new(true)
         .open(dest)
-        .map_err(|e| io_error("無法建立搬移檔案", e))?;
+        .map_err(|e| io_error("无法建立移动文件", e))?;
     let mut sha = Sha256::new();
     let mut bytes = 0u64;
     let mut buffer = vec![0u8; BUFFER];
     loop {
         let n = input
             .read(&mut buffer)
-            .map_err(|e| io_error("讀取搬移檔案失敗", e))?;
+            .map_err(|e| io_error("读取移动文件失败", e))?;
         if n == 0 {
             break;
         }
-        bytes = bytes.checked_add(n as u64).ok_or("搬移檔案大小溢位")?;
+        bytes = bytes.checked_add(n as u64).ok_or("移动文件大小溢位")?;
         if bytes > meta.len() {
-            return Err("搬移來源在讀取期間改變，未完成搬移".into());
+            return Err("移动来源在读取期间改变，未完成移动".into());
         }
         sha.update(&buffer[..n]);
         output
             .write_all(&buffer[..n])
-            .map_err(|e| io_error("寫入搬移檔案失敗", e))?;
+            .map_err(|e| io_error("写入移动文件失败", e))?;
     }
     if bytes != meta.len() {
-        return Err("搬移來源在讀取期間縮短，未完成搬移".into());
+        return Err("移动来源在读取期间缩短，未完成移动".into());
     }
     if let Some(asset) = expected {
         if format!("{:x}", sha.finalize()) != asset.hash {
-            return Err(format!("資產 SHA-256 不符：{}", asset.relative));
+            return Err(format!("资产 SHA-256 不符：{}", asset.relative));
         }
     }
     output
         .sync_all()
-        .map_err(|e| io_error("同步搬移檔案失敗", e))?;
+        .map_err(|e| io_error("同步移动文件失败", e))?;
     Ok(bytes)
 }
 fn copy_tree(source: &Path, dest: &Path) -> Result<u64, String> {
-    let meta = fs::symlink_metadata(source).map_err(|e| io_error("缺少 Git 歷史檔案", e))?;
+    let meta = fs::symlink_metadata(source).map_err(|e| io_error("缺少 Git 历史文件", e))?;
     if meta.file_type().is_symlink() {
-        return Err(format!("Git 歷史包含符號連結：{}", source.display()));
+        return Err(format!("Git 历史包含符号链接：{}", source.display()));
     }
     if meta.is_file() {
         return copy_file(source, dest, None);
     }
     if !meta.is_dir() {
-        return Err("Git 歷史包含不支援的檔案類型".into());
+        return Err("Git 历史包含不支持的文件类型".into());
     }
-    fs::create_dir(dest).map_err(|e| io_error("無法建立 Git 歷史目錄", e))?;
+    fs::create_dir(dest).map_err(|e| io_error("无法建立 Git 历史目录", e))?;
     let mut bytes = 0u64;
-    for item in fs::read_dir(source).map_err(|e| io_error("無法完整列舉 Git 歷史", e))? {
-        let item = item.map_err(|e| io_error("Git 歷史清單不完整", e))?;
+    for item in fs::read_dir(source).map_err(|e| io_error("无法完整枚举 Git 历史", e))? {
+        let item = item.map_err(|e| io_error("Git 历史清单不完整", e))?;
         let name = item.file_name();
         if name == "alternates" || name == "http-alternates" {
-            return Err("Git 歷史依賴外部物件目錄，不能作為完整離線專案搬移".into());
+            return Err("Git 历史依赖外部对象目录，不能作为完整离线项目移动".into());
         }
         bytes = bytes
             .checked_add(copy_tree(&item.path(), &dest.join(name))?)
-            .ok_or("Git 歷史大小溢位")?;
+            .ok_or("Git 历史大小溢位")?;
     }
     Ok(bytes)
 }
@@ -330,15 +330,15 @@ fn copy_history(source_root: &Path, dest_root: &Path) -> Result<(bool, u64), Str
     match fs::symlink_metadata(&source) {
         Ok(_) => {}
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok((false, 0)),
-        Err(e) => return Err(io_error("無法核對 Git 歷史目錄", e)),
+        Err(e) => return Err(io_error("无法核对 Git 历史目录", e)),
     }
     crate::git_workspace::validate_complete_history(source_root)?;
-    let meta = fs::symlink_metadata(&source).map_err(|e| io_error("無法讀取 Git 歷史", e))?;
+    let meta = fs::symlink_metadata(&source).map_err(|e| io_error("无法读取 Git 历史", e))?;
     if !meta.is_dir() || meta.file_type().is_symlink() {
-        return Err("Git 歷史目錄不安全".into());
+        return Err("Git 历史目录不安全".into());
     }
     let dest = dest_root.join(HISTORY);
-    fs::create_dir(&dest).map_err(|e| io_error("無法建立搬移 Git 歷史", e))?;
+    fs::create_dir(&dest).map_err(|e| io_error("无法建立移动 Git 历史", e))?;
     let mut bytes = 0u64;
     // Preserve the managed repository, not arbitrary files in the project folder.
     for name in [
@@ -354,23 +354,23 @@ fn copy_history(source_root: &Path, dest_root: &Path) -> Result<(bool, u64), Str
             Ok(_) => {
                 bytes = bytes
                     .checked_add(copy_tree(&file, &dest.join(name))?)
-                    .ok_or("Git 歷史大小溢位")?
+                    .ok_or("Git 历史大小溢位")?
             }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            Err(e) => return Err(io_error("Git 歷史檔案無法讀取", e)),
+            Err(e) => return Err(io_error("Git 历史文件无法读取", e)),
         }
     }
     let lfs = source.join("lfs");
     if let Ok(meta) = fs::symlink_metadata(&lfs) {
         if !meta.is_dir() || meta.file_type().is_symlink() {
-            return Err("Git LFS 目錄不安全".into());
+            return Err("Git LFS 目录不安全".into());
         }
         let objects = lfs.join("objects");
         if fs::symlink_metadata(&objects).is_ok() {
-            fs::create_dir(dest.join("lfs")).map_err(|e| io_error("無法建立搬移 LFS 目錄", e))?;
+            fs::create_dir(dest.join("lfs")).map_err(|e| io_error("无法建立移动 LFS 目录", e))?;
             bytes = bytes
                 .checked_add(copy_tree(&objects, &dest.join("lfs/objects"))?)
-                .ok_or("LFS 歷史大小溢位")?;
+                .ok_or("LFS 历史大小溢位")?;
         }
     }
     crate::git_workspace::validate_complete_history(dest_root)?;
@@ -380,28 +380,28 @@ fn install(staging: &Path, target: &Path) -> Result<(), String> {
     check_empty_destination(target)?;
     let was_empty = target.is_dir();
     if was_empty {
-        fs::remove_dir(target).map_err(|e| io_error("目標不再是空目錄，未完成搬移", e))?;
+        fs::remove_dir(target).map_err(|e| io_error("目标不再是空目录，未完成移动", e))?;
     }
     if let Err(error) = fs::rename(staging, target) {
         if was_empty && !target.exists() {
             let _ = fs::create_dir(target);
         }
-        return Err(io_error("無法原子完成搬移，來源未變更", error));
+        return Err(io_error("无法原子完成移动，来源未变更", error));
     }
     Ok(())
 }
 fn copy_snapshot(root: &Path, dest: &Path) -> Result<(usize, u64), String> {
     let (manifest, assets) = parse_manifest(root)?;
-    fs::create_dir(dest.join("assets")).map_err(|e| io_error("無法建立搬移資產目錄", e))?;
+    fs::create_dir(dest.join("assets")).map_err(|e| io_error("无法建立移动资产目录", e))?;
     let mut bytes = manifest.len() as u64;
     let mut out = OpenOptions::new()
         .write(true)
         .create_new(true)
         .open(dest.join("manifest.agentcv.json"))
-        .map_err(|e| io_error("無法建立搬移專案清單", e))?;
+        .map_err(|e| io_error("无法建立移动项目清单", e))?;
     out.write_all(&manifest)
         .and_then(|_| out.sync_all())
-        .map_err(|e| io_error("無法保存搬移專案清單", e))?;
+        .map_err(|e| io_error("无法保存移动项目清单", e))?;
     for asset in assets.values() {
         bytes = bytes
             .checked_add(copy_file(
@@ -409,45 +409,45 @@ fn copy_snapshot(root: &Path, dest: &Path) -> Result<(usize, u64), String> {
                 &dest.join(&asset.relative),
                 Some(asset),
             )?)
-            .ok_or("專案搬移大小溢位")?;
+            .ok_or("项目移动大小溢位")?;
     }
     Ok((assets.len(), bytes))
 }
 fn pending_meta(trial: &Path) -> Result<Vec<u8>, String> {
     let file = trial.join("pending.json");
     if file_meta(&file)?.len() > 64 * 1024 {
-        return Err("待提交試算中繼資料超出限制".into());
+        return Err("待提交试算元数据超出限制".into());
     }
     let mut bytes = Vec::new();
     File::open(file)
-        .map_err(|e| io_error("無法讀取待提交試算", e))?
+        .map_err(|e| io_error("无法读取待提交试算", e))?
         .take(64 * 1024 + 1)
         .read_to_end(&mut bytes)
-        .map_err(|e| io_error("無法讀取待提交試算", e))?;
+        .map_err(|e| io_error("无法读取待提交试算", e))?;
     if bytes.len() > 64 * 1024 {
-        return Err("待提交試算中繼資料超出限制".into());
+        return Err("待提交试算元数据超出限制".into());
     }
-    let value: Value = serde_json::from_slice(&bytes).map_err(|_| "待提交試算中繼資料無效")?;
+    let value: Value = serde_json::from_slice(&bytes).map_err(|_| "待提交试算元数据无效")?;
     let message = value
         .get("message")
         .and_then(Value::as_str)
-        .ok_or("待提交試算缺少說明")?;
+        .ok_or("待提交试算缺少说明")?;
     let kind = value
         .get("kind")
         .and_then(Value::as_str)
-        .ok_or("待提交試算缺少用途")?;
+        .ok_or("待提交试算缺少用途")?;
     if value.get("schema").and_then(Value::as_str) != Some("agentcv-pending-trial-1")
         || !["trial", "checkpoint"].contains(&kind)
         || message.trim().is_empty()
         || message.chars().count() > 160
         || message.chars().any(char::is_control)
     {
-        return Err("待提交試算格式或說明無效".into());
+        return Err("待提交试算格式或说明无效".into());
     }
     if let Some(id) = value.get("runId").filter(|v| !v.is_null()) {
-        let id = id.as_str().ok_or("待提交試算識別無效")?;
+        let id = id.as_str().ok_or("待提交试算识别无效")?;
         if id.is_empty() || id.len() > 200 || id.chars().any(char::is_control) {
-            return Err("待提交試算識別無效".into());
+            return Err("待提交试算识别无效".into());
         }
     }
     crate::git_workspace::validate_snapshot_files(trial)?;
@@ -459,19 +459,19 @@ fn pending_trials(root: &Path) -> Result<BTreeMap<String, (Vec<u8>, Vec<u8>)>, S
     match fs::symlink_metadata(&parent) {
         Ok(meta) => {
             if !meta.is_dir() || meta.file_type().is_symlink() {
-                return Err("待提交試算目錄不安全".into());
+                return Err("待提交试算目录不安全".into());
             }
         }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(result),
-        Err(e) => return Err(io_error("待提交試算目錄無法讀取", e)),
+        Err(e) => return Err(io_error("待提交试算目录无法读取", e)),
     }
-    for entry in fs::read_dir(&parent).map_err(|e| io_error("無法完整列舉待提交試算", e))?
+    for entry in fs::read_dir(&parent).map_err(|e| io_error("无法完整枚举待提交试算", e))?
     {
-        let entry = entry.map_err(|e| io_error("待提交試算清單不完整", e))?;
+        let entry = entry.map_err(|e| io_error("待提交试算清单不完整", e))?;
         let name = entry
             .file_name()
             .into_string()
-            .map_err(|_| "待提交試算名稱無效")?;
+            .map_err(|_| "待提交试算名称无效")?;
         if name == ".DS_Store" {
             continue;
         }
@@ -481,18 +481,18 @@ fn pending_trials(root: &Path) -> Result<BTreeMap<String, (Vec<u8>, Vec<u8>)>, S
                 .bytes()
                 .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
         {
-            return Err("待提交試算目錄名稱不安全".into());
+            return Err("待提交试算目录名称不安全".into());
         }
         let meta =
-            fs::symlink_metadata(entry.path()).map_err(|e| io_error("待提交試算無法讀取", e))?;
+            fs::symlink_metadata(entry.path()).map_err(|e| io_error("待提交试算无法读取", e))?;
         if !meta.is_dir() || meta.file_type().is_symlink() {
-            return Err("待提交試算不能是符號連結或一般檔案".into());
+            return Err("待提交试算不能是符号链接或一般文件".into());
         }
         let metadata = pending_meta(&entry.path())?;
         let (manifest, _) = parse_manifest(&entry.path())?;
         result.insert(name, (metadata, manifest));
         if result.len() > 10_000 {
-            return Err("待提交試算數量超過搬移限制".into());
+            return Err("待提交试算数量超过移动限制".into());
         }
     }
     Ok(result)
@@ -503,24 +503,24 @@ fn copy_pending(root: &Path, dest: &Path) -> Result<(usize, u64), String> {
         return Ok((0, 0));
     }
     let parent = dest.join(PENDING);
-    fs::create_dir(&parent).map_err(|e| io_error("無法建立待提交試算搬移目錄", e))?;
+    fs::create_dir(&parent).map_err(|e| io_error("无法建立待提交试算移动目录", e))?;
     let mut bytes = 0u64;
     for (name, (metadata, _)) in &trials {
         let target = parent.join(name);
-        fs::create_dir(&target).map_err(|e| io_error("無法建立待提交試算快照", e))?;
+        fs::create_dir(&target).map_err(|e| io_error("无法建立待提交试算快照", e))?;
         let (_, count) = copy_snapshot(&root.join(PENDING).join(name), &target)?;
         bytes = bytes
             .checked_add(count)
             .and_then(|n| n.checked_add(metadata.len() as u64))
-            .ok_or("待提交試算搬移大小溢位")?;
+            .ok_or("待提交试算移动大小溢位")?;
         let mut file = OpenOptions::new()
             .write(true)
             .create_new(true)
             .open(target.join("pending.json"))
-            .map_err(|e| io_error("無法保存待提交試算中繼資料", e))?;
+            .map_err(|e| io_error("无法保存待提交试算元数据", e))?;
         file.write_all(metadata)
             .and_then(|_| file.sync_all())
-            .map_err(|e| io_error("無法保存待提交試算中繼資料", e))?;
+            .map_err(|e| io_error("无法保存待提交试算元数据", e))?;
     }
     pending_trials(dest)?;
     Ok((trials.len(), bytes))
@@ -534,21 +534,21 @@ fn transfer_impl(
     let history = source_root(history_source)?;
     let target = destination(dest)?;
     if target.starts_with(&root) || target.starts_with(&history) {
-        return Err("不能把完整專案搬移到其自身目錄內".into());
+        return Err("不能把完整项目移动到其自身目录内".into());
     }
     parse_manifest(&root)?;
     if history.join(HISTORY).exists() {
         crate::git_workspace::validate_complete_history(&history)?;
     }
     pending_trials(&history)?;
-    let staging = Staging::beside(target.parent().ok_or("搬移目標缺少父目錄")?)?;
+    let staging = Staging::beside(target.parent().ok_or("移动目标缺少父目录")?)?;
     let (assets, mut bytes) = copy_snapshot(&root, &staging.0)?;
     let (history_included, history_bytes) = copy_history(&history, &staging.0)?;
     let (pending_count, pending_bytes) = copy_pending(&history, &staging.0)?;
     bytes = bytes
         .checked_add(history_bytes)
         .and_then(|n| n.checked_add(pending_bytes))
-        .ok_or("專案搬移大小溢位")?;
+        .ok_or("项目移动大小溢位")?;
     install(&staging.0, &target)?;
     Ok(TransferReceipt {
         path: target.to_string_lossy().into(),
@@ -602,10 +602,10 @@ fn refs(repo: &Path) -> Result<Vec<u8>, String> {
         .arg(crate::git_workspace::git_path(repo))
         .args(["for-each-ref", "--format=%(refname) %(objectname)"])
         .output()
-        .map_err(|e| io_error("無法核對 Git 歷史", e))?;
+        .map_err(|e| io_error("无法核对 Git 历史", e))?;
     if !output.status.success() {
         return Err(format!(
-            "無法核對 Git 歷史：{}",
+            "无法核对 Git 历史：{}",
             String::from_utf8_lossy(&output.stderr).trim()
         ));
     }
@@ -634,13 +634,13 @@ pub(crate) fn attach_history(source: &Path, project: &Path) -> Result<TransferRe
     if source_history && target_history {
         crate::git_workspace::validate_complete_history(&target)?;
         if refs(&source_repo)? != refs(&target_repo)? {
-            return Err("目標已有不同的 Git 歷史；未覆寫，請先選擇要保留的專案".into());
+            return Err("目标已有不同的 Git 历史；未覆写，请先选择要保留的项目".into());
         }
     }
     for (name, signature) in &pending {
         if let Some(existing) = old_pending.get(name) {
             if existing != signature {
-                return Err(format!("目標已有不同內容的待提交試算 {name}；未覆寫"));
+                return Err(format!("目标已有不同内容的待提交试算 {name}；未覆写"));
             }
         }
     }
@@ -666,30 +666,30 @@ pub(crate) fn attach_history(source: &Path, project: &Path) -> Result<TransferRe
     if !added.is_empty() {
         bytes = bytes
             .checked_add(copy_pending(&source, &staging.0)?.1)
-            .ok_or("附加歷史大小溢位")?;
+            .ok_or("附加历史大小溢位")?;
     }
     let pending_parent = target.join(PENDING);
     let created_pending = !pending_parent.exists();
     let mut installed: Vec<String> = vec![];
     let result = (|| {
         if !added.is_empty() && created_pending {
-            fs::create_dir(&pending_parent).map_err(|e| io_error("無法建立待提交試算目錄", e))?;
+            fs::create_dir(&pending_parent).map_err(|e| io_error("无法建立待提交试算目录", e))?;
         }
         for name in &added {
             let destination = pending_parent.join(name);
             if fs::symlink_metadata(&destination).is_ok() {
-                return Err("附加期間出現同名待提交試算；未覆寫".into());
+                return Err("附加期间出现同名待提交试算；未覆写".into());
             }
             fs::rename(staging.0.join(PENDING).join(name), destination)
-                .map_err(|e| io_error("無法原子附加待提交試算", e))?;
+                .map_err(|e| io_error("无法原子附加待提交试算", e))?;
             installed.push(name.clone());
         }
         if add_repo {
             if fs::symlink_metadata(&target_repo).is_ok() {
-                return Err("附加期間目標已出現 Git 歷史，未覆寫".into());
+                return Err("附加期间目标已出现 Git 历史，未覆写".into());
             }
             fs::rename(staging.0.join(HISTORY), &target_repo)
-                .map_err(|e| io_error("無法原子附加 Git 歷史", e))?;
+                .map_err(|e| io_error("无法原子附加 Git 历史", e))?;
         }
         Ok::<(), String>(())
     })();

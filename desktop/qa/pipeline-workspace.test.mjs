@@ -21,7 +21,7 @@ async function workspace(fixtures = [image()]) {
 const near = (actual, expected, tolerance = 2) => assert.ok(Math.abs(actual - expected) <= tolerance, `${actual} should be near ${expected}`);
 
 test('Agent context keeps numerical geometry while dense supports remain in the visual evidence', async () => {
-  const { w } = await workspace();w.createPipeline({task:'annulus',goal:'量測雙圓'});await w.runPipelineImage();
+  const { w } = await workspace();w.createPipeline({task:'annulus',goal:'量测双圆'});await w.runPipelineImage();
   const full=w.image.pipelineResult;assert.ok(full.measurements.outerCircle.supportPoints.length>24);
   const context=w.pipelineContext();assert.ok(context.pipelineResult.measurements.outerCircle.radius>0);
   assert.equal(context.pipelineResult.measurements.outerCircle.supportPoints,undefined);
@@ -31,19 +31,19 @@ test('Agent context keeps numerical geometry while dense supports remain in the 
 });
 
 test('evidence is paged by current node, identifies the coordinate system, and refuses stale or prototype paths', async()=>{
-  const {w}=await workspace();w.createPipeline({task:'annulus',goal:'圓環'});await w.runPipelineImage();
+  const {w}=await workspace();w.createPipeline({task:'annulus',goal:'圆环'});await w.runPipelineImage();
   const manifest=w.readPipelineEvidence({node_id:'features'});assert.ok(manifest.available.evidence.keys.length);assert.equal(manifest.coordinateSystem.angleZero,'+x（向右）');
   const first=w.readPipelineEvidence({node_id:'features',path:'summary.measurements.outerCircle.residuals',limit:3});
   assert.equal(first.data.length,3);assert.ok(first.total>3);assert.equal(first.nextOffset,3);assert.ok(Number.isFinite(first.data[0].radialResidual));
   const second=w.readPipelineEvidence({node_id:'features',path:'summary.measurements.outerCircle.residuals',offset:3,limit:3});assert.notDeepEqual(second.data,first.data);
   assert.throws(()=>w.readPipelineEvidence({node_id:'features',path:'evidence.__proto__'}),/不存在/);
-  w.updatePipelineParameters('features',{maxResidualPx:2});assert.throws(()=>w.readPipelineEvidence({node_id:'features'}),/重新試跑/);
+  w.updatePipelineParameters('features',{maxResidualPx:2});assert.throws(()=>w.readPipelineEvidence({node_id:'features'}),/重新试跑/);
 });
 
 test('editing one parameter preserves the setting origin of unchanged Agent proposals',async()=>{
  const {w}=await workspace();
- const draft=createPipelinePlan({task:'annulus',parameters:{features:{maxResidualPx:2,maxRelativeResidual:.03}}}),reasons={grayscale:'先核對原始強度表示並保留完整解析度；此測試的單通道輸入不需要重新套用 RGB 權重。',segment:'以真實亮度分佈試算前景遮罩，需核對遮罩與極性；不把類間變異最大稱為分割準確。',components:'以唯一合格前景區取得外緣與封閉內孔，多候選時停止，不能默認挑最大區域。',features:'本例具有內外圓輪廓的假設，分別核對圓擬合殘差與角向支持；圓模型不成立時保留 UNKNOWN。',rules:'只比較明確提供的規則；本測試未提供製造公差，所以不根據量測值猜測品質標準。'};
- draft.provenance={source:'agent'};for(const node of draft.nodes){node.parameterSources=Object.fromEntries(Object.keys(node.params).map(name=>[name,'agent-proposal']));node.justification={tool:{reason:reasons[node.id],expectedEvidence:[{kind:'artifact',type:'evidence'}]},parameters:Object.keys(OPERATOR_REGISTRY[node.op].params).map(name=>({name,source:Object.hasOwn(node.params,name)?'agent-proposal':name==='componentId'?'not-supplied':name==='threshold'?'data-derived':'operator-default',reason:`本案 ${name} 依所提設定或明確預設使用，須檢查當次實值及來源；未比較其他值，不宣稱最佳或製造公差。`,verification:{kind:'execution-status',allowed:['OK']}})),boundaries:[{condition:node.id==='features'?'外緣必須符合實際圓擬合 RMS 門檻，圓模型不成立時不可交付可靠圓直徑。':'本步需有真實有效輸入及當次完成記錄，上游失敗或區域不唯一時保留 UNKNOWN。',check:node.id==='features'?{kind:'gate',id:'annulus.outer.rms'}:{kind:'execution-status',allowed:['OK']},onFailure:'UNKNOWN'}]}}
+ const draft=createPipelinePlan({task:'annulus',parameters:{features:{maxResidualPx:2,maxRelativeResidual:.03}}}),reasons={grayscale:'先核对原始强度表示并保留完整解析度；此测试的单通道输入不需要重新套用 RGB 权重。',segment:'以真实亮度分布试算前景遮罩，需核对遮罩与极性；不把类间变异最大称为分割准确。',components:'以唯一合格前景区取得外缘与封闭内孔，多候选时停止，不能默认挑最大区域。',features:'本例具有内外圆轮廓的假设，分别核对圆拟合残差与角向支持；圆模型不成立时保留 UNKNOWN。',rules:'只比较明确提供的规则；本测试未提供制造公差，所以不根据量测值猜测品质标准。'};
+ draft.provenance={source:'agent'};for(const node of draft.nodes){node.parameterSources=Object.fromEntries(Object.keys(node.params).map(name=>[name,'agent-proposal']));node.justification={tool:{reason:reasons[node.id],expectedEvidence:[{kind:'artifact',type:'evidence'}]},parameters:Object.keys(OPERATOR_REGISTRY[node.op].params).map(name=>({name,source:Object.hasOwn(node.params,name)?'agent-proposal':name==='componentId'?'not-supplied':name==='threshold'?'data-derived':'operator-default',reason:`本案 ${name} 依所提设置或明确默认使用，须检查当次实值及来源；未比较其他值，不宣称最佳或制造公差。`,verification:{kind:'execution-status',allowed:['OK']}})),boundaries:[{condition:node.id==='features'?'外缘必须符合实际圆拟合 RMS 门槛，圆模型不成立时不可交付可靠圆直径。':'本步需有真实有效输入及当次完成记录，上游失败或区域不唯一时保留 UNKNOWN。',check:node.id==='features'?{kind:'gate',id:'annulus.outer.rms'}:{kind:'execution-status',allowed:['OK']},onFailure:'UNKNOWN'}]}}
  w.createPipeline(draft,{source:'agent'});
  w.updatePipelineParameters('features',{maxResidualPx:3,maxRelativeResidual:.03});
  const configured=w.workflow.pipelinePlan.nodes.find(n=>n.id==='features');
@@ -53,7 +53,7 @@ test('editing one parameter preserves the setting origin of unchanged Agent prop
  const saved=JSON.parse(w.serialize());assert.deepEqual(saved.images[0].pipelineResult.nodes.find(n=>n.id==='features').decision,node.decision);
  const manifest=w.readPipelineEvidence({node_id:'features'});assert.ok(manifest.available.decision.keys.includes('parameterChoices'));
  const decision=w.readPipelineEvidence({node_id:'features',path:'decision.parameterChoices',limit:1});assert.equal(decision.data.length,1);assert.ok(decision.total>1);
- w.updatePipelineParameters('features',{maxResidualPx:4,maxRelativeResidual:.03});assert.throws(()=>w.readPipelineEvidence({node_id:'features',path:'decision'}),/重新試跑/);
+ w.updatePipelineParameters('features',{maxResidualPx:4,maxRelativeResidual:.03});assert.throws(()=>w.readPipelineEvidence({node_id:'features',path:'decision'}),/重新试跑/);
 });
 
 test('pipeline measurement needs no check, taught ROI or tolerance and retains pixel values with SPEC_MISSING', async () => {
@@ -153,7 +153,7 @@ test('in-flight parameter mutation discards the late result without overwriting 
   assert.equal(typeof release, 'function');
   w.updatePipelineParameters('features', { maxResidualPx: 1.25 });
   await release();
-  await assert.rejects(pending, /丟棄/);
+  await assert.rejects(pending, /丢弃/);
   assert.equal(w.image.pipelineResult, undefined);
   assert.equal(w.workflow.pipelinePlan.status, 'DRAFT');
 });
@@ -166,7 +166,7 @@ test('in-flight source-identity mutation also discards the late result', async (
   const pending = w.runPipelineImage();
   w.image.sha256 = 'new-source-identity';
   await release();
-  await assert.rejects(pending, /丟棄/);
+  await assert.rejects(pending, /丢弃/);
   assert.equal(w.image.pipelineResult, undefined);
 });
 
@@ -192,7 +192,7 @@ test('in-flight pixel edits discard results computed from the earlier pixel snap
   const pending = w.runPipelineImage(), raster = w.pixels.get(w.image.id);
   raster.gray[140 * raster.width + 205] = 22;
   await release();
-  await assert.rejects(pending, /丟棄/);
+  await assert.rejects(pending, /丢弃/);
   assert.equal(w.image.pipelineResult, undefined);
 });
 

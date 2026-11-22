@@ -79,7 +79,7 @@ impl Archive {
   if state.closed{return Err("ARCHIVE_CLOSED".into());}
   // Completed receipts also remain bounded until the consumer acknowledges
   // their durable references. Reaching either limit applies explicit backpressure.
-  if state.entries.len()>=self.shared.policy.max_items||state.bytes.saturating_add(payload.bytes)>self.shared.policy.max_bytes{return Err("ARCHIVE_BACKPRESSURE: 歸檔佇列已滿，請等待歸檔或處理失敗記錄".into());}
+  if state.entries.len()>=self.shared.policy.max_items||state.bytes.saturating_add(payload.bytes)>self.shared.policy.max_bytes{return Err("ARCHIVE_BACKPRESSURE: 归档伫列已满，请等待归档或处理失败记录".into());}
   state.sequence+=1;let id=state.sequence;let identity=payload.identity();let bytes=payload.bytes;
   state.entries.insert(id,Entry{payload:Some(Arc::new(payload)),identity:identity.clone(),bytes,queued:Instant::now(),status:"PENDING",error:None,receipt:None,wait_ms:0.,write_ms:0.,batch:0,batch_size:0});
   state.bytes+=bytes;state.pending.push_back(id);self.shared.changed.notify_all();
@@ -107,7 +107,7 @@ impl Archive {
   let deadline=Instant::now()+timeout;let mut state=self.shared.state.lock().map_err(|e|e.to_string())?;
   state.flush=true;self.shared.changed.notify_all();
   loop {
-   if state.entries.values().any(|e|e.status=="FAILED"){return Err("ARCHIVE_WRITE_FAILED: 待歸檔資料仍保留，請重試".into());}
+   if state.entries.values().any(|e|e.status=="FAILED"){return Err("ARCHIVE_WRITE_FAILED: 待归档资料仍保留，请重试".into());}
    if !state.entries.values().any(|e|matches!(e.status,"PENDING"|"WRITING")){drop(state);return self.status();}
    let remaining=deadline.saturating_duration_since(Instant::now());if remaining.is_zero(){return Err("ARCHIVE_DRAIN_TIMEOUT".into());}
    state=self.shared.changed.wait_timeout(state,remaining).map_err(|e|e.to_string())?.0;

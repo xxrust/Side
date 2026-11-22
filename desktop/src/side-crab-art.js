@@ -1,6 +1,6 @@
 // A small, code-native companion derived from the Sideways AI crab identity.
 // Existing gaze, feeding and reduced-motion behavior belongs to ReferenceEater.
-export const sideCrabSVG=`<svg viewBox="0 0 360 330" role="img" aria-label="橫著走的螃蟹，正在等你加入工件資料">
+export const sideCrabSVG=`<svg viewBox="0 0 360 330" role="img" aria-label="横着走的螃蟹，正在等你加入工件资料">
  <ellipse class="re-shadow" cx="180" cy="286" rx="90" ry="10" fill="#869d77" opacity=".18"/>
  <g class="re-float"><g class="look"><g class="re-body">
   <g fill="none" stroke="#c35c3e" stroke-width="13" stroke-linecap="round">

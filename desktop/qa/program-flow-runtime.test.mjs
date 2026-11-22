@@ -14,22 +14,22 @@ test('real Python trace builds branch graph and reverse-resolves actual PNG to i
  try{
   const bytes=await fs.readFile(path.join(root,'../research/opencv-traditional-10-2026-10-25/assets/stuff.jpg'));
   const runId=randomUUID(),sourceBinding={images:[{imageId:'opencv-stuff',imageSha256:'bound-source'}]},request={runId,title:'OpenCV sample graph',sourceBinding,parameters:{},images:[{id:'opencv-stuff',name:'stuff.jpg',dataUrl:'data:image/jpeg;base64,'+bytes.toString('base64')}],code:`
-with procedure('inspect', '檢查真實原圖') as p:
+with procedure('inspect', '检查真实原图') as p:
     with step('segment', 'Otsu分割', inputs={'original': image_records[0]['id']}) as s:
         threshold, mask = cv2.threshold(gray, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
         s.set_output('threshold', float(threshold))
         save_image('mask', mask)
-    with step('components', '連通區', depends_on=['segment']) as s:
+    with step('components', '连通区', depends_on=['segment']) as s:
         count, labels = cv2.connectedComponents(mask, connectivity=8)
         s.set_output('components', int(count))
         s.set_judgement('UNKNOWN')
         save_json('counts', {'count':int(count)})
-    with step('edges', '邊緣診斷', depends_on=['segment']) as s:
+    with step('edges', '边缘诊断', depends_on=['segment']) as s:
         edges = cv2.Canny(image, 40, 120)
         s.set_output('edgePixels', int(np.count_nonzero(edges)))
         save_image('edges', edges)
     run_step('alternate', lambda s: save_image('not-created', image), when=False, depends_on=['components'])
-result = {'purpose':'圖像執行追溯，不是工件正式判定'}
+result = {'purpose':'图像执行追溯，不是工件正式判定'}
 `};
   const requestPath=path.join(directory,'request.json');await fs.writeFile(requestPath,JSON.stringify(request));
   const child=spawn(path.join(root,'runtime/python/bin/python3'),[path.join(root,'scripts/cv-runtime.py'),'--run',requestPath,directory],{cwd:directory,env:{PATH:'/usr/bin:/bin',PYTHONDONTWRITEBYTECODE:'1',OPENBLAS_NUM_THREADS:'1',OMP_NUM_THREADS:'1'}});

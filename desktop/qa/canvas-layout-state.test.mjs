@@ -22,7 +22,7 @@ test('batch layout moves only x/y in one commit and one undo while preserving in
 test('stale, duplicate, missing, nonfinite and extra-field placements reject the entire batch atomically',()=>{
  const h=setup(),{p,boardId,firstId}=h,before=checkpoint(p),revision=board(h).revision;
  for(const placements of [[{id:firstId,x:10,y:10},{id:'missing',x:20,y:20}],[{id:firstId,x:10,y:10},{id:firstId,x:20,y:20}],[{id:firstId,x:NaN,y:20}],[{id:firstId,x:20,y:Infinity}],[{id:firstId,x:20,y:20,width:30}],[{id:firstId,x:20}],[{id:firstId,itemId:'wrong',x:20,y:20}]]){assert.throws(()=>p.applyInquiryLayout(boardId,placements));unchanged(p,before);}
- assert.throws(()=>p.applyInquiryLayout(boardId,[{id:firstId,x:40,y:40}],{expectedRevision:revision-1}),/已變更/);unchanged(p,before);
+ assert.throws(()=>p.applyInquiryLayout(boardId,[{id:firstId,x:40,y:40}],{expectedRevision:revision-1}),/已变更/);unchanged(p,before);
  p.applyInquiryLayout(boardId,[]);unchanged(p,before);p.applyInquiryLayout(boardId,board(h).items.map(({id,x,y})=>({id,x,y})));unchanged(p,before);
 });
 test('pinned items never move in batch, agent only moves its own unpinned items, and human can release pins',()=>{
@@ -32,7 +32,7 @@ test('pinned items never move in batch, agent only moves its own unpinned items,
  assert.throws(()=>p.applyInquiryLayout(boardId,[{id:firstId,x:10,y:10}],{actor:'agent'}),/固定/);unchanged(p,before);
  const result=p.applyInquiryLayout(boardId,[{id:firstId,x:first.x,y:first.y},{id:secondId,x:800,y:80}],{actor:'agent'});assert.equal(result.items[1].x,800);assert.deepEqual(board(h).items[0],first);
  p.setInquiryItemPinned(boardId,firstId,false);const unpinned=checkpoint(p);assert.throws(()=>p.applyInquiryLayout(boardId,[{id:firstId,x:20,y:20}],{actor:'agent'}),/不可修改/);unchanged(p,unpinned);
- p.setInquiryItemPinned(boardId,secondId,true);const pinned=checkpoint(p);assert.throws(()=>p.updateInquiryItem(boardId,secondId,{x:100},{actor:'agent'}),/固定/);assert.throws(()=>p.setInquiryItemPinned(boardId,secondId,false,{actor:'agent'}),/工程師/);unchanged(p,pinned);assert.deepEqual(captureBoardIntent(p,{boardId}),intent);
+ p.setInquiryItemPinned(boardId,secondId,true);const pinned=checkpoint(p);assert.throws(()=>p.updateInquiryItem(boardId,secondId,{x:100},{actor:'agent'}),/固定/);assert.throws(()=>p.setInquiryItemPinned(boardId,secondId,false,{actor:'agent'}),/工程师/);unchanged(p,pinned);assert.deepEqual(captureBoardIntent(p,{boardId}),intent);
 });
 test('human actual moves or resizes pin the item while no-op edits and other fields leave pin state alone',()=>{
  const h=setup(),{p,boardId,firstId,secondId}=h;const first=board(h).items[0];p.updateInquiryItem(boardId,firstId,{x:first.x,y:first.y});assert.equal(board(h).items[0].layout,undefined);

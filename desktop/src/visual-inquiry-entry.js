@@ -1,10 +1,10 @@
 // All visual surfaces share this entry; the image is captured when the menu opens.
 export function installVisualInquiryEntry({sources,view,onError,roiAvailable=()=>false}){
  const menu=document.getElementById('contextMenu'),legacy=[...menu.children],button=document.createElement('button');
- button.id='contextVisualInquiry';button.textContent='▧ 引用與問詢';menu.prepend(button);let pending=null;
- const add=document.createElement('button');add.id='contextAddVisualImage';add.textContent='＋ 加入目前問詢畫板';button.after(add);
+ button.id='contextVisualInquiry';button.textContent='▧ 引用与问询';menu.prepend(button);let pending=null;
+ const add=document.createElement('button');add.id='contextAddVisualImage';add.textContent='＋ 加入目前问询画板';button.after(add);
  const hide=()=>{menu.hidden=true};
- const open=async()=>{try{const reference=await pending;if(!reference)throw Error('這裡尚無可引用的圖像');hide();for(const dialog of document.querySelectorAll('dialog[open]'))dialog.close();await view.open({reference})}catch(e){onError?.(e.message)}};
+ const open=async()=>{try{const reference=await pending;if(!reference)throw Error('这里尚无可引用的图像');hide();for(const dialog of document.querySelectorAll('dialog[open]'))dialog.close();await view.open({reference})}catch(e){onError?.(e.message)}};
  button.onclick=add.onclick=open;
  document.addEventListener('contextmenu',event=>{
   if(event.target.closest?.('.visual-inquiry-panel,.program-flow-map,.program-flow-map-dialog'))return;

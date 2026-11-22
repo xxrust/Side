@@ -18,8 +18,8 @@ test('current canvas shell preserves real multi-assets, source relations, unique
   const context=p.canvasProjectContext(b.id);assert.equal(context.references.find(r=>r.id===docs.id).records[0].extractedText,reference.extractedText);assert.ok(context.relations.some(r=>r.fromSpaceId===docs.id&&r.toSpaceId===source.id));
   const item=b.items[0];for(const y of [30,130]){const a=p.addInquiryAnnotation(b.id,item.id,w.JSON.parse(JSON.stringify({type:'line',points:[{x:20,y},{x:160,y}]})));v.annotationSelections.add(annotationKey(item.id,a.id));}
   assert.equal(new Set(v.board().items[0].annotations.map(a=>a.id)).size,2);v.selected.add(item.id);v.addDistance();assert.equal(p.data.canvasRelations[0].result.value,100);assert.equal(p.data.canvasRelations[0].result.status,'ANNOTATION_ONLY');
-  await v.ask();const input=v.panel.querySelector('[aria-label="畫板問題"]');assert.ok(input);input.value='Why this distance?';input.dispatchEvent(new w.Event('input',{bubbles:true}));
-  await assert.rejects(()=>v.sendLocalQuestion(),/連接 Pi/);assert.equal(v.currentLocalThread().question,'Why this distance?');assert.equal(v.currentLocalThread().status,'DRAFT');assert.equal(p.data.chat.length,0);
+  await v.ask();const input=v.panel.querySelector('[aria-label="画板问题"]');assert.ok(input);input.value='Why this distance?';input.dispatchEvent(new w.Event('input',{bubbles:true}));
+  await assert.rejects(()=>v.sendLocalQuestion(),/连接 Pi/);assert.equal(v.currentLocalThread().question,'Why this distance?');assert.equal(v.currentLocalThread().status,'DRAFT');assert.equal(p.data.chat.length,0);
   const saved=JSON.parse(p.serialize());assert.equal(saved.canvasThreads[0].question,'Why this distance?');assert.equal(saved.canvasThreads[0].snapshot.selection.annotationKeys.length,2);assert.equal(saved.canvasRelations[0].result.value,100);assert.equal(saved.images.length,2);assert.deepEqual(h.errors,[]);
  }finally{h.close()}
 });

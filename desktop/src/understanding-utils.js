@@ -9,21 +9,21 @@ export function changeToken(value){
 }
 export const object=value=>value!==null&&typeof value==='object'&&!Array.isArray(value);
 export function text(value,label,max=8000,{empty=false}={}){
- if(typeof value!=='string'||value.length>max||!empty&&!value.trim())throw Error(`${label}需要${max}字以內的${empty?'':'非空'}文字`);
+ if(typeof value!=='string'||value.length>max||!empty&&!value.trim())throw Error(`${label}需要${max}字以内的${empty?'':'非空'}文字`);
  return value.trim();
 }
 export function strings(value,label,max=256){
- if(!Array.isArray(value)||value.length>max||value.some(v=>typeof v!=='string'||!v.trim()||v.length>200)||new Set(value).size!==value.length)throw Error(`${label}需要不重複的識別清單`);
+ if(!Array.isArray(value)||value.length>max||value.some(v=>typeof v!=='string'||!v.trim()||v.length>200)||new Set(value).size!==value.length)throw Error(`${label}需要不重复的识别清单`);
  return [...value];
 }
 export function boundedJson(value,label,max=512*1024){
  const seen=new Set();let nodes=0;
  function visit(v,depth){
-  if(++nodes>30000||depth>24)throw Error(label+'內容過多');
+  if(++nodes>30000||depth>24)throw Error(label+'内容过多');
   if(v===null||typeof v==='string'||typeof v==='boolean')return;
   if(typeof v==='number'&&Number.isFinite(v))return;
-  if(!object(v)&&!Array.isArray(v)||seen.has(v))throw Error(label+'需要有限、可保存的資料');
-  seen.add(v);for(const [k,x]of Object.entries(v)){if(['__proto__','constructor','prototype'].includes(k))throw Error(label+'包含不允許的欄位');visit(x,depth+1);}seen.delete(v);
+  if(!object(v)&&!Array.isArray(v)||seen.has(v))throw Error(label+'需要有限、可保存的资料');
+  seen.add(v);for(const [k,x]of Object.entries(v)){if(['__proto__','constructor','prototype'].includes(k))throw Error(label+'包含不允许的字段');visit(x,depth+1);}seen.delete(v);
  }
- visit(value,0);if(stable(value).length>max)throw Error(label+'內容過大');return value;
+ visit(value,0);if(stable(value).length>max)throw Error(label+'内容过大');return value;
 }

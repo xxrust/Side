@@ -167,7 +167,7 @@ export function compileScheme(scheme, options = {}) {
         
         if (item.output === 'ok_ng' && !validRule(item.rule?.pass_when)) {
           errors.push(error('RULE_MISSING', `${itemPath}.rule.pass_when`, item.id,
-            'ok_ng 需 rule.pass_when，例如 {metric:"count",equals:2}、{all:[規則,...]}、{any:[規則,...]} 或 {not:規則}；未提供的觀察回 UNKNOWN。'));
+            'ok_ng 需 rule.pass_when，例如 {metric:"count",equals:2}、{all:[规则,...]}、{any:[规则,...]} 或 {not:规则}；未提供的观察回 UNKNOWN。'));
         }
         
         if (item.output === 'numeric') {
@@ -297,9 +297,9 @@ export function compileScheme(scheme, options = {}) {
     ids.add(node?.id);
     const native=!!node?.nativePlan;
     if (!native && (node?.op !== 'programmable-python' || typeof node.code !== 'string' || !node.code.trim()))
-      add('GRAPH_NOT_EXECUTABLE', path, 'Python fallback 節點需含完整 code；Rust 節點需提供 nativePlan。');
+      add('GRAPH_NOT_EXECUTABLE', path, 'Python fallback 节点需含完整 code；Rust 节点需提供 nativePlan。');
     if(native&& (node.nativePlan.backend!=='rust-native'||!node.nativePlan.plan||!Array.isArray(node.nativePlan.plan.nodes)||!node.nativePlan.plan.nodes.length))
-      add('NATIVE_PLAN_INVALID', path+'.nativePlan', 'Rust 節點需要 nativePlan.backend="rust-native" 與非空 typed plan。');
+      add('NATIVE_PLAN_INVALID', path+'.nativePlan', 'Rust 节点需要 nativePlan.backend="rust-native" 与非空 typed plan。');
     if(!Array.isArray(node.expected_outputs) || !node.expected_outputs.length) add('GRAPH_OUTPUTS_MISSING',path+'.expected_outputs','声明实际产物 id/type。');
     const outputs = node?.expected_outputs || (node?.outputContract?.evidence ? [{id:node.outputContract.evidence,type:'evidence'}] : []);
     const audit = validateOperationEvidenceJustification(node?.justification, {
@@ -309,23 +309,23 @@ export function compileScheme(scheme, options = {}) {
     if (!audit.valid) add('DOCUMENT_REFERENCE_INVALID', path+'.justification', JSON.stringify(audit.errors));
     for (const [j, boundary] of (node.justification?.boundaries || []).entries()) {
       if (boundary.pass_when !== undefined && !validRule(boundary.pass_when))
-        add('RULE_MISSING', `${path}.justification.boundaries[${j}].pass_when`, '邊界需可執行 metric/all/any/not 規則；語法見 get_purpose_scheme_capabilities.ruleGrammar。');
+        add('RULE_MISSING', `${path}.justification.boundaries[${j}].pass_when`, '边界需可执行 metric/all/any/not 规则；语法见 get_purpose_scheme_capabilities.ruleGrammar。');
     }
     if (!node?.source || node.source.schemeFingerprint !== schemeFingerprint(scheme))
-      add('SOURCE_MISMATCH', path+'.source', '重新綁定目前來源與方案。');
+      add('SOURCE_MISMATCH', path+'.source', '重新绑定目前来源与方案。');
   }
   const producers=new Map();
-  for(const [i,node] of nodes.entries())for(const output of node?.expected_outputs||[]){const prior=producers.get(output.id);if(prior&&prior!==node.id)warnings.push(warning('DUPLICATE_ARTIFACT_PRODUCER',`operatorGraph.nodes[${i}].expected_outputs`,'同名產物由多個節點宣告；輸入仍以 nodeId+artifactId 綁定，請改成節點內唯一名稱。'));else producers.set(output.id,node.id);}
+  for(const [i,node] of nodes.entries())for(const output of node?.expected_outputs||[]){const prior=producers.get(output.id);if(prior&&prior!==node.id)warnings.push(warning('DUPLICATE_ARTIFACT_PRODUCER',`operatorGraph.nodes[${i}].expected_outputs`,'同名产物由多个节点宣告；输入仍以 nodeId+artifactId 绑定，请改成节点内唯一名称。'));else producers.set(output.id,node.id);}
   // Named inputs make dependency arrows carry actual saved data.
   for(const [i,node] of nodes.entries()){
-    if(node.image_ids!==undefined&&(!Array.isArray(node.image_ids)||!node.image_ids.length||node.image_ids.some(id=>typeof id!=='string'||!id)||new Set(node.image_ids).size!==node.image_ids.length))add('GRAPH_IMAGE_IDS_INVALID',`operatorGraph.nodes[${i}].image_ids`,'提供不重複的原圖 ID 陣列。');
-    if(node.inputs!==undefined&&(!node.inputs||typeof node.inputs!=='object'||Array.isArray(node.inputs)))add('GRAPH_INPUT_INVALID',`operatorGraph.nodes[${i}].inputs`,'inputs 必須為具名 slot 物件。');
+    if(node.image_ids!==undefined&&(!Array.isArray(node.image_ids)||!node.image_ids.length||node.image_ids.some(id=>typeof id!=='string'||!id)||new Set(node.image_ids).size!==node.image_ids.length))add('GRAPH_IMAGE_IDS_INVALID',`operatorGraph.nodes[${i}].image_ids`,'提供不重复的原图 ID 数组。');
+    if(node.inputs!==undefined&&(!node.inputs||typeof node.inputs!=='object'||Array.isArray(node.inputs)))add('GRAPH_INPUT_INVALID',`operatorGraph.nodes[${i}].inputs`,'inputs 必须为具名 slot 对象。');
     else for(const [slot,input]of Object.entries(node.inputs||{})){
       const upstream=nodes.find(n=>n.id===input?.nodeId);
-      if(!/^[A-Za-z_][\w]*$/.test(slot)||!upstream||!upstream.expected_outputs?.some(a=>a.id===input.artifactId)||!(operatorGraph.edges||[]).some(e=>e.from===input.nodeId&&e.to===node.id))add('GRAPH_INPUT_DANGLING',`operatorGraph.nodes[${i}].inputs.${slot}`,'輸入須引用上游真實節點的宣告產物，並建立 from→to 依賴邊。');
+      if(!/^[A-Za-z_][\w]*$/.test(slot)||!upstream||!upstream.expected_outputs?.some(a=>a.id===input.artifactId)||!(operatorGraph.edges||[]).some(e=>e.from===input.nodeId&&e.to===node.id))add('GRAPH_INPUT_DANGLING',`operatorGraph.nodes[${i}].inputs.${slot}`,'输入须引用上游真实节点的宣告产物，并建立 from→to 依赖边。');
     }
-    if(node.outputContract?.target_image_id!==undefined&&(typeof node.outputContract.target_image_id!=='string'||node.source&&!node.source.images?.some(i=>i.imageId===node.outputContract.target_image_id)))add('OUTPUT_CONTRACT_MISMATCH',`operatorGraph.nodes[${i}].outputContract.target_image_id`,'單一目標須為本節點的真實來源 image ID。');
-    for(const name of ['case_outputs','case_image_id'])if(node.outputContract?.[name]!==undefined&&(typeof node.outputContract[name]!=='string'||!/^\w+(?:\.\w+)*$/.test(node.outputContract[name])||node.outputContract[name].split('.').some(k=>['__proto__','prototype','constructor'].includes(k))))add('OUTPUT_CONTRACT_MISMATCH',`operatorGraph.nodes[${i}].outputContract.${name}`,'使用非空安全欄位路徑；case_outputs 指向逐圖陣列，case_image_id 指向該列原圖 ID。');
+    if(node.outputContract?.target_image_id!==undefined&&(typeof node.outputContract.target_image_id!=='string'||node.source&&!node.source.images?.some(i=>i.imageId===node.outputContract.target_image_id)))add('OUTPUT_CONTRACT_MISMATCH',`operatorGraph.nodes[${i}].outputContract.target_image_id`,'单一目标须为本节点的真实来源 image ID。');
+    for(const name of ['case_outputs','case_image_id'])if(node.outputContract?.[name]!==undefined&&(typeof node.outputContract[name]!=='string'||!/^\w+(?:\.\w+)*$/.test(node.outputContract[name])||node.outputContract[name].split('.').some(k=>['__proto__','prototype','constructor'].includes(k))))add('OUTPUT_CONTRACT_MISMATCH',`operatorGraph.nodes[${i}].outputContract.${name}`,'使用非空安全字段路径；case_outputs 指向逐图数组，case_image_id 指向该列原图 ID。');
   }
   // Check edges and cycles, so a successful compile is an executable graph.
   const indegree = new Map(nodes.map(n=>[n.id,0])), children = new Map(nodes.map(n=>[n.id,[]]));
@@ -334,7 +334,7 @@ export function compileScheme(scheme, options = {}) {
     else { indegree.set(edge.to,indegree.get(edge.to)+1); children.get(edge.from).push(edge.to); }
   }
   const edgeKeys=new Set();
-  for(const [i,edge] of (operatorGraph?.edges||[]).entries()){const key=`${edge?.from}->${edge?.to}`;if(edgeKeys.has(key))add('DUPLICATE_DEPENDENCY_EDGE',`operatorGraph.edges[${i}]`,'同一依賴邊不可重複宣告。');edgeKeys.add(key);}
+  for(const [i,edge] of (operatorGraph?.edges||[]).entries()){const key=`${edge?.from}->${edge?.to}`;if(edgeKeys.has(key))add('DUPLICATE_DEPENDENCY_EDGE',`operatorGraph.edges[${i}]`,'同一依赖边不可重复宣告。');edgeKeys.add(key);}
   const queue = [...indegree.keys()].filter(id=>!indegree.get(id)); let visited=0;
   while(queue.length){const id=queue.shift();visited++;for(const child of children.get(id)){indegree.set(child,indegree.get(child)-1);if(!indegree.get(child))queue.push(child);}}
   if(visited!==nodes.length) add('GRAPH_CYCLE','operatorGraph.edges','图必须无环。');

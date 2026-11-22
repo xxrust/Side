@@ -4,7 +4,7 @@ import {retainCompletedWorkpieceOutput} from './workpiece-live-state.js';
 const advancedExecutions=new WeakMap();
 const list=x=>Array.isArray(x)?x:[];
 function sourceMatches(project,sourceId,imageId){return list(project.data.visualInquiry?.boards).flatMap(board=>list(board.projectSpaces?.sources).filter(source=>sourceId?source.id===sourceId:source.imageIds.includes(imageId)).map(source=>({board,source})));}
-function uniqueSource(project,sourceId){const matches=sourceMatches(project,sourceId);if(matches.length!==1)throw Error(matches.length?'圖像源識別在多個畫板重複，請先修正來源身份':'圖像源不存在');return matches[0];}
+function uniqueSource(project,sourceId){const matches=sourceMatches(project,sourceId);if(matches.length!==1)throw Error(matches.length?'图像源识别在多个画板重复，请先修正来源身份':'图像源不存在');return matches[0];}
 const activeId=p=>p.image?.id||p.data.activeId;
 export const sourceExecutionNavigationMethods={
  prepareSourceNextImage({imageId,epoch,sourceId,batch=false,selectionRevision,autoAdvance}={}){
@@ -24,11 +24,11 @@ export const sourceExecutionNavigationMethods={
   return release;
  },
  setSourceAutoAdvance(sourceId,enabled){
-  if(typeof enabled!=='boolean')throw Error('自動切換必須是布林值');const {board,source}=uniqueSource(this,sourceId);
+  if(typeof enabled!=='boolean')throw Error('自动切换必须是布林值');const {board,source}=uniqueSource(this,sourceId);
   if(source.autoAdvance===enabled)return {...source};return this.updateCanvasSpace(board.id,sourceId,{autoAdvance:enabled});
  },
  async selectSourceImage(sourceId,imageId){
-  const {source}=uniqueSource(this,sourceId);if(!source.imageIds.includes(imageId))throw Error('圖片不屬於此圖像源');const epoch=this.epoch;
+  const {source}=uniqueSource(this,sourceId);if(!source.imageIds.includes(imageId))throw Error('图片不属于此图像源');const epoch=this.epoch;
   const pending=this.selectImage(imageId),selectionRevision=this.imageSelection;await pending;
   if(this.epoch!==epoch||this.imageSelection!==selectionRevision||activeId(this)!==imageId)return {selected:false,reason:'SELECTION_CHANGED'};
   const current=uniqueSource(this,sourceId);if(!current.source.imageIds.includes(imageId))return {selected:false,reason:'SOURCE_CHANGED'};

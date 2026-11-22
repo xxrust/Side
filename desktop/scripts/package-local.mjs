@@ -14,7 +14,7 @@ run(cli,['bundle','--bundles','app'],{...process.env,CARGO_TARGET_DIR:staging});
 const bundle=path.join(staging,'release/bundle/macos/AgentCV.app'),target=path.join(repo,'AgentCV.app');
 run('codesign',['--verify','--deep','--strict',bundle]);
 const active=execFileSync('ps',['-axo','comm='],{encoding:'utf8'}).split('\n').some(s=>s.trim()===path.join(target,'Contents/MacOS/agentcv-desktop'));
-const destination=active?path.join(repo,'AgentCV-待替換.app'):target;
+const destination=active?path.join(repo,'AgentCV-待替换.app'):target;
 const temporary=path.join(repo,`.AgentCV-install-${process.pid}.app`);
 run('ditto',[bundle,temporary]);run('codesign',['--verify','--deep','--strict',temporary]);
 await installLocalBundle(temporary,destination);
@@ -27,4 +27,4 @@ if(!active){
 const receipt={version,path:destination,backup:null,runningAppReplaced:false,requiresQuit:active,fileTypeRegistered,builtAt:new Date().toISOString()};
 await fs.writeFile(path.join(desktop,'runtime/local-app-install.json'),JSON.stringify(receipt,null,2)+'\n');
 await fs.rm(bundle,{recursive:true,force:true});
-console.log(active?'目前根目錄程式仍在運行；新版已保存為 '+destination+'，退出後可替換。':'已交付 '+destination+' · '+version);
+console.log(active?'目前根目录程序仍在运行；新版已保存为 '+destination+'，退出后可替换。':'已交付 '+destination+' · '+version);

@@ -15,6 +15,6 @@ try{
  console.log(JSON.stringify(audit,null,2));
  process.exitCode=result===undefined?(audit.valid?0:2):(audit.delivered?0:audit.status==='DIAGNOSTIC_ONLY'?3:2);
 }catch(error){
- console.log(JSON.stringify({status:'REJECTED',delivered:false,errors:[{code:'AUDIT_INPUT_INVALID',nodeId:'$pipeline',path:'input',message:error.message,hint:'提供可讀的 PLAN.json，以及可選的真實 RESULT.json；不可只提供已保存的審核標籤。'}]},null,2));
+ console.log(JSON.stringify({status:'REJECTED',delivered:false,errors:[{code:'AUDIT_INPUT_INVALID',nodeId:'$pipeline',path:'input',message:error.message,hint:'提供可读的 PLAN.json，以及可选的真实 RESULT.json；不可只提供已保存的审核标签。'}]},null,2));
  process.exitCode=64;
 }

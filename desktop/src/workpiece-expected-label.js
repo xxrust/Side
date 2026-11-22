@@ -39,12 +39,19 @@ function resolveImage(project,image,scheme){
  }
  if(value.source&&value.source!=='human'||value.provenance&&(value.provenance.type!=='human'||value.provenance.status!=='confirmed'))return unavailable('EXPECTED_SOURCE_UNCONFIRMED');
  if(value.needsReview)return unavailable('EXPECTED_LABEL_NEEDS_REVIEW');
- if(value.schemeId&&value.schemeId!==scheme?.id||value.classificationSpecId&&value.classificationSpecId!==spec?.id)return unavailable('EXPECTED_CLASSIFICATION_SCOPE_CHANGED');
  const imageHash=image.contentSha256||image.sha256;if(value.imageSha256&&value.imageSha256!==imageHash)return unavailable('EXPECTED_IMAGE_CONTENT_CHANGED');
  let category,legacy=false;
  if(Array.isArray(value.categoryIds)){
   if(value.categoryIds.length!==1)return unavailable('EXPECTED_FINAL_CATEGORY_NOT_UNIQUE');
-  category=categories.find(c=>c.id===value.categoryIds[0]);if(!category)return unavailable('EXPECTED_CATEGORY_UNDEFINED');
+  category=categories.find(c=>c.id===value.categoryIds[0]);
+  if(!category){
+   const labels=sourceMeaningLabels(image),meaning=image?.sourceMeaning;
+   if(meaning?.actor==='human'&&labels.length){
+    const matches=labels.map(label=>categories.filter(c=>c.id===label||c.label===label)),ids=new Set(matches.flat().map(c=>c.id));
+    if(matches.every(g=>g.length===1)&&ids.size===1)category=matches[0][0];
+   }
+   if(!category)return unavailable('EXPECTED_CATEGORY_UNDEFINED');
+  }
   if(value.categoryQuality&&value.categoryQuality!==category.quality)return unavailable('EXPECTED_CATEGORY_QUALITY_CHANGED');
   if(value.provenance?.type!=='human'||value.provenance?.status!=='confirmed'||!value.provenance?.ref?.trim())return unavailable('EXPECTED_SOURCE_UNCONFIRMED');
  }else{
@@ -60,22 +67,59 @@ export function resolveWorkpieceExpected(project,unit,scheme=(project.data||proj
  const image=readImage(project,ids[0]);if(!image)return {expected:null,reason:'EXPECTED_IMAGE_UNAVAILABLE',origin:{kind:'image-expected',imageId:ids[0]}};
  return resolveImage(project,image,scheme);
 }
+export function humanAnnotatedCategoryIssues(project,scheme){
+ if(scheme?.execution?.unit!=='workpiece')return [];
+ const data=project?.data||project||{},images=Array.isArray(data.images)?data.images:[];
+ if(!images.length)return [];
+ const references=new Set(Object.values(scheme?.execution?.referenceInputs||{}));
+ const sources=(data.visualInquiry?.boards||[]).flatMap(b=>b.projectSpaces?.sources||[]);
+ const scopedIds=sources.length?new Set(sources.flatMap(s=>s.imageIds||[])):null;
+ const categories=Array.isArray(scheme?.classificationSpec?.categories)?scheme.classificationSpec.categories:[];
+ const missing=new Map(),record=label=>{const key=String(label||'').trim();if(key)missing.set(key,(missing.get(key)||0)+1);};
+ for(const image of images){
+  if(!image||references.has(image.id)||(scopedIds&&!scopedIds.has(image.id)))continue;
+  const resolved=resolveImage(project,image,scheme);
+  if(resolved.expected)continue;
+  if(resolved.reason==='EXPECTED_SOURCE_LABEL_UNMAPPED'){
+   const labels=sourceMeaningLabels(image),quality=image?.sourceMeaning?.fields?.quality;
+   let added=false;
+   for(const label of labels)if(!categories.some(c=>c&&(c.id===label||c.label===label))){record(label);added=true;}
+   if(!added&&labels.length>1)record(labels.join('＋'));
+   else if(!added&&quality)record(({OK:'良品(OK)',NG:'不良品(NG)',UNKNOWN:'UNKNOWN'})[quality]||quality);
+  }else if(resolved.reason==='EXPECTED_CATEGORY_UNDEFINED'){
+   const labels=image?.sourceMeaning?.actor==='human'?sourceMeaningLabels(image):[];
+   if(labels.length)for(const label of labels)record(label);
+   else for(const id of image?.expected?.categoryIds||[])record(id);
+  }else if(resolved.reason==='EXPECTED_QUALITY_CATEGORY_UNDEFINED'){
+   record(({OK:'良品(OK)',NG:'不良品(NG)',UNKNOWN:'UNKNOWN'})[image?.expected?.status]||image?.expected?.status);
+  }
+ }
+ if(!missing.size)return [];
+ const summary=[...missing.entries()].map(([label,count])=>`${label}（${count} 张）`).join('、');
+ return [{
+  code:'HUMAN_CATEGORY_EXIT_MISSING',
+  path:'classificationSpec.categories',
+  missingCategories:[...missing.entries()].map(([label,count])=>({label,count})),
+  message:`人工标注的分类「${summary}」在方案分类出口（classificationSpec.categories）中缺失；本框架不允许缺少人工标注分类结果的方案通过。`,
+  hint:'请在 classificationSpec.categories 宣告对应的分类出口（id 或 label 与人工标注一致）并建立分类规则；若某检测节点在测试时暂不启用，请保留该分类出口并将节点设为 disabled:true（测试时变灰屏蔽），不得省略人工标注的分类结果。'
+ }];
+}
 export const workpieceExpectedMethods={
  resolveImageExpectedClassification(imageId){return resolveWorkpieceExpected(this,{id:imageId,imageIds:[imageId]});},
  setImageExpectedClassification(imageId,input){const value=buildImageExpectedClassification(this,imageId,input),image=readImage(this,imageId);this.change('image_overall_label_edited',()=>{image.expected=value;},{recipe:false});return clone(value);}
 };
 
 export function buildImageExpectedClassification(project,imageId,input){
-  const image=readImage(project,imageId);if(!image)throw Error('圖片不存在');
+  const image=readImage(project,imageId);if(!image)throw Error('图片不存在');
   if(input===null||input?.status===''&&!input.categoryId){return {};}
-  if(!input||typeof input!=='object'||Array.isArray(input))throw Error('請指定人工已知分類');
-  if(input.source&&input.source!=='human')throw Error('Agent 推定不能當作人工已知答案');
+  if(!input||typeof input!=='object'||Array.isArray(input))throw Error('请指定人工已知分类');
+  if(input.source&&input.source!=='human')throw Error('Agent 推定不能当作人工已知答案');
   const scheme=(project.data||project).purposeScheme,spec=scheme?.classificationSpec,categories=spec?.categories||[];
   if(!spec&&!input.categoryId&&qualityFor[input.status]){const at=new Date().toISOString(),value={status:input.status,reason:String(input.reason||''),source:'human',at,imageSha256:image.contentSha256||image.sha256,provenance:{type:'human',status:'confirmed',ref:`image:${image.id}:expected:${at}`,basis:'human-overall-quality-before-classification'}};return clone(value);}
   let category;
   if(input.categoryId)category=categories.find(c=>c.id===input.categoryId);
-  else{const matches=categories.filter(c=>c.quality===qualityFor[input.status]);if(matches.length>1)throw Error('此品質包含多個類別，請明確選擇已知分類／分檔');category=matches[0];}
-  if(!category)throw Error('分類不存在，請先建立分類規格或重新選擇類別');
+  else{const matches=categories.filter(c=>c.quality===qualityFor[input.status]);if(matches.length>1)throw Error('此品质包含多个类别，请明确选择已知分类／分档');category=matches[0];}
+  if(!category)throw Error('分类不存在，请先建立分类规格或重新选择类别');
   const at=new Date().toISOString(),value={categoryIds:[category.id],status:Object.keys(qualityFor).find(k=>qualityFor[k]===category.quality),reason:String(input.reason||''),source:'human',at,schemeId:scheme.id,classificationSpecId:spec.id,categoryQuality:category.quality,imageSha256:image.contentSha256||image.sha256,provenance:{type:'human',status:'confirmed',ref:`image:${image.id}:expected:${at}`}};
   return clone(value);
  }

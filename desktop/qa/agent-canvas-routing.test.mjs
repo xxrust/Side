@@ -29,7 +29,7 @@ async function setup(){
  a.busy=true;a.turn='actual-canvas-routing';a.turnEpoch=p.epoch;a.turnReference={kind:'visual_inquiry',snapshot:p.captureInquirySnapshot(added.board.id)};
  return {...h,p,a,boardId:added.board.id};
 }
-const input=p=>{const context=algorithmContext(p);return ({title:'原圖梯度診斷圖',image_ids:[p.image.id],code:`edges = cv2.Canny(image, 64, 128)\nsave_image('edges', edges, section='tool')\nsave_image('original', image, section='tool')\nresult = {'boundaryChecks': [{'id':'pixels_available','status':'PASS' if image.size > 0 else 'FAIL','actual':int(image.size),'threshold':1}]}\n`,parameters_json:'{}',source:context.source,expected_outputs:[{id:'edges',type:'image',role:'result'},{id:'original',type:'image',role:'result'}],justification:{meta:{sourceFingerprint:context.sourceFingerprint},tool:{reason:'將本次匯入的實際 OpenCV 相片做梯度邊緣診斷，並保留原圖對照；不將邊緣圖冒充已驗證的工件輪廓。',expectedEvidence:[{kind:'artifact',type:'image',id:'edges'}]},parameters:[],boundaries:[{condition:'輸入必須包含實際像素；此診斷沒有評估邊緣的工件語意與跨圖穩定性。',check:{kind:'gate',id:'pixels_available'},onFailure:'UNKNOWN'}]}});};
+const input=p=>{const context=algorithmContext(p);return ({title:'原图梯度诊断图',image_ids:[p.image.id],code:`edges = cv2.Canny(image, 64, 128)\nsave_image('edges', edges, section='tool')\nsave_image('original', image, section='tool')\nresult = {'boundaryChecks': [{'id':'pixels_available','status':'PASS' if image.size > 0 else 'FAIL','actual':int(image.size),'threshold':1}]}\n`,parameters_json:'{}',source:context.source,expected_outputs:[{id:'edges',type:'image',role:'result'},{id:'original',type:'image',role:'result'}],justification:{meta:{sourceFingerprint:context.sourceFingerprint},tool:{reason:'将本次导入的实际 OpenCV 相片做梯度边缘诊断，并保留原图对照；不将边缘图冒充已验证的工件轮廓。',expectedEvidence:[{kind:'artifact',type:'image',id:'edges'}]},parameters:[],boundaries:[{condition:'输入必须包含实际像素；此诊断没有评估边缘的工件语意与跨图稳定性。',check:{kind:'gate',id:'pixels_available'},onFailure:'UNKNOWN'}]}});};
 
 test('a real Python run and presentation stay on the question board and publish genuine output pixels',async()=>{
  const h=await setup();try{
@@ -41,28 +41,28 @@ test('a real Python run and presentation stay on the question board and publish 
   assert.ok(board.items.length>=3);assert.equal(JSON.stringify(board.items[0].annotations),annotations);assert.equal(api.inquiryView.boardId,boardId);assert.equal(api.inquiryView.opened,true);
   const published=board.items.slice(1).map(item=>p.ensureInquiry().assets.find(asset=>asset.id===item.assetId));assert.ok(published.some(asset=>asset.source.runId===run.runId&&asset.source.artifactId==='edges'));assert.ok(published.every(asset=>/^data:image\//.test(asset.dataURL)));
   assert.ok(!JSON.stringify(result).includes('data:image/'));
-  const declaration={title:'真實結果對照',imageId:p.image.id,layout:'focus',components:[{id:'edges',kind:'image',title:'邊緣診斷',source:{artifactId:'edges'}},{id:'original',kind:'image',title:'原圖',source:{artifactId:'original'}}]};
+  const declaration={title:'真实结果对照',imageId:p.image.id,layout:'focus',components:[{id:'edges',kind:'image',title:'边缘诊断',source:{artifactId:'edges'}},{id:'original',kind:'image',title:'原图',source:{artifactId:'original'}}]};
   const presentation=await a.execute('present_algorithm_result',{run_id:run.runId,presentation_json:JSON.stringify(declaration)});
   assert.equal(api.page,page);assert.equal(api.inquiryView.boardId,boardId);assert.equal(presentation.presentation.runId,run.runId);
   await a.execute('set_algorithm_presentation',{presentation_id:presentation.presentation.id,component_id:'original',layout:'compare'});assert.equal(api.page,page);
   await a.execute('show_algorithm_run',{run_id:run.runId,artifact_id:'edges'});assert.equal(api.page,page);assert.equal(api.inquiryView.boardId,boardId);
   await a.execute('go_to_step',{step:6});assert.equal(api.page,page);
-  await assert.rejects(a.execute('set_inspection_view',{}),/畫板回合不開啟舊四側檢視/);
+  await assert.rejects(a.execute('set_inspection_view',{}),/画板回合不开启旧四侧检视/);
   a.stop();await a.execute('go_to_step',{step:1});assert.equal(api.page,page,'legacy step navigation cannot restore removed step pages in the canvas-first workspace');
  }finally{h.close()}
 });
 
 test('omitted visual targets bind to the question while explicit board targets are honored without changing session or active board',async()=>{
  const h=await setup();try{
-  const {api,p,a,boardId}=h,source=p.ensureInquiry().boards.find(b=>b.id===boardId).items[0],other=p.createInquiryBoard({title:'另一畫板'});
+  const {api,p,a,boardId}=h,source=p.ensureInquiry().boards.find(b=>b.id===boardId).items[0],other=p.createInquiryBoard({title:'另一画板'});
   await api.inquiryView.open({boardId:other.id});const frozen=JSON.stringify(a.turnReference);
   const added=await a.execute('add_visual_image',{asset_id:source.assetId});assert.equal(added.board_id,boardId);
-  const mark=await a.execute('annotate_visual_board',h.w.JSON.parse(JSON.stringify({item_id:added.item_id,type:'ellipse',points:[{x:20,y:20},{x:80,y:80}],text:'Agent 討論標記'})));assert.equal(mark.board_id,boardId);
-  const link=await a.execute('connect_visual_images',{from_item_id:source.id,to_item_id:added.item_id,label:'原圖對照'});assert.equal(link.relation.boardId,boardId);
+  const mark=await a.execute('annotate_visual_board',h.w.JSON.parse(JSON.stringify({item_id:added.item_id,type:'ellipse',points:[{x:20,y:20},{x:80,y:80}],text:'Agent 讨论标记'})));assert.equal(mark.board_id,boardId);
+  const link=await a.execute('connect_visual_images',{from_item_id:source.id,to_item_id:added.item_id,label:'原图对照'});assert.equal(link.relation.boardId,boardId);
   assert.equal(p.ensureInquiry().boards.find(b=>b.id===other.id).items.length,0);assert.equal(p.ensureInquiry().activeBoardId,other.id);assert.equal(api.inquiryView.boardId,other.id);
   const origin=JSON.stringify(p.ensureInquiry().boards.find(b=>b.id===boardId)),left=await a.execute('add_visual_image',{asset_id:source.assetId,board_id:other.id}),right=await a.execute('add_visual_image',{asset_id:source.assetId,board_id:other.id});assert.equal(left.board_id,other.id);assert.equal(right.board_id,other.id);
-  const explicitMark=await a.execute('annotate_visual_board',h.w.JSON.parse(JSON.stringify({board_id:other.id,item_id:left.item_id,type:'ellipse',points:[{x:20,y:20},{x:80,y:80}],text:'明確其他畫板標記'})));assert.equal(explicitMark.board_id,other.id);
-  const explicitLink=await a.execute('connect_visual_images',{board_id:other.id,from_item_id:left.item_id,to_item_id:right.item_id,label:'明確其他畫板對照'});assert.equal(explicitLink.relation.boardId,other.id);assert.equal(p.ensureInquiry().boards.find(b=>b.id===other.id).items.length,2);assert.equal(JSON.stringify(p.ensureInquiry().boards.find(b=>b.id===boardId)),origin);assert.equal(p.ensureInquiry().activeBoardId,other.id);assert.equal(api.inquiryView.boardId,other.id);assert.equal(a.visualBoardId(),boardId);assert.equal(JSON.stringify(a.turnReference),frozen);
+  const explicitMark=await a.execute('annotate_visual_board',h.w.JSON.parse(JSON.stringify({board_id:other.id,item_id:left.item_id,type:'ellipse',points:[{x:20,y:20},{x:80,y:80}],text:'明确其他画板标记'})));assert.equal(explicitMark.board_id,other.id);
+  const explicitLink=await a.execute('connect_visual_images',{board_id:other.id,from_item_id:left.item_id,to_item_id:right.item_id,label:'明确其他画板对照'});assert.equal(explicitLink.relation.boardId,other.id);assert.equal(p.ensureInquiry().boards.find(b=>b.id===other.id).items.length,2);assert.equal(JSON.stringify(p.ensureInquiry().boards.find(b=>b.id===boardId)),origin);assert.equal(p.ensureInquiry().activeBoardId,other.id);assert.equal(api.inquiryView.boardId,other.id);assert.equal(a.visualBoardId(),boardId);assert.equal(JSON.stringify(a.turnReference),frozen);
   a.stop();assert.equal(a.visualBoardId(),null);assert.equal(a.turnVisualBoardId,null);
  }finally{h.close()}
 });

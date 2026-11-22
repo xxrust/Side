@@ -42,11 +42,11 @@ test('byte input matches data URLs exactly and releases blob URLs on success and
   const expected=await decode(url),actual=await decodeBytes(buffer,{mime:'image/png',expectedSha256:expected.contentSha256});
   for(const key of ['width','height','gray','sha256','contentSha256','decoder','grayProvenance','inputInspection'])assert.deepEqual(actual[key],expected[key],key);
   assert.equal(created,1);assert.equal(revoked,1);assert.equal(actual.image.width,3);
-  await assert.rejects(decodeBytes(buffer,{mime:'image/png',expectedSha256:'0'.repeat(64)}),/雜湊不一致/);
+  await assert.rejects(decodeBytes(buffer,{mime:'image/png',expectedSha256:'0'.repeat(64)}),/哈希不一致/);
   assert.equal(created,1,'reject altered bytes before browser decoding');
-  await assert.rejects(decodeBytes(new Uint8Array([1,2,3]).buffer,{mime:'image/png'}),/無法解碼/);
+  await assert.rejects(decodeBytes(new Uint8Array([1,2,3]).buffer,{mime:'image/png'}),/无法解码/);
   assert.equal(created,2);assert.equal(revoked,2);assert.equal(blobs.size,0);
-  await assert.rejects(decodeBytes(buffer,{mime:'text/html'}),/類型無效/);
+  await assert.rejects(decodeBytes(buffer,{mime:'text/html'}),/类型无效/);
   const mutable=Uint8Array.from(raw),pending=decodeBytes(mutable.buffer,{mime:'image/png',expectedSha256:expected.contentSha256});
   mutable.fill(0);const snapshot=await pending;
   assert.equal(snapshot.contentSha256,expected.contentSha256);assert.equal(snapshot.sha256,expected.sha256);

@@ -25,17 +25,17 @@ test('ordinary complete runs need no archive read',async()=>{
 });
 test('wrong execution, unit, run membership, source, code and incomplete archives reject',async()=>{
  const mutations=[s=>s.executionId='other',s=>s.record.unitId='other',s=>s.record.runIds=[],s=>s.runs[0].runId='other',s=>s.runs[0].sourceBinding.images[0].contentSha256='changed',s=>s.runs[0].codeSha256='changed',s=>s.runs[0].deferredProcedureTrace={}];
- for(const mutate of mutations){const {project,run,saved}=fixture();mutate(saved);await assert.rejects(readCompleteInspectionRun(project,run,{read:async()=>saved}),/封存程序證據|來源不一致/);}
+ for(const mutate of mutations){const {project,run,saved}=fixture();mutate(saved);await assert.rejects(readCompleteInspectionRun(project,run,{read:async()=>saved}),/封存程序证据|来源不一致/);}
 });
 test('project replacement, epoch change, run replacement and caller cancellation reject late reads',async()=>{
  for(const change of ['data','epoch','run','caller']){
   const {project,run,saved}=fixture();let release,valid=true;
   const task=readCompleteInspectionRun(project,run,{read:()=>new Promise(resolve=>release=resolve)},{isCurrent:()=>valid});
   if(change==='data')project.data={...project.data};if(change==='epoch')project.epoch++;if(change==='run')project.data.algorithmRuns=[{...run}];if(change==='caller')valid=false;
-  release(saved);await assert.rejects(task,/已變更/);
+  release(saved);await assert.rejects(task,/已变更/);
  }
 });
 test('missing or forged deferred provenance never falls back to summary values',async()=>{
- const {project,run}=fixture();run.deferredProcedureTrace.runId='wrong';await assert.rejects(readCompleteInspectionRun(project,run,{}),/身份無效/);
- run.deferredProcedureTrace.runId='r';project.data.datasetExecutions=[];await assert.rejects(readCompleteInspectionRun(project,run,{}),/尚無可讀取/);
+ const {project,run}=fixture();run.deferredProcedureTrace.runId='wrong';await assert.rejects(readCompleteInspectionRun(project,run,{}),/身份无效/);
+ run.deferredProcedureTrace.runId='r';project.data.datasetExecutions=[];await assert.rejects(readCompleteInspectionRun(project,run,{}),/尚无可读取/);
 });

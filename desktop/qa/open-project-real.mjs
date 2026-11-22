@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import {chromium} from '/Users/liangshiben/.cache/codex-runtimes/codex-primary-runtime/dependencies/node/node_modules/playwright/index.mjs';
 const [contentFile,sessionFile,out,url='http://127.0.0.1:1420']=process.argv.slice(2);
 const content=await fs.readFile(contentFile,'utf8'),incoming=JSON.parse(content),saved=JSON.parse(await fs.readFile(sessionFile,'utf8'));
-const projectPath='/Users/liangshiben/13-cv/專案-OpenCV封面定位-真實操作';
+const projectPath='/Users/liangshiben/13-cv/项目-OpenCV封面定位-真实操作';
 const browser=await chromium.launch({headless:true,executablePath:'/Users/liangshiben/Library/Caches/ms-playwright/chromium_headless_shell-1234/chrome-headless-shell-mac-arm64/chrome-headless-shell'});
 try{
  const page=await browser.newPage({viewport:{width:1600,height:1000}}),errors=[];
@@ -16,11 +16,11 @@ try{
  assert.deepEqual(recovered,{runs:4,path:null,dirty:true});
  const before=await page.evaluate(()=>AgentCVDesktop.project.epoch);
  const open=()=>page.evaluate(({content,projectPath})=>AgentCVDesktop.loadProject(content,{path:projectPath}),{content,projectPath});
- const cancelled=open();const dialog=page.getByRole('dialog',{name:'確認切換專案',exact:true});await dialog.waitFor();await dialog.getByRole('button',{name:'取消',exact:true}).click();assert.equal(await cancelled,false);assert.equal(await page.evaluate(()=>AgentCVDesktop.project.epoch),before);
- const loading=open();await dialog.waitFor();await dialog.getByRole('button',{name:'開啟另一個專案',exact:true}).click();assert.equal(await loading,true);
+ const cancelled=open();const dialog=page.getByRole('dialog',{name:'确认切换项目',exact:true});await dialog.waitFor();await dialog.getByRole('button',{name:'取消',exact:true}).click();assert.equal(await cancelled,false);assert.equal(await page.evaluate(()=>AgentCVDesktop.project.epoch),before);
+ const loading=open();await dialog.waitFor();await dialog.getByRole('button',{name:'开启另一个项目',exact:true}).click();assert.equal(await loading,true);
  await page.waitForFunction(()=>!document.getElementById('openProject').disabled);
  const actual=await page.evaluate(async()=>{const a=AgentCVDesktop;await a.sessionRecovery.flush();return {runs:a.project.data.algorithmRuns.length,path:a.sessionRecovery.projectPath,dirty:a.project.dirty,chat:a.project.data.chat,boardId:a.inquiryView.boardId,boardIds:a.project.data.visualInquiry.boards.map(b=>b.id),drafts:a.inquiryView.questionDrafts.size,notice:document.getElementById('projectLoadNotice').textContent,status:document.getElementById('inlineStatus').textContent};});
- assert.equal(actual.runs,3);assert.equal(actual.path,projectPath);assert.equal(actual.dirty,false);assert.deepEqual(actual.chat,incoming.chat);assert.ok(actual.boardIds.includes(actual.boardId));assert.equal(actual.drafts,0);assert.match(actual.notice,/已開啟專案.*3 筆實算/);assert.doesNotMatch(actual.status,/已恢復/);
+ assert.equal(actual.runs,3);assert.equal(actual.path,projectPath);assert.equal(actual.dirty,false);assert.deepEqual(actual.chat,incoming.chat);assert.ok(actual.boardIds.includes(actual.boardId));assert.equal(actual.drafts,0);assert.match(actual.notice,/已打开项目.*3 笔实算/);assert.doesNotMatch(actual.status,/已恢复/);
  await page.locator('#projectLoadNotice').waitFor({state:'visible'});await page.screenshot({path:out+'/DESKTOP-OPEN-PROJECT-browser.png'});
  // A fresh store read verifies persisted recovery, rather than just controller fields.
  const persisted=await page.evaluate(async()=>{const {browserSessionStore}=await import('/src/app-session.js');return JSON.parse(await browserSessionStore().read());});

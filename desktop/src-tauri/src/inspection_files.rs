@@ -23,7 +23,7 @@ fn identity(value: &Value, key: &str) -> Result<String, String> {
         .and_then(Value::as_str)
         .ok_or_else(|| format!("缺少{key}"))?;
     if s.is_empty() || s.len() > 240 || s.chars().any(char::is_control) {
-        return Err(format!("{key}格式無效"));
+        return Err(format!("{key}格式无效"));
     }
     Ok(s.to_owned())
 }
@@ -39,7 +39,7 @@ fn root(app: &tauri::AppHandle, kind: &str) -> Result<PathBuf, String> {
 fn write_once(path: &Path, bytes: &[u8]) -> Result<(), String> {
     if path.exists() {
         if fs::read(path).map_err(|e| e.to_string())? != bytes {
-            return Err("不可覆寫已有的執行證據；請建立新的執行識別".into());
+            return Err("不可覆写已有的执行证据；请建立新的执行识别".into());
         }
         return Ok(());
     }
@@ -63,8 +63,8 @@ fn inline_data_bytes(value: &Value) -> Result<Option<Vec<u8>>, String> {
         .or_else(|| value.get("dataUrl"))
         .and_then(Value::as_str)
     else { return Ok(None); };
-    let (_, encoded) = data.split_once(',').ok_or("圖像 dataURL 格式無效")?;
-    STANDARD.decode(encoded).map(Some).map_err(|e| format!("圖像 dataURL 解碼失敗：{e}"))
+    let (_, encoded) = data.split_once(',').ok_or("图像 dataURL 格式无效")?;
+    STANDARD.decode(encoded).map(Some).map_err(|e| format!("图像 dataURL 解码失败：{e}"))
 }
 
 #[derive(Clone)]
@@ -79,20 +79,20 @@ fn inline_artifact_bytes(value: &Value) -> Result<Option<ArtifactBytes>, String>
     if let Some(reference)=value.get("memoryRef") {
         let bytes=crate::memory_resources::read(reference)?;
         if value["sha256"]!=reference["sha256"] || value["bytes"]!=reference["bytes"] || value["id"]!=reference["artifactId"] {
-            return Err("內存產物保存身份不一致".into());
+            return Err("内存产物保存身份不一致".into());
         }
         return Ok(Some(ArtifactBytes::Shared(bytes)));
     }
     if let Some(bytes) = inline_data_bytes(value)? { return Ok(Some(ArtifactBytes::Owned(bytes))); }
     if let Some(data) = value.get("data") {
-        return serde_json::to_vec(&CanonicalJson { value:data, strip:false }).map(|bytes|Some(ArtifactBytes::Owned(bytes))).map_err(|e| format!("產物 JSON 序列化失敗：{e}"));
+        return serde_json::to_vec(&CanonicalJson { value:data, strip:false }).map(|bytes|Some(ArtifactBytes::Owned(bytes))).map_err(|e| format!("产物 JSON 序列化失败：{e}"));
     }
     Ok(None)
 }
 fn verify_memory_owner(run_id:&str,artifact:&Value)->Result<(),String>{
-    if artifact.get("collection").is_some()&&!crate::artifact_capture::verified(artifact){return Err("未採集產物描述不可含虛構內容或資產".into());}
+    if artifact.get("collection").is_some()&&!crate::artifact_capture::verified(artifact){return Err("未采集产物描述不可含虚构内容或资产".into());}
     if let Some(reference)=artifact.get("memoryRef") {
-        if reference["runId"].as_str()!=Some(run_id){return Err("內存產物不屬於本次運算".into());}
+        if reference["runId"].as_str()!=Some(run_id){return Err("内存产物不属于本次运算".into());}
     }
     Ok(())
 }
@@ -112,7 +112,7 @@ impl PreparedUnit {
     pub fn prepare_bounded(request:Value,limit:usize)->Result<Self,String>{
         fn check(bytes:usize,limit:usize)->Result<(),String>{if bytes>limit{Err("ARCHIVE_BACKPRESSURE: byte limit".into())}else{Ok(())}}
         identity(&request,"executionId")?;
-        identity(request.get("unit").ok_or("缺少工件資料")?,"id")?;
+        identity(request.get("unit").ok_or("缺少工件资料")?,"id")?;
         let mut bytes=crate::memory_resources::json_allocation(&request);
         check(bytes,limit)?;
         let facts=crate::inspection_service::lease_facts(&request)?;
@@ -124,8 +124,8 @@ impl PreparedUnit {
                 verify_memory_owner(&run_id,artifact)?;
                 if artifact["type"]=="image"&&artifact["pixelRetention"]=="metadata-only"{continue;}
                 if let Some(reference)=artifact.get("memoryRef") {
-                    let ArtifactBytes::Shared(data)=inline_artifact_bytes(artifact)?.ok_or("內存產物缺少bytes")? else {unreachable!()};
-                    let token=reference["token"].as_str().ok_or("內存產物缺少token")?.to_owned();
+                    let ArtifactBytes::Shared(data)=inline_artifact_bytes(artifact)?.ok_or("内存产物缺少bytes")? else {unreachable!()};
+                    let token=reference["token"].as_str().ok_or("内存产物缺少token")?.to_owned();
                     if !artifacts.contains_key(&token){bytes=bytes.saturating_add(data.len());}
                     check(bytes,limit)?;
                     artifacts.insert(token,(reference.clone(),data));
@@ -137,8 +137,8 @@ impl PreparedUnit {
     pub fn identity(&self)->Value {json!({"executionId":self.request["executionId"],"unitId":self.request["unit"]["id"],"workspaceRoot":self.request["workspaceRoot"]})}
     fn artifact_bytes(&self,artifact:&Value)->Result<Option<ArtifactBytes>,String>{
         let Some(reference)=artifact.get("memoryRef") else{return inline_artifact_bytes(artifact)};
-        let (expected,bytes)=reference["token"].as_str().and_then(|t|self.artifacts.get(t)).ok_or("歸檔產物租約缺失")?;
-        if expected!=reference || artifact["sha256"]!=reference["sha256"] || artifact["bytes"]!=reference["bytes"] || artifact["id"]!=reference["artifactId"]{return Err("歸檔產物身份不一致".into());}
+        let (expected,bytes)=reference["token"].as_str().and_then(|t|self.artifacts.get(t)).ok_or("归档产物租约缺失")?;
+        if expected!=reference || artifact["sha256"]!=reference["sha256"] || artifact["bytes"]!=reference["bytes"] || artifact["id"]!=reference["artifactId"]{return Err("归档产物身份不一致".into());}
         Ok(Some(ArtifactBytes::Shared(bytes.clone())))
     }
     pub fn snapshot(&self)->Result<Value,String>{
@@ -176,13 +176,13 @@ fn persist_leased_runtime_artifacts(request:&mut Value,runtime:&Path,prepared:Op
                     }
                     verify_memory_owner(&run_id,artifact)?;
 
-                    let bytes=if let Some(prepared)=prepared{prepared.artifact_bytes(artifact)?}else{inline_artifact_bytes(artifact)?}.ok_or("內存產物缺少真實bytes")?;
+                    let bytes=if let Some(prepared)=prepared{prepared.artifact_bytes(artifact)?}else{inline_artifact_bytes(artifact)?}.ok_or("内存产物缺少真实bytes")?;
                     if output.is_none(){
-                        let directory=directory.as_ref().ok_or("內存產物缺少運算目錄")?.canonicalize().map_err(|e|e.to_string())?;
+                        let directory=directory.as_ref().ok_or("内存产物缺少运算目录")?.canonicalize().map_err(|e|e.to_string())?;
                         let runtime=runtime.canonicalize().map_err(|e|e.to_string())?;
                         let outputs=directory.join("outputs").canonicalize().map_err(|e|e.to_string())?;
                         if directory==runtime||!directory.starts_with(runtime)||outputs.parent()!=Some(directory.as_path()){
-                            return Err("內存產物不在本機已知運算根目錄".into());
+                            return Err("内存产物不在本机已知运算根目录".into());
                         }
                         output=Some(outputs);
                     }
@@ -342,20 +342,20 @@ impl Serialize for DurableRun<'_> {
 fn owned_workspace(path: &str) -> Result<PathBuf, String> {
     let p = PathBuf::from(path);
     if !p.is_absolute() {
-        return Err("執行紀錄工程必須是絕對路徑".into());
+        return Err("执行记录工程必须是绝对路径".into());
     }
     if fs::symlink_metadata(&p)
-        .map_err(|_| "執行紀錄工程不存在")?
+        .map_err(|_| "执行记录工程不存在")?
         .file_type()
         .is_symlink()
     {
-        return Err("執行紀錄工程不能是符號連結".into());
+        return Err("执行记录工程不能是符号链接".into());
     }
     let p = p.canonicalize().map_err(|e| e.to_string())?;
     let manifest = p.join("manifest.agentcv.json");
-    let meta = fs::symlink_metadata(&manifest).map_err(|_| "請先建立或開啟工程，再保存執行紀錄")?;
+    let meta = fs::symlink_metadata(&manifest).map_err(|_| "请先建立或开启工程，再保存执行记录")?;
     if meta.file_type().is_symlink() || meta.len() > 220 * 1024 * 1024 {
-        return Err("工程清單不安全或過大".into());
+        return Err("工程清单不安全或过大".into());
     }
     crate::workspace::validate_asset_workspace(&p)?;
     Ok(p)
@@ -385,15 +385,15 @@ fn store_asset(directory: &Path, bytes: &[u8], mime: &str) -> Result<Value, Stri
         .map(|m| m.file_type().is_symlink())
         .unwrap_or(false)
     {
-        return Err("資產目錄不能是符號連結".into());
+        return Err("资产目录不能是符号链接".into());
     }
     fs::create_dir_all(&folder).map_err(|e| e.to_string())?;
-    let path = directory.join(asset["$asset"].as_str().ok_or("資產路徑無效")?);
+    let path = directory.join(asset["$asset"].as_str().ok_or("资产路径无效")?);
     if fs::symlink_metadata(&path)
         .map(|m| m.file_type().is_symlink())
         .unwrap_or(false)
     {
-        return Err("資產不能是符號連結".into());
+        return Err("资产不能是符号链接".into());
     }
     write_once(&path, bytes)?;
     Ok(asset)
@@ -432,42 +432,42 @@ pub(crate) mod asset_pack {
         json!({"$asset":asset["$asset"],"mime":asset["mime"],"sha256":asset["sha256"],"size":asset["size"]})
     }
     fn validate_plain(asset:&Value)->Result<(),String>{
-        let digest=asset["sha256"].as_str().ok_or("資產缺少雜湊")?;
-        let mime=asset["mime"].as_str().ok_or("資產缺少類型")?;
-        let suffix=crate::workspace::extension(mime).ok_or("資產類型無效")?;
+        let digest=asset["sha256"].as_str().ok_or("资产缺少哈希")?;
+        let mime=asset["mime"].as_str().ok_or("资产缺少类型")?;
+        let suffix=crate::workspace::extension(mime).ok_or("资产类型无效")?;
         if digest.len()!=64||!digest.bytes().all(|c|c.is_ascii_digit()||(b'a'..=b'f').contains(&c))
             ||asset["$asset"].as_str()!=Some(format!("assets/{digest}.{suffix}").as_str())
-            ||asset["size"].as_u64().is_none_or(|size|size>MAX_BYTES as u64){return Err("資產身份或大小無效".into());}
+            ||asset["size"].as_u64().is_none_or(|size|size>MAX_BYTES as u64){return Err("资产身份或大小无效".into());}
         Ok(())
     }
     pub fn container(asset:&Value)->Result<Option<&Value>,String>{
         validate_plain(asset)?;
         let Some(location)=asset.get("packedIn") else{return Ok(None)};
-        let object=location.as_object().ok_or("容器定位無效")?;
+        let object=location.as_object().ok_or("容器定位无效")?;
         if object.len()!=3||location["schema"]!="agentcv-packed-asset-1"
-            ||location["offset"].as_u64().is_none_or(|n|n>MAX_BYTES as u64){return Err("容器定位版本或偏移無效".into());}
+            ||location["offset"].as_u64().is_none_or(|n|n>MAX_BYTES as u64){return Err("容器定位版本或偏移无效".into());}
         let physical=&location["container"];
         validate_plain(physical)?;
         if physical.as_object().is_none_or(|o|o.len()!=4)||physical.get("packedIn").is_some()
-            ||physical["mime"]!="application/octet-stream" {return Err("物理容器描述無效".into());}
+            ||physical["mime"]!="application/octet-stream" {return Err("物理容器描述无效".into());}
         Ok(Some(physical))
     }
     pub struct Encoded {pub bytes:Vec<u8>,pub physical:Value,pub locations:BTreeMap<String,Value>}
     pub fn encode(assets:&[(&Value,&[u8])])->Result<Encoded,String>{
-        if assets.is_empty()||assets.len()>MAX_ENTRIES{return Err("容器資產數量超限".into());}
+        if assets.is_empty()||assets.len()>MAX_ENTRIES{return Err("容器资产数量超限".into());}
         let mut unique=BTreeMap::<String,(Value,&[u8])>::new();
         for (asset,bytes) in assets {
             validate_plain(asset)?;
-            if asset.get("packedIn").is_some()||core(asset)!=descriptor(bytes,asset["mime"].as_str().unwrap()) {return Err("容器輸入與原始資產身份不符".into());}
+            if asset.get("packedIn").is_some()||core(asset)!=descriptor(bytes,asset["mime"].as_str().unwrap()) {return Err("容器输入与原始资产身份不符".into());}
             let path=logical_key(asset);
             if let Some((previous,existing))=unique.get(&path){
-                if previous!=&core(asset)||existing!=bytes{return Err("容器重複資產內容衝突".into());}
+                if previous!=&core(asset)||existing!=bytes{return Err("容器重复资产内容冲突".into());}
             }else{unique.insert(path,(core(asset),bytes));}
         }
         let mut length=0usize;let mut entries=Vec::new();
         for (asset,bytes) in unique.values(){
             entries.push(Entry {asset:asset.clone(),offset:length as u64});
-            length=length.checked_add(bytes.len()).filter(|n|*n<=MAX_BYTES).ok_or("容器內容超限")?;
+            length=length.checked_add(bytes.len()).filter(|n|*n<=MAX_BYTES).ok_or("容器内容超限")?;
         }
         let index=Index{schema:"agentcv-asset-pack-1".into(),entries};
         let raw=serde_json::to_vec(&index).map_err(|e|e.to_string())?;
@@ -485,31 +485,31 @@ pub(crate) mod asset_pack {
     }
     fn validate_bytes(bytes:&[u8],physical:&Value)->Result<BTreeMap<String,(u64,std::ops::Range<usize>)>,String>{
         if bytes.len()<16||bytes.len()>MAX_BYTES||&bytes[..8]!=MAGIC
-            ||core(physical)!=descriptor(bytes,"application/octet-stream"){return Err("容器頭或物理雜湊不符".into());}
-        let length=usize::try_from(u64::from_le_bytes(bytes[8..16].try_into().map_err(|_|"容器頭不完整")?)).map_err(|_|"容器索引長度溢出")?;
-        let start=16usize.checked_add(length).filter(|n|*n<=bytes.len()&&length<=MAX_INDEX).ok_or("容器索引截斷或過大")?;
-        let index:Index=serde_json::from_slice(&bytes[16..start]).map_err(|_|"容器索引格式錯誤")?;
-        if index.schema!="agentcv-asset-pack-1"||index.entries.is_empty()||index.entries.len()>MAX_ENTRIES{return Err("容器索引版本或數量錯誤".into());}
+            ||core(physical)!=descriptor(bytes,"application/octet-stream"){return Err("容器头或物理哈希不符".into());}
+        let length=usize::try_from(u64::from_le_bytes(bytes[8..16].try_into().map_err(|_|"容器头不完整")?)).map_err(|_|"容器索引长度溢出")?;
+        let start=16usize.checked_add(length).filter(|n|*n<=bytes.len()&&length<=MAX_INDEX).ok_or("容器索引截断或过大")?;
+        let index:Index=serde_json::from_slice(&bytes[16..start]).map_err(|_|"容器索引格式错误")?;
+        if index.schema!="agentcv-asset-pack-1"||index.entries.is_empty()||index.entries.len()>MAX_ENTRIES{return Err("容器索引版本或数量错误".into());}
         let payload=&bytes[start..];let mut offset=0usize;let mut previous=String::new();let mut entries=BTreeMap::new();
         for entry in index.entries {
             validate_plain(&entry.asset)?;
-            if entry.asset.as_object().is_none_or(|o|o.len()!=4){return Err("容器索引資產欄位無效".into());}
+            if entry.asset.as_object().is_none_or(|o|o.len()!=4){return Err("容器索引资产字段无效".into());}
             let path=logical_key(&entry.asset);
-            if path<=previous||entry.offset!=offset as u64{return Err("容器索引順序或偏移錯誤".into());}
-            let size=usize::try_from(entry.asset["size"].as_u64().unwrap()).map_err(|_|"容器資產大小溢出")?;
-            let end=offset.checked_add(size).filter(|n|*n<=payload.len()).ok_or("容器資產越界")?;
+            if path<=previous||entry.offset!=offset as u64{return Err("容器索引顺序或偏移错误".into());}
+            let size=usize::try_from(entry.asset["size"].as_u64().unwrap()).map_err(|_|"容器资产大小溢出")?;
+            let end=offset.checked_add(size).filter(|n|*n<=payload.len()).ok_or("容器资产越界")?;
             let data=&payload[offset..end];
-            if entry.asset["sha256"].as_str()!=Some(sha(data).as_str()){return Err("容器內部資產雜湊不符".into());}
+            if entry.asset["sha256"].as_str()!=Some(sha(data).as_str()){return Err("容器内部资产哈希不符".into());}
             entries.insert(logical_key(&entry.asset),(entry.offset,start+offset..start+end));
             offset=end;previous=path;
         }
-        if offset!=payload.len(){return Err("容器存在額外內容".into());}
+        if offset!=payload.len(){return Err("容器存在额外内容".into());}
         Ok(entries)
     }
     pub fn read_entry<'a>(bytes:&'a [u8],reference:&Value)->Result<&'a [u8],String>{
         let physical=container(reference)?.ok_or("缺少容器定位")?;
         let entries=validate_bytes(bytes,physical)?;
-        let (offset,range)=entries.get(&logical_key(reference)).ok_or("容器未包含對應資產")?;
+        let (offset,range)=entries.get(&logical_key(reference)).ok_or("容器未包含对应资产")?;
         if reference["packedIn"]["offset"]!=*offset{return Err("容器引用偏移不符".into());}
         Ok(&bytes[range.clone()])
     }
@@ -522,7 +522,7 @@ pub(crate) mod asset_pack {
         }
         pub fn read(&self,reference:&Value)->Result<&[u8],String>{
             if container(reference)?.is_none_or(|p|core(p)!=core(&self.physical)){return Err("容器引用身份不符".into());}
-            let (offset,range)=self.entries.get(&logical_key(reference)).ok_or("容器未包含對應資產")?;
+            let (offset,range)=self.entries.get(&logical_key(reference)).ok_or("容器未包含对应资产")?;
             if reference["packedIn"]["offset"]!=*offset{return Err("容器引用偏移不符".into());}
             Ok(&self.bytes[range.clone()])
         }
@@ -586,9 +586,9 @@ fn flush_pending_assets(directory:&Path,pending:&[PendingAsset])->Result<Value,S
     // temporary file. Compare exact bytes as well as content-address identity.
     let mut unique=std::collections::BTreeMap::<String,usize>::new();
     for (index,item) in pending.iter().enumerate(){
-        let path=item.asset["$asset"].as_str().ok_or("資產路徑無效")?.to_owned();
+        let path=item.asset["$asset"].as_str().ok_or("资产路径无效")?.to_owned();
         if let Some(previous)=unique.get(&path){
-            if &*pending[*previous].bytes!=&*item.bytes{return Err("相同資產路徑內容不一致".into());}
+            if &*pending[*previous].bytes!=&*item.bytes{return Err("相同资产路径内容不一致".into());}
         }else{unique.insert(path,index);}
     }
     let jobs:Vec<_>=unique.values().copied().collect();
@@ -597,8 +597,8 @@ fn flush_pending_assets(directory:&Path,pending:&[PendingAsset])->Result<Value,S
 fn flush_asset_jobs(directory:&Path,pending:&[PendingAsset],jobs:&[usize])->Result<Value,String>{
     let mut paths=std::collections::BTreeMap::<&str,usize>::new();
     for &index in jobs {
-        let path=pending[index].asset["$asset"].as_str().ok_or("資產路徑無效")?;
-        if let Some(&previous)=paths.get(path){if &*pending[previous].bytes!=&*pending[index].bytes{return Err("相同資產路徑內容不一致".into());}}
+        let path=pending[index].asset["$asset"].as_str().ok_or("资产路径无效")?;
+        if let Some(&previous)=paths.get(path){if &*pending[previous].bytes!=&*pending[index].bytes{return Err("相同资产路径内容不一致".into());}}
         else{paths.insert(path,index);}
     }
     let jobs:Vec<_>=paths.into_values().collect();
@@ -611,12 +611,12 @@ fn flush_asset_jobs(directory:&Path,pending:&[PendingAsset],jobs:&[usize])->Resu
                 for &index in chunk {
                     let item=&pending[index];
                     let observed=store_asset(directory,&item.bytes,&item.mime)?;
-                    if observed!=item.asset{return Err("保存資產描述與準備內容不一致".into());}
+                    if observed!=item.asset{return Err("保存资产描述与准备内容不一致".into());}
                 }Ok(())
-            }).map_err(|e|format!("無法建立資產保存工作：{e}"))).collect::<Result<_,_>>()?;
+            }).map_err(|e|format!("无法建立资产保存工作：{e}"))).collect::<Result<_,_>>()?;
             let mut failure=None;
             for handle in handles {
-                let result=handle.join().unwrap_or_else(|_|Err("資產保存工作執行失敗".into()));
+                let result=handle.join().unwrap_or_else(|_|Err("资产保存工作执行失败".into()));
                 if let Err(error)=result{if failure.is_none(){failure=Some(error);}}
             }
             if let Some(error)=failure{Err(error)}else{Ok(())}
@@ -634,7 +634,7 @@ fn flush_workspace_assets(directory:&Path,pending:&[PendingAsset])->Result<(std:
     let mut unique=std::collections::BTreeMap::<String,usize>::new();
     for (index,item) in pending.iter().enumerate(){
         let key=asset_pack::logical_key(&item.asset);
-        if let Some(previous)=unique.get(&key){if &*pending[*previous].bytes!=&*item.bytes{return Err("相同資產身份內容不一致".into());}}
+        if let Some(previous)=unique.get(&key){if &*pending[*previous].bytes!=&*item.bytes{return Err("相同资产身份内容不一致".into());}}
         else{unique.insert(key,index);}
     }
     let mut known=with_journal_index(directory,|index|unique.keys().filter_map(|key|index.locations.get(key).map(|v|(key.clone(),v.clone()))).collect::<std::collections::BTreeMap<_,_>>())?;
@@ -656,19 +656,19 @@ fn flush_workspace_assets(directory:&Path,pending:&[PendingAsset])->Result<(std:
                     cached_pack_bytes+=size;
                 }
                 let actual=pack_bytes[&physical_key].read(previous)?;
-                if actual!=&*item.bytes{return Err("已有容器資產與運算原字節不符".into());}
+                if actual!=&*item.bytes{return Err("已有容器资产与运算原字节不符".into());}
                 let mut normalized=asset_pack::core(previous);normalized["packedIn"]=previous["packedIn"].clone();
                 locations.insert(key.clone(),normalized);containers.insert(physical_key,physical.clone());
             }else{
                 ordinary_jobs.push(*index);locations.insert(key.clone(),item.asset.clone());
             }
-        }else if fs::symlink_metadata(directory.join(item.asset["$asset"].as_str().ok_or("資產路徑無效")?)).is_ok(){
+        }else if fs::symlink_metadata(directory.join(item.asset["$asset"].as_str().ok_or("资产路径无效")?)).is_ok(){
             // An uncommitted orphan may exist after an interrupted save. It
             // still has to match byte for byte; corruption is never repacked.
             ordinary_jobs.push(*index);locations.insert(key.clone(),item.asset.clone());
         }else{new.push(*index);}
     }
-    let total=new.iter().try_fold(0usize,|sum,&i|sum.checked_add(pending[i].bytes.len()).ok_or("資產總量溢出"))?;
+    let total=new.iter().try_fold(0usize,|sum,&i|sum.checked_add(pending[i].bytes.len()).ok_or("资产总量溢出"))?;
     // Reserve the maximum index/header size before choosing the pack path.
     // This is a preparation decision, never a fallback after an encode error.
     let pack=new.len()>=3&&new.len()<=asset_pack::MAX_ENTRIES&&total>=64*1024&&total<=asset_pack::MAX_BYTES-4*1024*1024-16;
@@ -696,19 +696,19 @@ fn runtime_artifact_bytes(
     let directory = PathBuf::from(
         run.get("runDirectory")
             .and_then(Value::as_str)
-            .ok_or("運算缺少目錄來源")?,
+            .ok_or("运算缺少目录来源")?,
     )
     .canonicalize()
     .map_err(|e| e.to_string())?;
     let runtime = runtime.canonicalize().map_err(|e| e.to_string())?;
     if directory == runtime || !directory.starts_with(&runtime) {
-        return Err("產物來源不在本機已知運算根目錄".into());
+        return Err("产物来源不在本机已知运算根目录".into());
     }
     let path = PathBuf::from(
         artifact
             .get("path")
             .and_then(Value::as_str)
-            .ok_or("產物缺少檔案來源")?,
+            .ok_or("产物缺少文件来源")?,
     )
     .canonicalize()
     .map_err(|e| e.to_string())?;
@@ -721,14 +721,14 @@ fn runtime_artifact_bytes(
         || path == outputs
         || !path.starts_with(&outputs)
     {
-        return Err("產物不在該運算輸出目錄".into());
+        return Err("产物不在该运算输出目录".into());
     }
     if fs::metadata(&path).map_err(|e| e.to_string())?.len() > 128 * 1024 * 1024 {
-        return Err("產物超過128MB保存預算".into());
+        return Err("产物超过128MB保存预算".into());
     }
     let bytes = fs::read(path).map_err(|e| e.to_string())?;
     if artifact.get("sha256").and_then(Value::as_str) != Some(sha(&bytes).as_str()) {
-        return Err("產物內容與實算雜湊不符".into());
+        return Err("产物内容与实算哈希不符".into());
     }
     Ok(bytes)
 }
@@ -738,7 +738,7 @@ fn runtime_root() -> Result<PathBuf, String> {
     }
     Ok(PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .parent()
-        .ok_or("找不到運算根目錄")?
+        .ok_or("找不到运算根目录")?
         .join("runtime"))
 }
 pub(crate) fn is_workspace_record(value: &Value) -> bool {
@@ -770,12 +770,12 @@ fn with_journal_index<T>(
     }
     let meta = fs::symlink_metadata(&path).map_err(|e| e.to_string())?;
     if meta.file_type().is_symlink() || !meta.is_file() {
-        return Err("執行資產索引不安全".into());
+        return Err("执行资产索引不安全".into());
     }
     let mut indexes = JOURNAL_INDEXES
         .get_or_init(|| Mutex::new(std::collections::HashMap::new()))
         .lock()
-        .map_err(|_| "執行資產索引不可用")?;
+        .map_err(|_| "执行资产索引不可用")?;
     if indexes.len() >= 8 && !indexes.contains_key(directory) {
         if let Some(key) = indexes.keys().next().cloned() {
             indexes.remove(&key);
@@ -796,9 +796,9 @@ fn with_journal_index<T>(
             break;
         }
         if !line.ends_with('\n') || count > 32 * 1024 * 1024 {
-            return Err("執行資產索引不完整或單筆過大".into());
+            return Err("执行资产索引不完整或单笔过大".into());
         }
-        let assets: Vec<Value> = serde_json::from_str(&line).map_err(|_| "執行資產索引損壞")?;
+        let assets: Vec<Value> = serde_json::from_str(&line).map_err(|_| "执行资产索引损坏")?;
         for asset in assets {
             index.locations.insert(asset_pack::logical_key(&asset),asset.clone());
             index.entries.insert(journal_key(&asset), asset);
@@ -820,7 +820,7 @@ fn register_assets(directory: &Path, assets: &[Value]) -> Result<(), String> {
         .map(|m| m.file_type().is_symlink())
         .unwrap_or(false)
     {
-        return Err("執行資產索引不能是符號連結".into());
+        return Err("执行资产索引不能是符号链接".into());
     }
     let bytes = serde_json::to_vec(assets).map_err(|e| e.to_string())?;
     let mut file = fs::OpenOptions::new()
@@ -851,7 +851,7 @@ fn stage_prepared_workspace_unit(directory:&Path,prepared:&PreparedUnit,runtime:
     let mut request=prepared.request.clone();
     let leases=&prepared.facts;
     let execution_id = identity(&request, "executionId")?;
-    let unit_id = identity(request.get("unit").ok_or("缺少工件資料")?, "id")?;
+    let unit_id = identity(request.get("unit").ok_or("缺少工件资料")?, "id")?;
     let cleanup_runtime = request
         .get("cleanupRuntime")
         .and_then(Value::as_bool)
@@ -908,7 +908,7 @@ fn stage_prepared_workspace_unit(directory:&Path,prepared:&PreparedUnit,runtime:
                             .get("runDirectory")
                             .and_then(Value::as_str)
                             .map(PathBuf::from)
-                            .ok_or("運算缺少目錄來源")?;
+                            .ok_or("运算缺少目录来源")?;
                         let workspace_runs = directory.join("algorithm-runs");
                         let owned_runs = if workspace_runs.is_dir()
                             && run_path
@@ -932,7 +932,7 @@ fn stage_prepared_workspace_unit(directory:&Path,prepared:&PreparedUnit,runtime:
                     );
                     let asset = queue_asset(&mut pending_assets,bytes,mime);
                     assets.push(asset.clone());
-                    let object = artifact.as_object_mut().ok_or("產物格式錯誤")?;
+                    let object = artifact.as_object_mut().ok_or("产物格式错误")?;
                     object.remove("path");
                     object.remove("memoryRef");
                     object.remove("residentRaster");
@@ -953,8 +953,8 @@ fn stage_prepared_workspace_unit(directory:&Path,prepared:&PreparedUnit,runtime:
     }
     let (locations,containers,asset_writes)=flush_workspace_assets(directory,&pending_assets)?;
     let resolve=|asset:&mut Value|->Result<(),String>{
-        let location=locations.get(&asset_pack::logical_key(asset)).ok_or("保存後資產定位遺失")?;
-        if asset_pack::core(location)!=asset_pack::core(asset){return Err("保存後資產原始身份改變".into());}
+        let location=locations.get(&asset_pack::logical_key(asset)).ok_or("保存后资产定位遗失")?;
+        if asset_pack::core(location)!=asset_pack::core(asset){return Err("保存后资产原始身份改变".into());}
         *asset=location.clone();Ok(())
     };
     if let Some(runs)=request["runs"].as_array_mut(){for run in runs {
@@ -966,14 +966,14 @@ fn stage_prepared_workspace_unit(directory:&Path,prepared:&PreparedUnit,runtime:
     let record_started=Instant::now();
     request
         .as_object_mut()
-        .ok_or("執行紀錄格式錯誤")?
+        .ok_or("执行记录格式错误")?
         .remove("workspaceRoot");
     if let Some(object) = request.as_object_mut() {
         object.remove("cleanupRuntime");
     }
     let bytes = serde_json::to_vec(&DurableUnit { request: &request, leases: &leases }).map_err(|e| e.to_string())?;
     if bytes.len() > 32 * 1024 * 1024 {
-        return Err("單件結構資料超過32MB".into());
+        return Err("单件结构资料超过32MB".into());
     }
     let mut reference = store_asset(directory, &bytes, "application/json")?;
     let record_ms=record_started.elapsed().as_secs_f64()*1000.;
@@ -1025,7 +1025,7 @@ fn remove_owned_run_directory(candidate: &Path, root: &Path) -> Result<bool, Str
     }
     let candidate_meta = fs::symlink_metadata(candidate).map_err(|e| e.to_string())?;
     if candidate_meta.file_type().is_symlink() || !candidate_meta.is_dir() {
-        return Err("執行目錄不是安全的實體資料夾，拒絕清理".into());
+        return Err("执行目录不是安全的实体文件夹，拒绝清理".into());
     }
     let canonical_root = root.canonicalize().map_err(|e| e.to_string())?;
     let canonical_candidate = candidate.canonicalize().map_err(|e| e.to_string())?;
@@ -1043,7 +1043,7 @@ pub(crate) fn save_inspection_unit_impl(app: tauri::AppHandle, mut request: Valu
     save_prepared_unit(app, &PreparedUnit::prepare(std::mem::take(&mut request))?)
 }
 pub(crate) fn save_prepared_unit(app:tauri::AppHandle,prepared:&PreparedUnit)->Result<Value,String>{
-    let _lock = RECORD_LOCK.lock().map_err(|_| "執行紀錄寫入器不可用")?;
+    let _lock = RECORD_LOCK.lock().map_err(|_| "执行记录写入器不可用")?;
     let mut request=prepared.request.clone();
     if let Some(path) = request
         .get("workspaceRoot")
@@ -1055,12 +1055,12 @@ pub(crate) fn save_prepared_unit(app:tauri::AppHandle,prepared:&PreparedUnit)->R
     }
     hydrate_leased_facts(&mut request,&prepared.facts)?;
     let execution_id = identity(&request, "executionId")?;
-    let unit_id = identity(request.get("unit").ok_or("缺少工件資料")?, "id")?;
+    let unit_id = identity(request.get("unit").ok_or("缺少工件资料")?, "id")?;
     persist_leased_runtime_artifacts(&mut request,&runtime_root()?,Some(prepared))?;
     strip_inline(&mut request);
     let bytes = serde_json::to_vec(&request).map_err(|e| e.to_string())?;
     if bytes.len() > 32 * 1024 * 1024 {
-        return Err("單件結構資料超過32MB；圖像應以產物引用保存".into());
+        return Err("单件结构资料超过32MB；图像应以产物引用保存".into());
     }
     let directory = execution_root(&app, &execution_id)?;
     let path = directory.join(format!("{}.json", sha(unit_id.as_bytes())));
@@ -1147,14 +1147,14 @@ fn read_workspace_unit(reference: &Value) -> Result<Value, String> {
         reference
             .get("root")
             .and_then(Value::as_str)
-            .ok_or("執行紀錄缺少工程根目錄")?,
+            .ok_or("执行记录缺少工程根目录")?,
     )?;
     let bytes = crate::workspace::read_workspace_asset_bytes(&directory, reference)?;
-    let mut value: Value = serde_json::from_slice(&bytes).map_err(|_| "執行紀錄損壞")?;
+    let mut value: Value = serde_json::from_slice(&bytes).map_err(|_| "执行记录损坏")?;
     if value["executionId"] != reference["executionId"]
         || value["unit"]["id"] != reference["unitId"]
     {
-        return Err("執行紀錄識別不符".into());
+        return Err("执行记录识别不符".into());
     }
     // Returned per-unit records can be placed on the active canvas. Give their
     // image descriptors a verified owning root so a subsequent normal project
@@ -1184,10 +1184,10 @@ fn read_workspace_unit(reference: &Value) -> Result<Value, String> {
                             .as_u64()
                             .is_none_or(|size| size > 32 * 1024 * 1024)
                     {
-                        return Err("程式文字引用格式錯誤或超過32MB預算".into());
+                        return Err("程序文字引用格式错误或超过32MB预算".into());
                     }
                     let code = crate::workspace::read_workspace_asset_bytes(&directory, code_ref)?;
-                    run["code"] = json!(String::from_utf8(code).map_err(|_| "程式文字不是UTF-8")?);
+                    run["code"] = json!(String::from_utf8(code).map_err(|_| "程序文字不是UTF-8")?);
                 }
             }
         }
@@ -1214,7 +1214,7 @@ fn read_unit(app: &tauri::AppHandle, reference: &Value) -> Result<Value, String>
     let b = fs::read(p).map_err(|e| e.to_string())?;
     if let Some(expected) = reference.get("sha256").and_then(Value::as_str) {
         if sha(&b) != expected {
-            return Err("執行紀錄雜湊不符".into());
+            return Err("执行记录哈希不符".into());
         }
     }
     let mut value:Value=serde_json::from_slice(&b).map_err(|e| e.to_string())?;
@@ -1279,7 +1279,7 @@ pub fn list_inspection_units(
         let manifest: Value = serde_json::from_slice(
             &fs::read(directory.join("manifest.agentcv.json")).map_err(|e| e.to_string())?,
         )
-        .map_err(|_| "工程清單損壞")?;
+        .map_err(|_| "工程清单损坏")?;
         let mut records = std::collections::BTreeMap::new();
         collect_records(&manifest, &execution_id, &mut records);
         for staged in journal_entries(&directory)? {
@@ -1323,7 +1323,7 @@ fn artifact_of<'a>(unit: &'a Value, reference: &Value) -> Result<(&'a Value, &'a
             a.iter()
                 .find(|r| r.get("runId").and_then(Value::as_str) == Some(run_id.as_str()))
         })
-        .ok_or("此工件沒有對應運算")?;
+        .ok_or("此工件没有对应运算")?;
     let artifact = run
         .get("artifacts")
         .and_then(Value::as_array)
@@ -1331,28 +1331,28 @@ fn artifact_of<'a>(unit: &'a Value, reference: &Value) -> Result<(&'a Value, &'a
             a.iter()
                 .find(|a| a.get("id").and_then(Value::as_str) == Some(artifact_id.as_str()))
         })
-        .ok_or("產物不存在")?;
+        .ok_or("产物不存在")?;
     Ok((run, artifact))
 }
 #[tauri::command]
 pub fn read_inspection_artifact(app: tauri::AppHandle, reference: Value) -> Result<Value, String> {
     let unit = read_unit(&app, &reference)?;
     let (run, artifact) = artifact_of(&unit, &reference)?;
-    if crate::artifact_capture::verified(artifact){return Err("此診斷產物未採集；請對指定圖片開啟 diagnostics 重跑".into());}
+    if crate::artifact_capture::verified(artifact){return Err("此诊断产物未采集；请对指定图片开启 diagnostics 重跑".into());}
     if artifact.get("pixelRetention").and_then(Value::as_str) == Some("metadata-only") {
-        return Err("此批次只保留產物摘要；若要查看像素，請重跑此工件或選擇保留全部圖像".into());
+        return Err("此批次只保留产物摘要；若要查看像素，请重跑此工件或选择保留全部图像".into());
     }
     let bytes = if is_workspace_record(&reference) {
-        let directory = owned_workspace(reference["root"].as_str().ok_or("執行紀錄缺少工程")?)?;
+        let directory = owned_workspace(reference["root"].as_str().ok_or("执行记录缺少工程")?)?;
         crate::workspace::read_workspace_asset_bytes(
             &directory,
-            artifact.get("assetRef").ok_or("產物缺少工程資產引用")?,
+            artifact.get("assetRef").ok_or("产物缺少工程资产引用")?,
         )?
     } else {
         runtime_artifact_bytes(run, artifact, &runtime_root()?)?
     };
     if bytes.len() > 32 * 1024 * 1024 {
-        return Err("產物超過單次預覽預算".into());
+        return Err("产物超过单次预览预算".into());
     }
     let mime = artifact.get("mime").and_then(Value::as_str).unwrap_or(
         if artifact.get("type").and_then(Value::as_str) == Some("image") {
@@ -1385,7 +1385,7 @@ pub(crate) fn relocate_records(
             {
                 value
                     .as_object_mut()
-                    .ok_or("執行紀錄引用錯誤")?
+                    .ok_or("执行记录引用错误")?
                     .remove("root");
                 return Ok(());
             }
@@ -1394,7 +1394,7 @@ pub(crate) fn relocate_records(
             value
                 .get("root")
                 .and_then(Value::as_str)
-                .ok_or("執行紀錄缺少來源工程")?,
+                .ok_or("执行记录缺少来源工程")?,
         )?;
         let mut metadata_reference = value.clone();
         metadata_reference["includeCode"] = json!(false);
@@ -1428,7 +1428,7 @@ pub(crate) fn relocate_records(
                 crate::workspace::read_workspace_asset_bytes(&source,&reference)?;
                 let physical_bytes=crate::workspace::read_workspace_asset_bytes(&source,physical)?;
                 let owned=store_asset(destination,&physical_bytes,"application/octet-stream")?;
-                if asset_pack::key(&owned)!=asset_pack::key(physical){return Err("拷貝容器身份不一致".into());}
+                if asset_pack::key(&owned)!=asset_pack::key(physical){return Err("拷贝容器身份不一致".into());}
                 assets.insert(owned["$asset"].as_str().unwrap().to_owned(),owned);
                 let mut logical=asset_pack::core(&reference);logical["packedIn"]=reference["packedIn"].clone();
                 assets.insert(asset_pack::key(&logical),logical);
@@ -1447,18 +1447,18 @@ pub(crate) fn relocate_records(
             let owned = store_asset(
                 destination,
                 &bytes,
-                reference["mime"].as_str().ok_or("產物類型缺失")?,
+                reference["mime"].as_str().ok_or("产物类型缺失")?,
             )?;
             if journal_key(&owned) != journal_key(&reference) {
-                return Err("產物資產引用不一致".into());
+                return Err("产物资产引用不一致".into());
             }
             assets.insert(owned["$asset"].as_str().unwrap().to_owned(), owned);
         }
         let stored = store_asset(destination, &bytes, "application/json")?;
         if stored["sha256"] != value["sha256"] {
-            return Err("執行紀錄拷貝後雜湊不一致".into());
+            return Err("执行记录拷贝后哈希不一致".into());
         }
-        let object = value.as_object_mut().ok_or("執行紀錄引用錯誤")?;
+        let object = value.as_object_mut().ok_or("执行记录引用错误")?;
         object.remove("root");
         assets.insert(value["$asset"].as_str().unwrap().to_owned(), value.clone());
         return Ok(());
@@ -1480,11 +1480,11 @@ pub(crate) fn relocate_records(
 }
 #[tauri::command]
 pub fn prepare_external_run_files(app: tauri::AppHandle, request: Value) -> Result<Value, String> {
-    let _lock = RECORD_LOCK.lock().map_err(|_| "檔案輸出器不可用")?;
+    let _lock = RECORD_LOCK.lock().map_err(|_| "文件输出器不可用")?;
     let id = identity(&request, "runId")?;
     let bytes = serde_json::to_vec(&request).map_err(|e| e.to_string())?;
     if bytes.len() > 32 * 1024 * 1024 {
-        return Err("診斷資料超過32MB，請分別開啟產物".into());
+        return Err("诊断资料超过32MB，请分别开启产物".into());
     }
     let bundle = sha(&bytes);
     let dir = root(&app, "external-records")?.join(&bundle);
@@ -1517,7 +1517,7 @@ pub fn prepare_external_run_files(app: tauri::AppHandle, request: Value) -> Resu
         }
         files.push(json!({"kind":kind,"name":name,"path":path,"readOnly":true,"reference":{"bundle":bundle,"name":name,"sha256":sha(&content)}}));
     }
-    Ok(json!({"runId":id,"files":files,"scope":"歷史實算唯讀副本；外部查看不改寫方案或驗收結果"}))
+    Ok(json!({"runId":id,"files":files,"scope":"历史实算只读副本；外部查看不改写方案或验收结果"}))
 }
 #[tauri::command]
 pub fn open_external_run_file(
@@ -1537,15 +1537,15 @@ pub fn open_external_run_file(
         ]
         .contains(&name.as_str())
     {
-        return Err("無效檔案引用".into());
+        return Err("无效文件引用".into());
     }
     let path = root(&app, "external-records")?.join(bundle).join(name);
     let b = fs::read(&path).map_err(|e| e.to_string())?;
     if reference.get("sha256").and_then(Value::as_str) != Some(sha(&b).as_str()) {
-        return Err("歷史檔案已被修改，未當作原始證據開啟".into());
+        return Err("历史文件已被修改，未当作原始证据开启".into());
     }
     if !["system", "cursor", "vscode"].contains(&application.as_str()) {
-        return Err("請選擇有效的開啟方式".into());
+        return Err("请选择有效的开启方式".into());
     }
     #[cfg(target_os = "macos")]
     {
@@ -1559,7 +1559,7 @@ pub fn open_external_run_file(
         }
         let result = c.arg(&path).output().map_err(|e| e.to_string())?;
         if !result.status.success() {
-            return Err("應用尚未安裝或無法開啟；請選擇其他開啟方式".into());
+            return Err("应用尚未安装或无法打开；请选择其他开启方式".into());
         }
     }
     #[cfg(not(target_os = "macos"))]
@@ -1575,7 +1575,7 @@ pub fn open_external_run_file(
         });
         c.arg(&path)
             .spawn()
-            .map_err(|e| format!("開啟應用失敗：{e}"))?;
+            .map_err(|e| format!("开启应用失败：{e}"))?;
     }
     Ok(json!({"opened":true,"path":path,"application":application,"readOnly":true}))
 }
@@ -1850,7 +1850,7 @@ mod portability_tests {
         corrupt["runs"][0]["artifacts"][0]["sha256"] = json!("0".repeat(64));
         assert!(save_workspace_unit(&source, corrupt, &runtime)
             .unwrap_err()
-            .contains("雜湊"));
+            .contains("哈希"));
         let receipt = save_workspace_unit(&source, request, &runtime).unwrap();
         let reference = receipt["recordRef"].clone();
         let raw = read_workspace_unit(&reference).unwrap();
@@ -1980,7 +1980,7 @@ mod portability_tests {
         let artifact=json!({"id":"facts","type":"json","mime":"application/json","sha256":sha(bytes),"bytes":bytes.len(),"dataStorage":"artifact-bytes","memoryRef":reference});
         let request=json!({"executionId":"memory-save","unit":{"id":"one","imageIds":["camera"]},"record":{"unitId":"one"},"runs":[{"runId":"run","code":"result={}","artifacts":[artifact]}]});
         let mut wrong=request.clone();wrong["runs"][0]["runId"]=json!("wrong-run");
-        assert!(save_workspace_unit(&workspace,wrong,&runtime).unwrap_err().contains("不屬於"));
+        assert!(save_workspace_unit(&workspace,wrong,&runtime).unwrap_err().contains("不属于"));
         let receipt=save_workspace_unit(&workspace,request.clone(),&runtime).unwrap();
         let saved=read_workspace_unit(&receipt["recordRef"]).unwrap();
         assert!(saved["runs"][0]["artifacts"][0].get("memoryRef").is_none());
@@ -2025,7 +2025,7 @@ mod portability_tests {
         let path=workspace.join(descriptor(raw,"application/octet-stream")["$asset"].as_str().unwrap());
         fs::write(&path,b"corrupted").unwrap();let journal=fs::read(workspace.join(JOURNAL)).unwrap();
         let mut next=request;next["executionId"]=json!("must-not-commit");
-        assert!(save_workspace_unit(&workspace,next.clone(),&runtime).unwrap_err().contains("不可覆寫"));
+        assert!(save_workspace_unit(&workspace,next.clone(),&runtime).unwrap_err().contains("不可覆写"));
         assert_eq!(fs::read(workspace.join(JOURNAL)).unwrap(),journal);
         assert!(fs::read_dir(workspace.join("assets")).unwrap().all(|entry|!entry.unwrap().path().to_string_lossy().ends_with(".tmp")));
         fs::write(path,raw).unwrap();
@@ -2205,18 +2205,18 @@ mod portability_tests {
 // Same durable writer as desktop IPC, with an explicit workspace for local
 // automation/acceptance. No alternate storage implementation or fake receipts.
 pub(crate) fn save_headless_unit(request: Value) -> Result<Value,String> {
-    let _lock=RECORD_LOCK.lock().map_err(|_|"執行紀錄寫入器不可用")?;
-    let directory=owned_workspace(request["workspaceRoot"].as_str().ok_or("無視窗執行需要工程路徑")?)?;
+    let _lock=RECORD_LOCK.lock().map_err(|_|"执行记录写入器不可用")?;
+    let directory=owned_workspace(request["workspaceRoot"].as_str().ok_or("无窗口执行需要工程路径")?)?;
     save_workspace_unit(&directory,request,&runtime_root()?)
 }
 
 pub(crate) fn read_headless_unit(reference: &Value)->Result<Value,String>{read_workspace_unit(reference)}
 pub(crate) fn read_headless_artifact(reference: &Value)->Result<Value,String>{
  let unit=read_workspace_unit(reference)?;let (_,artifact)=artifact_of(&unit,reference)?;
- if artifact.get("pixelRetention").and_then(Value::as_str)==Some("metadata-only"){return Err("此批次只保留產物摘要；若要查看像素，請重跑此工件或選擇保留全部圖像".into());}
- let directory=owned_workspace(reference["root"].as_str().ok_or("缺少工程路徑")?)?;
- let bytes=crate::workspace::read_workspace_asset_bytes(&directory,artifact.get("assetRef").ok_or("缺少產物引用")?)?;
- if bytes.len()>32*1024*1024{return Err("產物超過單次預覽預算".into());}
+ if artifact.get("pixelRetention").and_then(Value::as_str)==Some("metadata-only"){return Err("此批次只保留产物摘要；若要查看像素，请重跑此工件或选择保留全部图像".into());}
+ let directory=owned_workspace(reference["root"].as_str().ok_or("缺少工程路径")?)?;
+ let bytes=crate::workspace::read_workspace_asset_bytes(&directory,artifact.get("assetRef").ok_or("缺少产物引用")?)?;
+ if bytes.len()>32*1024*1024{return Err("产物超过单次预览预算".into());}
  let mime=artifact["mime"].as_str().unwrap_or("image/png");
  Ok(json!({"artifact":artifact,"dataURL":format!("data:{mime};base64,{}",STANDARD.encode(&bytes)),"verified":true}))
 }

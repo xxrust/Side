@@ -12,14 +12,14 @@ fn image_mime(path: &Path) -> Option<&'static str> {
 }
 fn relative_entry(root:&Path,path:&Path)->String{let mut relative=root.file_name().map(PathBuf::from).unwrap_or_default();let suffix=path.strip_prefix(root).unwrap_or(path);if !suffix.as_os_str().is_empty(){relative.push(suffix);}relative.to_string_lossy().replace('\\',"/")}
 fn collect(path: &Path, root:&Path, out: &mut Vec<PathBuf>, entries:&mut Vec<Value>, depth: usize) -> Result<(), String> {
-    if depth > 63 { return Err("圖片來源文件夾超過64層，請縮小選擇範圍".into()); }
-    if entries.len()>=100000{return Err("單次匯入目錄超過10萬項，請分批匯入".into());}
+    if depth > 63 { return Err("图片来源文件夹超过64层，请缩小选择范围".into()); }
+    if entries.len()>=100000{return Err("单次导入目录超过10万项，请分批导入".into());}
     entries.push(json!({"path":relative_entry(root,path),"kind":"directory"}));
-    for entry in fs::read_dir(path).map_err(|_| "無法讀取圖片文件夾")? {
-        let entry=entry.map_err(|_| "無法讀取圖片目錄項")?;let kind=entry.file_type().map_err(|_| "無法讀取文件類型")?;
+    for entry in fs::read_dir(path).map_err(|_| "无法读取图片文件夹")? {
+        let entry=entry.map_err(|_| "无法读取图片目录项")?;let kind=entry.file_type().map_err(|_| "无法读取文件类型")?;
         if kind.is_symlink()||entry.file_name().to_string_lossy().starts_with('.') { continue; }
         if kind.is_dir() { collect(&entry.path(),root,out,entries,depth+1)?; }
-        else if kind.is_file(){if entries.len()>=100000{return Err("單次匯入目錄超過10萬項，請分批匯入".into());}entries.push(json!({"path":relative_entry(root,&entry.path()),"kind":"file"}));if image_mime(&entry.path()).is_some(){out.push(entry.path());}}
+        else if kind.is_file(){if entries.len()>=100000{return Err("单次导入目录超过10万项，请分批导入".into());}entries.push(json!({"path":relative_entry(root,&entry.path()),"kind":"file"}));if image_mime(&entry.path()).is_some(){out.push(entry.path());}}
     } Ok(())
 }
 fn dimensions(b: &[u8]) -> Option<(u32,u32)> {
@@ -54,50 +54,50 @@ fn dimensions(b: &[u8]) -> Option<(u32,u32)> {
 fn extension(mime:&str)->&'static str {match mime{"image/jpeg"=>"jpg","image/webp"=>"webp","image/bmp"=>"bmp",_=>"png"}}
 
 pub(crate) fn index_dataset_files(root:&Path, paths:&[PathBuf], source_id:&str)->Result<Value,String>{
-    fs::create_dir_all(root.join("assets")).map_err(|_|"無法建立圖像來源儲存")?;
-    let canonical=root.canonicalize().map_err(|_|"無法定位圖像來源")?;let mut images=Vec::with_capacity(paths.len());
+    fs::create_dir_all(root.join("assets")).map_err(|_|"无法建立图像来源储存")?;
+    let canonical=root.canonicalize().map_err(|_|"无法定位图像来源")?;let mut images=Vec::with_capacity(paths.len());
     for (index,path) in paths.iter().enumerate(){
-        let metadata=fs::symlink_metadata(path).map_err(|_|format!("無法讀取圖片：{}",path.display()))?;
-        if metadata.file_type().is_symlink()||!metadata.is_file(){return Err("圖像來源必須是一般檔案，不接受符號連結".into());}
-        if metadata.len()==0||metadata.len()>MAX_IMAGE_FILE{return Err(format!("單張圖片超過目前128MB檔案預算：{}",path.display()));}
-        let mime=image_mime(path).ok_or("不支援的圖像格式")?;
-        let mut file=fs::File::open(path).map_err(|_|"圖片無法開啟")?;let mut header=vec![0u8;metadata.len().min(1024*1024) as usize];file.read_exact(&mut header).map_err(|_|"圖片標頭無法讀取")?;
-        let (width,height)=dimensions(&header).ok_or_else(||format!("無法解析圖片尺寸或超過6400萬像素：{}",path.display()))?;
+        let metadata=fs::symlink_metadata(path).map_err(|_|format!("无法读取图片：{}",path.display()))?;
+        if metadata.file_type().is_symlink()||!metadata.is_file(){return Err("图像来源必须是一般文件，不接受符号链接".into());}
+        if metadata.len()==0||metadata.len()>MAX_IMAGE_FILE{return Err(format!("单张图片超过目前128MB文件预算：{}",path.display()));}
+        let mime=image_mime(path).ok_or("不支持的图像格式")?;
+        let mut file=fs::File::open(path).map_err(|_|"图片无法打开")?;let mut header=vec![0u8;metadata.len().min(1024*1024) as usize];file.read_exact(&mut header).map_err(|_|"图片标头无法读取")?;
+        let (width,height)=dimensions(&header).ok_or_else(||format!("无法解析图片尺寸或超过6400万像素：{}",path.display()))?;
         // A single encoded file is the memory bound, independent of dataset size.
-        let bytes=fs::read(path).map_err(|_|"無法讀取圖片原件")?;let digest=format!("{:x}",Sha256::digest(&bytes));let relative=format!("assets/{digest}.{}",extension(mime));let asset=canonical.join(&relative);
-        if asset.exists(){let old=fs::read(&asset).map_err(|_|"無法核對圖像原件")?;if old!=bytes{return Err("圖像資產內容衝突".into());}}else{crate::workspace::atomic_write(&asset,&bytes)?;}
+        let bytes=fs::read(path).map_err(|_|"无法读取图片原件")?;let digest=format!("{:x}",Sha256::digest(&bytes));let relative=format!("assets/{digest}.{}",extension(mime));let asset=canonical.join(&relative);
+        if asset.exists(){let old=fs::read(&asset).map_err(|_|"无法核对图像原件")?;if old!=bytes{return Err("图像资产内容冲突".into());}}else{crate::workspace::atomic_write(&asset,&bytes)?;}
         images.push(json!({"id":format!("{source_id}:{index}"),"name":path.file_name().unwrap_or_default().to_string_lossy(),"sourcePath":path.to_string_lossy(),"sourceId":source_id,"width":width,"height":height,"contentSha256":digest,"assetRef":{"root":canonical.to_string_lossy(),"$asset":relative,"mime":mime,"sha256":digest,"size":bytes.len()},"dataUrl":""}));
     }
     let archived:Vec<Value>=images.iter().map(|image|json!({"id":image["id"],"name":image["name"],"width":image["width"],"height":image["height"],"objects":[],"contentSha256":image["contentSha256"],"dataURL":{"$asset":image["assetRef"]["$asset"],"mime":image["assetRef"]["mime"],"sha256":image["assetRef"]["sha256"],"size":image["assetRef"]["size"]}})).collect();
     let manifest=json!({"schema":"agentcv-workspace-1","project":{"schema":"agentcv-desktop-0.8","images":archived,"activeId":images.first().map(|image|image["id"].clone()),"config":{}}});
-    crate::workspace::atomic_write(&canonical.join("manifest.agentcv.json"),&serde_json::to_vec(&manifest).map_err(|_|"無法保存圖像來源索引")?)?;
+    crate::workspace::atomic_write(&canonical.join("manifest.agentcv.json"),&serde_json::to_vec(&manifest).map_err(|_|"无法保存图像来源索引")?)?;
     Ok(json!({"schema":"agentcv-dataset-import-1","sourceId":source_id,"root":canonical.to_string_lossy(),"count":images.len(),"images":images}))
 }
 
 #[tauri::command]
 pub async fn import_dataset_images(app:tauri::AppHandle,folder:bool)->Result<Value,String>{
-    let dialog=rfd::AsyncFileDialog::new().set_title("導入圖像來源");let mut selected_root=None;let mut structure=vec![];let mut paths=if folder{if let Some(directory)=dialog.pick_folder().await{let mut out=vec![];collect(directory.path(),directory.path(),&mut out,&mut structure,0)?;selected_root=Some(directory.path().to_path_buf());out}else{return Ok(json!({"images":[],"count":0}));}}else{if let Some(files)=dialog.add_filter("圖片",&["png","jpg","jpeg","bmp","webp"]).pick_files().await{files.into_iter().map(|file|file.path().to_path_buf()).collect()}else{return Ok(json!({"images":[],"count":0}));}};
+    let dialog=rfd::AsyncFileDialog::new().set_title("导入图像来源");let mut selected_root=None;let mut structure=vec![];let mut paths=if folder{if let Some(directory)=dialog.pick_folder().await{let mut out=vec![];collect(directory.path(),directory.path(),&mut out,&mut structure,0)?;selected_root=Some(directory.path().to_path_buf());out}else{return Ok(json!({"images":[],"count":0}));}}else{if let Some(files)=dialog.add_filter("图片",&["png","jpg","jpeg","bmp","webp"]).pick_files().await{files.into_iter().map(|file|file.path().to_path_buf()).collect()}else{return Ok(json!({"images":[],"count":0}));}};
     paths.sort();if selected_root.is_none(){if let Some(first)=paths.first().and_then(|p|p.parent()){let mut common=first.to_path_buf();while paths.iter().any(|p|!p.starts_with(&common)){if !common.pop(){break;}}selected_root=Some(common);}}
-    let source_id=format!("dataset-{}-{}",std::process::id(),std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_err(|_|"系統時間無效")?.as_nanos());
-    let root=app.path().app_data_dir().map_err(|_|"無法建立圖像來源目錄")?.join("image-sources").join(&source_id);
-    tauri::async_runtime::spawn_blocking(move||{let result=index_dataset_files(&root,&paths,&source_id).map(|mut result|{if let Some(images)=result["images"].as_array_mut(){for (image,path) in images.iter_mut().zip(paths.iter()){let relative=selected_root.as_ref().and_then(|r|path.strip_prefix(r).ok().map(|p|r.file_name().map(|n|PathBuf::from(n).join(p)).unwrap_or_else(||p.to_path_buf()))).unwrap_or_else(||PathBuf::from(path.file_name().unwrap_or_default()));image["sourceRelativePath"]=json!(relative.to_string_lossy().replace('\\',"/"));}}result["fileStructure"]=json!(structure);result});if result.is_err(){let _=fs::remove_dir_all(&root);}result}).await.map_err(|_|"圖像來源索引服務失敗")?
+    let source_id=format!("dataset-{}-{}",std::process::id(),std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_err(|_|"系统时间无效")?.as_nanos());
+    let root=app.path().app_data_dir().map_err(|_|"无法建立图像来源目录")?.join("image-sources").join(&source_id);
+    tauri::async_runtime::spawn_blocking(move||{let result=index_dataset_files(&root,&paths,&source_id).map(|mut result|{if let Some(images)=result["images"].as_array_mut(){for (image,path) in images.iter_mut().zip(paths.iter()){let relative=selected_root.as_ref().and_then(|r|path.strip_prefix(r).ok().map(|p|r.file_name().map(|n|PathBuf::from(n).join(p)).unwrap_or_else(||p.to_path_buf()))).unwrap_or_else(||PathBuf::from(path.file_name().unwrap_or_default()));image["sourceRelativePath"]=json!(relative.to_string_lossy().replace('\\',"/"));}}result["fileStructure"]=json!(structure);result});if result.is_err(){let _=fs::remove_dir_all(&root);}result}).await.map_err(|_|"图像来源索引服务失败")?
 }
 #[tauri::command]
 pub async fn read_workspace_asset(root:String,asset:Value)->Result<Value,String>{
-    tauri::async_runtime::spawn_blocking(move||{let bytes=crate::workspace::read_workspace_asset_bytes(Path::new(&root),&asset)?;let mime=asset["mime"].as_str().ok_or("圖像類型缺失")?;if !mime.starts_with("image/"){return Err("此接口只讀取圖像資產".into());}Ok(json!({"dataUrl":format!("data:{mime};base64,{}",STANDARD.encode(&bytes)),"mime":mime,"sha256":asset["sha256"],"size":bytes.len()}))}).await.map_err(|_|"圖像來源讀取服務失敗")?
+    tauri::async_runtime::spawn_blocking(move||{let bytes=crate::workspace::read_workspace_asset_bytes(Path::new(&root),&asset)?;let mime=asset["mime"].as_str().ok_or("图像类型缺失")?;if !mime.starts_with("image/"){return Err("此接口只读取图像资产".into());}Ok(json!({"dataUrl":format!("data:{mime};base64,{}",STANDARD.encode(&bytes)),"mime":mime,"sha256":asset["sha256"],"size":bytes.len()}))}).await.map_err(|_|"图像来源读取服务失败")?
 }
 #[tauri::command]
 pub async fn read_workspace_image_bytes(root:String,asset:Value)->Result<tauri::ipc::Response,String>{
     tauri::async_runtime::spawn_blocking(move||{
-        let mime=asset["mime"].as_str().ok_or("圖像類型缺失")?;
-        if !matches!(mime,"image/png"|"image/jpeg"|"image/webp"|"image/bmp"){return Err("此接口只讀取圖像資產".into());}
+        let mime=asset["mime"].as_str().ok_or("图像类型缺失")?;
+        if !matches!(mime,"image/png"|"image/jpeg"|"image/webp"|"image/bmp"){return Err("此接口只读取图像资产".into());}
         let bytes=crate::workspace::read_workspace_asset_bytes(Path::new(&root),&asset)?;
         Ok(tauri::ipc::Response::new(bytes))
-    }).await.map_err(|_|"圖像來源讀取服務失敗")?
+    }).await.map_err(|_|"图像来源读取服务失败")?
 }
 #[tauri::command]
 pub async fn open_dataset_workspace(root:String)->Result<String,String>{
-    tauri::async_runtime::spawn_blocking(move||crate::workspace::read_workspace_lazy(Path::new(&root))).await.map_err(|_|"圖像來源索引開啟失敗")?
+    tauri::async_runtime::spawn_blocking(move||crate::workspace::read_workspace_lazy(Path::new(&root))).await.map_err(|_|"图像来源索引开启失败")?
 }
 
 #[cfg(test)]

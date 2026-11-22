@@ -16,11 +16,11 @@ test('a multi-view workpiece leases every needed raster even with one-entry view
  const data=await setup(4),p=new Project();p.configureImageStore({cacheEntries:1,cacheBytes:8*1024*1024,readAsset:async()=>url});try{await p.load(data.project,realDecode);await p.withImagePixels(['sample-1','sample-2'],async rasters=>{assert.equal(rasters.length,2);assert.ok(p.pixels.has('sample-1')&&p.pixels.has('sample-2'));assert.ok(p.cacheInfo().pinned.includes('sample-1'));});assert.equal(p.pixels.size,1);assert.equal(p.cacheInfo().pinned.length,1);await assert.rejects(p.withImagePixels(['sample-1'],async()=>{throw Error('Deliberate caller failure')}),/Deliberate caller failure/);assert.deepEqual(p.cacheInfo().pinned,['sample-0']);}finally{await fs.rm(data.root,{recursive:true,force:true})}
 });
 test('concurrent requests coalesce and a project switch discards an in-flight real file read',async()=>{
- const data=await setup(4),p=new Project();let decodes=0,hold,entered;const enteredRead=new Promise(r=>entered=r);p.configureImageStore({readAsset:async(ref,{imageId})=>{if(imageId==='sample-2'){entered();await new Promise(resolve=>hold=resolve);}return 'data:image/png;base64,'+(await fs.readFile(path.join(ref.root,ref.$asset))).toString('base64');}});try{await p.load(data.project,async input=>{decodes++;return realDecode(input)});const [a,b]=await Promise.all([p.ensureImagePixels('sample-1'),p.ensureImagePixels('sample-1')]);assert.equal(a,b);assert.equal(decodes,2);const pending=p.ensureImagePixels('sample-2');await enteredRead;p.newProject();hold();await assert.rejects(pending,/專案已改變/);assert.equal(p.data.images.length,0);assert.equal(p.pixels.size,0);assert.equal(p.imageLoadErrors.size,0,'old project errors do not pollute the new project');}finally{await fs.rm(data.root,{recursive:true,force:true})}
+ const data=await setup(4),p=new Project();let decodes=0,hold,entered;const enteredRead=new Promise(r=>entered=r);p.configureImageStore({readAsset:async(ref,{imageId})=>{if(imageId==='sample-2'){entered();await new Promise(resolve=>hold=resolve);}return 'data:image/png;base64,'+(await fs.readFile(path.join(ref.root,ref.$asset))).toString('base64');}});try{await p.load(data.project,async input=>{decodes++;return realDecode(input)});const [a,b]=await Promise.all([p.ensureImagePixels('sample-1'),p.ensureImagePixels('sample-1')]);assert.equal(a,b);assert.equal(decodes,2);const pending=p.ensureImagePixels('sample-2');await enteredRead;p.newProject();hold();await assert.rejects(pending,/项目已改变/);assert.equal(p.data.images.length,0);assert.equal(p.pixels.size,0);assert.equal(p.imageLoadErrors.size,0,'old project errors do not pollute the new project');}finally{await fs.rm(data.root,{recursive:true,force:true})}
 });
 test('encoded headers avoid bulk decode for real inline imports; corruption rejects without replacing current project',async()=>{
  const p=new Project();let count=0;await p.addImages(Array.from({length:101},(_,i)=>({name:'original-'+i+'.png',dataUrl:url})),async input=>{count++;return realDecode(input)});assert.equal(count,1);assert.equal(p.data.images.length,101);assert.equal(p.image.contentSha256,hash);const before=p.data;
- const broken=JSON.parse(p.serialize());broken.images[100].dataURL='data:image/png;base64,'+Buffer.concat([bytes,Buffer.from('changed')]).toString('base64');await assert.rejects(p.load(broken,realDecode),/檔案內容雜湊不一致/);assert.equal(p.data,before);
+ const broken=JSON.parse(p.serialize());broken.images[100].dataURL='data:image/png;base64,'+Buffer.concat([bytes,Buffer.from('changed')]).toString('base64');await assert.rejects(p.load(broken,realDecode),/文件内容哈希不一致/);assert.equal(p.data,before);
 });
 test('thumbnail requests use true source pixels, are bounded separately and cannot masquerade as measurement rasters',async()=>{
  const data=await setup(70),p=new Project();let thumbnails=0;p.configureImageStore({readAsset:async()=>url,thumbnailer:async(input,{maxDimension})=>{thumbnails++;const image=await loadImage(Buffer.from(input.split(',')[1],'base64')),scale=Math.min(1,maxDimension/Math.max(image.width,image.height)),canvas=createCanvas(Math.round(image.width*scale),Math.round(image.height*scale));canvas.getContext('2d').drawImage(image,0,0,canvas.width,canvas.height);return {dataURL:'data:image/png;base64,'+canvas.toBuffer('image/png').toString('base64'),width:canvas.width,height:canvas.height};}});
@@ -39,9 +39,9 @@ test('binary preparation preserves file integrity, coalescing, fallback and proj
  try{
   await p.load(data.project,realDecode);
   const [a,b]=await Promise.all([p.ensureImagePixels('sample-1'),p.ensureImagePixels('sample-1')]);assert.equal(a,b);assert.equal(binaryReads,1);assert.equal(byteDecodes,1);assert.equal(a.contentSha256,hash);
-  changed=true;await assert.rejects(p.ensureImagePixels('sample-2'),/長度/);assert.equal(byteDecodes,1);assert.equal(p.pixels.has('sample-2'),false);
+  changed=true;await assert.rejects(p.ensureImagePixels('sample-2'),/长度/);assert.equal(byteDecodes,1);assert.equal(p.pixels.has('sample-2'),false);
   changed=false;let started=new Promise(resolve=>entered=resolve);gate=new Promise(resolve=>release=resolve);
-  const pending=p.ensureImagePixels('sample-3');await started;p.newProject();release();await assert.rejects(pending,/專案已改變/);assert.equal(byteDecodes,1);assert.equal(p.pixels.size,0);
+  const pending=p.ensureImagePixels('sample-3');await started;p.newProject();release();await assert.rejects(pending,/项目已改变/);assert.equal(byteDecodes,1);assert.equal(p.pixels.size,0);
  }finally{release?.();await fs.rm(data.root,{recursive:true,force:true});}
 });
 
@@ -58,14 +58,14 @@ test('binary display snapshots preserve original bytes, reject bad identity and 
   globalThis.FileReader=class{readAsDataURL(blob){blob.arrayBuffer().then(raw=>{this.result='data:'+blob.type+';base64,'+Buffer.from(raw).toString('base64');this.onload();},error=>{this.error=error;this.onerror();});}};
   try{assert.equal(await display.snapshot(),url,'a captured discussion snapshot remains portable after display URL retirement');}finally{if(priorReader===undefined)delete globalThis.FileReader;else globalThis.FileReader=priorReader;}
 
-  supplied=new ArrayBuffer(bytes.length-1);await assert.rejects(p.readImageDisplay('sample-0'),/長度/);
-  supplied=new ArrayBuffer(bytes.length);await assert.rejects(p.readImageDisplay('sample-0'),/雜湊/);
+  supplied=new ArrayBuffer(bytes.length-1);await assert.rejects(p.readImageDisplay('sample-0'),/长度/);
+  supplied=new ArrayBuffer(bytes.length);await assert.rejects(p.readImageDisplay('sample-0'),/哈希/);
   supplied=bytes.buffer.slice(bytes.byteOffset,bytes.byteOffset+bytes.byteLength);
-  p.image.contentSha256='0'.repeat(64);await assert.rejects(p.readImageDisplay('sample-0'),/雜湊/);
+  p.image.contentSha256='0'.repeat(64);await assert.rejects(p.readImageDisplay('sample-0'),/哈希/);
  }finally{await fs.rm(data.root,{recursive:true,force:true});}
 });
 test('binary display does not create a URL for a retired project read',async()=>{
  const data=await setup(1),p=new Project();let release;
  p.configureImageStore({readAsset:async()=>url,readAssetBytes:()=>new Promise(resolve=>release=resolve)});
- try{await p.load(data.project,realDecode);const pending=p.readImageDisplay('sample-0');p.newProject();release(bytes.buffer.slice(bytes.byteOffset,bytes.byteOffset+bytes.byteLength));await assert.rejects(pending,/專案已改變/);assert.equal(p.imageLoadErrors.size,0);}finally{await fs.rm(data.root,{recursive:true,force:true});}
+ try{await p.load(data.project,realDecode);const pending=p.readImageDisplay('sample-0');p.newProject();release(bytes.buffer.slice(bytes.byteOffset,bytes.byteOffset+bytes.byteLength));await assert.rejects(pending,/项目已改变/);assert.equal(p.imageLoadErrors.size,0);}finally{await fs.rm(data.root,{recursive:true,force:true});}
 });

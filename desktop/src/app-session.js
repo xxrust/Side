@@ -62,7 +62,7 @@ export function compactSessionProject(project,{retainRunIds=null}={}){
 export function browserSessionStore(){
  if(!globalThis.indexedDB)return null;
  const open=()=>new Promise((resolve,reject)=>{const request=indexedDB.open('agentcv-session',1);request.onupgradeneeded=()=>request.result.createObjectStore('session');request.onerror=()=>reject(request.error);request.onsuccess=()=>resolve(request.result);});
- const transact=async(mode,action)=>{const db=await open();try{return await new Promise((resolve,reject)=>{const tx=db.transaction('session',mode),request=action(tx.objectStore('session'));let result;request.onsuccess=()=>result=request.result;tx.oncomplete=()=>resolve(result);tx.onerror=()=>reject(tx.error);tx.onabort=()=>reject(tx.error||Error('工作階段寫入中止'));});}finally{db.close();}};
+ const transact=async(mode,action)=>{const db=await open();try{return await new Promise((resolve,reject)=>{const tx=db.transaction('session',mode),request=action(tx.objectStore('session'));let result;request.onsuccess=()=>result=request.result;tx.oncomplete=()=>resolve(result);tx.onerror=()=>reject(tx.error);tx.onabort=()=>reject(tx.error||Error('工作阶段写入中止'));});}finally{db.close();}};
  return {read:()=>transact('readonly',store=>store.get('last')),write:content=>transact('readwrite',store=>store.put(content,'last'))};
 }
 export class AppSession{
@@ -70,11 +70,11 @@ export class AppSession{
  async start(){
   if(!this.store)return;
   this.restoring=true;
-  try{const text=await this.store.read();if(!text)return;const session=typeof text==='string'?JSON.parse(text):text;if(session?.schema!=='agentcv-app-session-1'||!session.project||!session.ui)throw Error('工作階段格式不完整');this.projectPath=session.projectPath||null;this.savedProject=session.savedProject||(session.dirty?null:session.project);await this.restore(session);this.last=text;}
-  catch(error){this.blocked=true;this.onError('無法恢復上次工作階段，原紀錄已保留：'+error.message);}
+  try{const text=await this.store.read();if(!text)return;const session=typeof text==='string'?JSON.parse(text):text;if(session?.schema!=='agentcv-app-session-1'||!session.project||!session.ui)throw Error('工作阶段格式不完整');this.projectPath=session.projectPath||null;this.savedProject=session.savedProject||(session.dirty?null:session.project);await this.restore(session);this.last=text;}
+  catch(error){this.blocked=true;this.onError('无法恢复上次工作阶段，原记录已保留：'+error.message);}
   finally{this.restoring=false;}
  }
- schedule(){if(!this.store||this.blocked||this.restoring)return;clearTimeout(this.timer);this.timer=setTimeout(()=>{this.flush().catch(error=>this.onError('工作階段尚未保存：'+error.message));},this.delay);}
+ schedule(){if(!this.store||this.blocked||this.restoring)return;clearTimeout(this.timer);this.timer=setTimeout(()=>{this.flush().catch(error=>this.onError('工作阶段尚未保存：'+error.message));},this.delay);}
  acceptProject(project,path=null){this.savedProject=jsonSnapshot(project);this.projectPath=path;this.blocked=false;this.last=null;this.lastFingerprint=null;this.schedule();}
  async flush(){
   clearTimeout(this.timer);await this.ready;if(!this.store||this.blocked||this.restoring)return false;

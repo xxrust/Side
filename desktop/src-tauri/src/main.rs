@@ -29,10 +29,10 @@ fn acquire_instance_lock(path: &Path) -> Result<(), std::io::Error> {
     {
         let result = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
         if result != 0 {
-            return Err(std::io::Error::new(std::io::ErrorKind::AlreadyExists, "AgentCV 已在運行；不允許多開"));
+            return Err(std::io::Error::new(std::io::ErrorKind::AlreadyExists, "AgentCV 已在运行；不允许多开"));
         }
     }
-    INSTANCE_LOCK.set(file).map_err(|_| std::io::Error::new(std::io::ErrorKind::AlreadyExists, "AgentCV 實例鎖定失敗"))
+    INSTANCE_LOCK.set(file).map_err(|_| std::io::Error::new(std::io::ErrorKind::AlreadyExists, "AgentCV 实例锁定失败"))
 }
 mod workspace;
 mod git_workspace;
@@ -99,9 +99,9 @@ fn image_file(path: &Path) -> bool {
         .unwrap_or(false)
 }
 fn collect(path: &Path, out: &mut Vec<PathBuf>) -> Result<(), String> {
-    for e in std::fs::read_dir(path).map_err(|_| "無法讀取圖片文件夾")? {
-        let e = e.map_err(|_| "無法讀取文件")?;
-        let t = e.file_type().map_err(|_| "無法讀取文件類型")?;
+    for e in std::fs::read_dir(path).map_err(|_| "无法读取图片文件夹")? {
+        let e = e.map_err(|_| "无法读取文件")?;
+        let t = e.file_type().map_err(|_| "无法读取文件类型")?;
         if t.is_symlink() {
             continue;
         }
@@ -111,14 +111,14 @@ fn collect(path: &Path, out: &mut Vec<PathBuf>) -> Result<(), String> {
             out.push(e.path())
         }
         if out.len() > 100 {
-            return Err("一次最多導入 100 張圖片，請選較小的文件夾".into());
+            return Err("一次最多导入 100 张图片，请选较小的文件夹".into());
         }
     }
     Ok(())
 }
 #[tauri::command]
 async fn import_images(folder: bool) -> Result<Vec<Imported>, String> {
-    let dialog = rfd::AsyncFileDialog::new().set_title("導入圖片");
+    let dialog = rfd::AsyncFileDialog::new().set_title("导入图片");
     let mut paths = if folder {
         if let Some(dir) = dialog.pick_folder().await {
             let mut out = vec![];
@@ -129,7 +129,7 @@ async fn import_images(folder: bool) -> Result<Vec<Imported>, String> {
         }
     } else {
         if let Some(files) = dialog
-            .add_filter("圖片", &["png", "jpg", "jpeg", "bmp", "webp"])
+            .add_filter("图片", &["png", "jpg", "jpeg", "bmp", "webp"])
             .pick_files()
             .await
         {
@@ -140,17 +140,17 @@ async fn import_images(folder: bool) -> Result<Vec<Imported>, String> {
     };
     paths.sort();
     if paths.len() > 100 {
-        return Err("一次最多導入 100 張圖片".into());
+        return Err("一次最多导入 100 张图片".into());
     }
     let mut total = 0;
     let mut out = vec![];
     for path in paths {
-        let size = std::fs::metadata(&path).map_err(|_| "無法讀取圖片")?.len();
+        let size = std::fs::metadata(&path).map_err(|_| "无法读取图片")?.len();
         total += size;
         if total > 128 * 1024 * 1024 {
-            return Err("本次圖片總量超過 128 MB".into());
+            return Err("本次图片总量超过 128 MB".into());
         }
-        let bytes = std::fs::read(&path).map_err(|_| "圖片讀取失敗")?;
+        let bytes = std::fs::read(&path).map_err(|_| "图片读取失败")?;
         let ext = path
             .extension()
             .and_then(|s| s.to_str())
@@ -177,8 +177,8 @@ async fn import_images(folder: bool) -> Result<Vec<Imported>, String> {
 #[tauri::command]
 async fn open_project(directory: Option<String>) -> Result<Option<Value>, String> {
     let mut dialog = rfd::AsyncFileDialog::new()
-        .set_title("開啟 AgentCV 專案")
-        .add_filter("AgentCV 專案", &["agentcv", "json"]);
+        .set_title("开启 AgentCV 项目")
+        .add_filter("AgentCV 项目", &["agentcv", "json"]);
     let location = directory.map(PathBuf::from).or_else(|| std::env::current_exe().ok()
         .and_then(|exe|exe.ancestors().find(|p|p.extension().is_some_and(|e|e=="app")).and_then(Path::parent).map(Path::to_path_buf)));
     if let Some(location) = location { dialog = dialog.set_directory(location); }
@@ -196,7 +196,7 @@ async fn save_file(content: String, report: bool) -> Result<Option<String>, Stri
         "project.agentcv.json"
     };
     let Some(f) = rfd::AsyncFileDialog::new()
-        .set_title("另存新檔")
+        .set_title("另存新档")
         .set_file_name(name)
         .save_file()
         .await
@@ -207,10 +207,10 @@ async fn save_file(content: String, report: bool) -> Result<Option<String>, Stri
     let tmp = f
         .path()
         .with_extension(format!("agentcv-{}.tmp", std::process::id()));
-    std::fs::write(&tmp, content).map_err(|_| "寫入失敗，原檔未改動")?;
+    std::fs::write(&tmp, content).map_err(|_| "写入失败，原文件未改动")?;
     if std::fs::rename(&tmp, f.path()).is_err() {
         let _ = std::fs::remove_file(&tmp);
-        return Err("無法替換目標檔案；請另存新檔".into());
+        return Err("无法替换目标文件；请另存新档".into());
     }
     Ok(Some(f.path().to_string_lossy().into()))
 }
@@ -229,32 +229,33 @@ fn executable(name: &str) -> Option<PathBuf> {
 }
 fn agent_command(app: &tauri::AppHandle, script: &str) -> Result<Command, String> {
     let node = executable(if cfg!(windows) { "node.exe" } else { "node" })
-        .ok_or("找不到 Node.js，請先安裝 Node.js 20 以上版本")?;
+        .ok_or("找不到 Node.js，请先安装 Node.js 20 以上版本")?;
     let dev = PathBuf::from(env!("CARGO_MANIFEST_DIR")).parent().unwrap().to_path_buf();
-    let resources = app.path().resource_dir().map_err(|_| "找不到應用資源")?;
+    let resources = app.path().resource_dir().map_err(|_| "找不到应用资源")?;
     let scripts = if resources.join("bridge").join(script).is_file() { resources.join("bridge") }
         else if cfg!(debug_assertions) { dev.join("scripts") }
-        else { return Err("應用內缺少 Agent 橋接資源，請重新安裝".into()); };
+        else { return Err("应用内缺少 Agent 桥接资源，请重新安装".into()); };
     let cwd = if let Some(configured) = std::env::var_os("AGENTCV_RUNTIME_ROOT") {
         PathBuf::from(configured)
     } else if cfg!(debug_assertions) {
         dev.join("runtime")
     } else {
-        app.path().app_data_dir().map_err(|_| "找不到 Agent 設定目錄")?.join("runtime")
+        app.path().app_data_dir().map_err(|_| "找不到 Agent 设置目录")?.join("runtime")
     };
-    std::fs::create_dir_all(&cwd).map_err(|_| "無法建立專案執行目錄")?;
-    let data=app.path().app_data_dir().map_err(|_| "找不到 Agent 設定目錄")?;
-    std::fs::create_dir_all(&data).map_err(|_| "無法建立 Agent 設定目錄")?;
+    std::fs::create_dir_all(&cwd).map_err(|_| "无法建立项目执行目录")?;
+    let data=app.path().app_data_dir().map_err(|_| "找不到 Agent 设置目录")?;
+    std::fs::create_dir_all(&data).map_err(|_| "无法建立 Agent 设置目录")?;
     let package_root=if let Some(configured)=std::env::var_os("AGENTCV_RESOURCE_DIR"){PathBuf::from(configured)}
         else if cfg!(debug_assertions) && dev.join("agent-packages").is_dir(){dev.join("agent-packages")}
         else if resources.join("agent-packages").is_dir(){resources.join("agent-packages")}
-        else {return Err("應用內缺少 Agent 套件資源，請重新打包".into())};
+        else {return Err("应用内缺少 Agent 套件资源，请重新打包".into())};
     let mut command=background_command::new(node);
     command.arg(scripts.join(script)).env("AGENTCV_AGENT_CONFIG",data.join("agent-profile.json"))
         .env("AGENTCV_RESOURCE_DIR",package_root).env("AGENTCV_TOOL_CONTRACT",scripts.join("agent-contract.json"))
         .env("AGENTCV_DEFAULT_ADAPTER","codex")
         .env("AGENTCV_AUTONOMOUS","1")
         .env("AGENTCV_CODEX_PATH",executable("codex").unwrap_or_else(||PathBuf::from("codex")))
+        .env("AGENTCV_AGY_PATH",executable("agy").unwrap_or_else(||PathBuf::from("agy")))
         .env("PI_OFFLINE","1").env("PI_TELEMETRY","0").current_dir(cwd);
     if let Some(cli)=executable("pi").and_then(|p|std::fs::canonicalize(p).ok()) {
         if let Some(parent)=cli.parent() { let sdk=parent.join("index.js");if sdk.is_file(){command.env("AGENTCV_PI_ENTRY",sdk);} }
@@ -264,27 +265,27 @@ fn agent_command(app: &tauri::AppHandle, script: &str) -> Result<Command, String
 fn agent_profile_command(app: &tauri::AppHandle, mode: &str, input: Option<Value>) -> Result<Value, String> {
     let mut command=agent_command(app,"agent-resources.mjs")?;
     command.arg(mode).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
-    let mut child=command.spawn().map_err(|error|format!("無法讀寫 Agent 設定：{error}"))?;
+    let mut child=command.spawn().map_err(|error|format!("无法读写 Agent 设置：{error}"))?;
     if let Some(value)=input {
         let content=serde_json::to_vec(&value).map_err(|error|error.to_string())?;
-        if content.len()>1024*1024 { let _=child.kill();let _=child.wait();return Err("Agent 設定超過 1 MB".into()); }
-        child.stdin.take().ok_or("無法開啟設定輸入")?.write_all(&content).map_err(|error|error.to_string())?;
+        if content.len()>1024*1024 { let _=child.kill();let _=child.wait();return Err("Agent 设置超过 1 MB".into()); }
+        child.stdin.take().ok_or("无法打开设置输入")?.write_all(&content).map_err(|error|error.to_string())?;
     } else { drop(child.stdin.take()); }
     let output=child.wait_with_output().map_err(|error|error.to_string())?;
     if !output.status.success(){return Err(String::from_utf8_lossy(&output.stderr).chars().take(8000).collect());}
-    serde_json::from_slice(&output.stdout).map_err(|error|format!("Agent 設定回覆格式無效：{error}"))
+    serde_json::from_slice(&output.stdout).map_err(|error|format!("Agent 设置回复格式无效：{error}"))
 }
 #[tauri::command]
 async fn image_manager_request(app: tauri::AppHandle, request: Value) -> Result<Value,String> {
     tauri::async_runtime::spawn_blocking(move|| {
         let bytes=serde_json::to_vec(&request).map_err(|e|e.to_string())?;
-        if bytes.len()>128000 {return Err("圖像管理員請求過大".into());}
+        if bytes.len()>128000 {return Err("图像管理员请求过大".into());}
         let mut command=agent_command(&app,"image-manager.mjs")?;
-        let mut child=command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().map_err(|_|"無法啟動圖像管理員")?;
-        child.stdin.take().ok_or("無法傳入檔案結構")?.write_all(&bytes).map_err(|_|"無法傳入檔案結構")?;
-        let output=child.wait_with_output().map_err(|_|"圖像管理員程序未完成")?;
+        let mut child=command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().map_err(|_|"无法启动图像管理员")?;
+        child.stdin.take().ok_or("无法传入文件结构")?.write_all(&bytes).map_err(|_|"无法传入文件结构")?;
+        let output=child.wait_with_output().map_err(|_|"图像管理员程序未完成")?;
         if !output.status.success(){return Err(String::from_utf8_lossy(&output.stderr).chars().take(2000).collect());}
-        serde_json::from_slice(&output.stdout).map_err(|_|"圖像管理員回覆格式錯誤".into())
+        serde_json::from_slice(&output.stdout).map_err(|_|"图像管理员回复格式错误".into())
     }).await.map_err(|e|e.to_string())?
 }
 #[tauri::command]
@@ -297,19 +298,19 @@ async fn save_agent_profile(app: tauri::AppHandle, config: Value) -> Result<Valu
 }
 #[tauri::command]
 async fn pick_agent_package(app: tauri::AppHandle) -> Result<Value, String> {
-    let Some(folder)=rfd::AsyncFileDialog::new().set_title("選擇含 SKILL.md 或 plugin manifest 的資料夾").pick_folder().await else { return Ok(Value::Null); };
+    let Some(folder)=rfd::AsyncFileDialog::new().set_title("选择含 SKILL.md 或 plugin manifest 的文件夹").pick_folder().await else { return Ok(Value::Null); };
     let input=json!({"path":folder.path().to_string_lossy()});
     tauri::async_runtime::spawn_blocking(move||agent_profile_command(&app,"--inspect",Some(input))).await.map_err(|error|error.to_string())?
 }
 #[tauri::command]
 fn pi_start(app: tauri::AppHandle, state: tauri::State<Session>) -> Result<String, String> {
-    let mut lock = state.pi.lock().map_err(|_| "Pi 狀態讀取失敗")?;
+    let mut lock = state.pi.lock().map_err(|_| "Pi 状态读取失败")?;
     *lock = None;
     let mut child = agent_command(&app,"agent-host.mjs")?
         .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped())
-        .spawn().map_err(|error|format!("Agent 啟動失敗：{error}"))?;
-    let stdin = child.stdin.take().ok_or("無法建立 Pi 輸入")?;
-    let stdout = child.stdout.take().ok_or("無法建立 Pi 輸出")?;
+        .spawn().map_err(|error|format!("Agent 启动失败：{error}"))?;
+    let stdin = child.stdin.take().ok_or("无法建立 Pi 输入")?;
+    let stdout = child.stdout.take().ok_or("无法建立 Pi 输出")?;
     if let Some(stderr) = child.stderr.take() {
         let log = app.path().app_data_dir().ok().map(|dir| dir.join("codex-sessions").join("pi.stderr.log"));
         std::thread::spawn(move || {
@@ -350,6 +351,7 @@ fn pi_send(command: Value, state: tauri::State<Session>) -> Result<(), String> {
         "reset",
         "set_model",
         "tool_response",
+        "tool_permission_state",
         "permission_response",
         "goal_control",
         "auth_providers",
@@ -361,13 +363,13 @@ fn pi_send(command: Value, state: tauri::State<Session>) -> Result<(), String> {
     ]
     .contains(&kind)
     {
-        return Err("不支援的 Pi 命令".into());
+        return Err("不支持的 Pi 命令".into());
     }
-    let mut lock = state.pi.lock().map_err(|_| "Pi 狀態讀取失敗")?;
-    let process = lock.as_mut().ok_or("Pi 尚未啟動")?;
-    let text = serde_json::to_string(&command).map_err(|_| "命令序列化失敗")?;
-    writeln!(process.stdin, "{}", text).map_err(|_| "Pi 連線已中斷")?;
-    process.stdin.flush().map_err(|_| "Pi 寫入失敗".to_string())
+    let mut lock = state.pi.lock().map_err(|_| "Pi 状态读取失败")?;
+    let process = lock.as_mut().ok_or("Pi 尚未启动")?;
+    let text = serde_json::to_string(&command).map_err(|_| "命令序列化失败")?;
+    writeln!(process.stdin, "{}", text).map_err(|_| "Pi 连线已中断")?;
+    process.stdin.flush().map_err(|_| "Pi 写入失败".to_string())
 }
 fn main() {
     if std::env::args().nth(1).as_deref()==Some("--cv-resident-headless") {if let Err(error)=cv_runtime::headless_service(){eprintln!("{error}");std::process::exit(1);}return;}
@@ -509,7 +511,7 @@ fn main() {
             // explicitly discarded edits and invokes complete_app_exit.
             api.prevent_exit();
             if saving {
-                let _ = app.emit("workspace-saving", json!({"status":"saving","message":"專案正在保存，完成後即可退出。"}));
+                let _ = app.emit("workspace-saving", json!({"status":"saving","message":"项目正在保存，完成后即可退出。"}));
             }
             let _ = app.emit("app-exit-requested", json!({"saving":saving}));
         }

@@ -19,7 +19,7 @@ export function durableInspectionProduct(product){
  const value=copy(product,referenced,facts);
  for(const run of value.runs||[])for(const artifact of run.artifacts||[])if(references.has(`${run.runId}:${artifact.id}`))artifact.dataStorage='artifact-bytes';
  const inlineImages=new Map();for(const run of product.runs||[])for(const artifact of run.artifacts||[])if(artifact.type==='image'&&artifact.pixelRetention!=='metadata-only'&&!artifact.path&&!artifact.assetRef&&(artifact.dataURL||artifact.dataUrl))inlineImages.set(`${run.runId}:${artifact.id}`,artifact.dataURL||artifact.dataUrl);
- for(const run of value.runs||[])for(const artifact of run.artifacts||[]){const inline=inlineImages.get(`${run.runId}:${artifact.id}`);if(inline){artifact.dataURL=inline;continue;}if(artifact.type==='image'&&artifact.pixelRetention!=='metadata-only'&&!artifact.path&&!artifact.assetRef)throw Error('圖像產物缺少可持久讀取的來源；不能移除唯一像素內容後宣稱保存。');}
+ for(const run of value.runs||[])for(const artifact of run.artifacts||[]){const inline=inlineImages.get(`${run.runId}:${artifact.id}`);if(inline){artifact.dataURL=inline;continue;}if(artifact.type==='image'&&artifact.pixelRetention!=='metadata-only'&&!artifact.path&&!artifact.assetRef)throw Error('图像产物缺少可持久读取的来源；不能移除唯一像素内容后宣称保存。');}
  return value;
 }
 export function createInspectionRecords(invoke,archive){return {
@@ -36,10 +36,10 @@ export function createInspectionRecords(invoke,archive){return {
 // Read the exact persisted unit selected by output mode, without switching the
 // user's active image. Every asynchronous boundary rechecks selection ownership.
 export async function restoreCurrentOutputRecord(project,model,records,guard){
- const current=()=>{if(!guard?.isCurrent?.())throw Error('已切換工件或方案；未套用先前輸出');};
- if(!model.recordRef)throw Error('本件沒有可讀取的執行紀錄');current();
+ const current=()=>{if(!guard?.isCurrent?.())throw Error('已切换工件或方案；未套用先前输出');};
+ if(!model.recordRef)throw Error('本件没有可读取的执行记录');current();
  const saved=await records.read(model.recordRef);current();
- if(saved.record?.unitId!==model.unitId||saved.executionId!==model.executionId||!saved.record?.imageIds?.includes(model.imageId))throw Error('讀取的紀錄不屬於目前工件或執行');
+ if(saved.record?.unitId!==model.unitId||saved.executionId!==model.executionId||!saved.record?.imageIds?.includes(model.imageId))throw Error('读取的记录不属于目前工件或执行');
  const runs=project.restoreInspectionUnit(saved,model.recordRef);current();
  for(const run of runs)for(const artifact of run.artifacts||[])if(artifact.type==='image'&&artifact.pixelRetention!=='metadata-only'&&!artifact.dataURL&&!artifact.dataUrl){
   current();const loaded=await records.artifact({...model.recordRef,runId:run.runId,artifactId:artifact.id});current();project.setInspectionArtifactPreview(run.runId,artifact.id,loaded.dataURL);
@@ -52,15 +52,15 @@ export async function restoreCurrentOutputRecord(project,model,records,guard){
 export async function loadCurrentOutputImage(project,model,artifact,records,guard){
  const epoch=project.epoch,data=project.data;
  const current=()=>{
-  if(project.epoch!==epoch||project.data!==data||!guard?.isCurrent?.())throw Error('已切換工件或輸出；未套用先前圖像');
+  if(project.epoch!==epoch||project.data!==data||!guard?.isCurrent?.())throw Error('已切换工件或输出；未套用先前图像');
   const live=project.data.algorithmRuns?.find(run=>run.runId===model.run.runId)?.artifacts?.find(a=>a.id===artifact.id);
-  if(!live||live.sha256!==artifact.sha256)throw Error('本次圖像所屬運算已切換；未套用先前圖像');
+  if(!live||live.sha256!==artifact.sha256)throw Error('本次图像所属运算已切换；未套用先前图像');
  };
  // Current pixels survive a summary-only durable save. Return a transient
  // preview without copying those pixels back into the serialized project.
  current();const cached=workpieceArtifactPixel(project,model.unitId,model.run.runId,artifact.id);if(cached)return {...artifact,dataURL:cached,dataUrl:cached};
- if(artifact?.pixelRetention==='metadata-only')throw Error('此批次只保留產物摘要；若要查看像素，請重跑此工件或選擇保留全部圖像');
- if(!model.recordRef)throw Error('本次產物尚未保存可讀取引用');
- const loaded=await records.artifact({...model.recordRef,runId:model.run.runId,artifactId:artifact.id});current();if(!loaded?.dataURL&&!loaded?.dataUrl)throw Error('執行紀錄沒有返回此輸出圖的像素資料');
+ if(artifact?.pixelRetention==='metadata-only')throw Error('此批次只保留产物摘要；若要查看像素，请重跑此工件或选择保留全部图像');
+ if(!model.recordRef)throw Error('本次产物尚未保存可读取引用');
+ const loaded=await records.artifact({...model.recordRef,runId:model.run.runId,artifactId:artifact.id});current();if(!loaded?.dataURL&&!loaded?.dataUrl)throw Error('执行记录没有返回此输出图的像素资料');
  return project.setInspectionArtifactPreview(model.run.runId,artifact.id,loaded.dataURL||loaded.dataUrl);
 }

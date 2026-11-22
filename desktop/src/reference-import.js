@@ -2,14 +2,14 @@
 // animation-only path. Prepare all bytes before committing any reference.
 export async function readReferenceFiles(files,{readData,onReading=()=>{}}){
  const list=Array.from(files||[]);
- if(list.length>40||list.reduce((sum,file)=>sum+file.size,0)>64*1024*1024)throw Error('參考資料一次最多 40 份、64 MB');
- if(list.some(file=>file.size>32*1024*1024))throw Error('單份參考資料最多 32 MB');
+ if(list.length>40||list.reduce((sum,file)=>sum+file.size,0)>64*1024*1024)throw Error('参考资料一次最多 40 份、64 MB');
+ if(list.some(file=>file.size>32*1024*1024))throw Error('单份参考资料最多 32 MB');
  if(list.length)onReading();
  const records=[];
  for(const file of list){
   const isText=/\.(txt|md|json|csv|gltf)$/i.test(file.name)||file.type.startsWith('text/'),image=file.type.startsWith('image/');
   const text=isText?(await file.text()).slice(0,512000):null;
-  records.push({name:file.name,mime:file.type||'application/octet-stream',dataURL:await readData(file),type:isText?'text':'attachment',text,extractedText:text,parseStatus:isText?'text':image?'image':'unparsed',parseNote:isText?'可讀文字':image?'可預覽圖片':'原件保留，尚未解析內容／幾何'});
+  records.push({name:file.name,mime:file.type||'application/octet-stream',dataURL:await readData(file),type:isText?'text':'attachment',text,extractedText:text,parseStatus:isText?'text':image?'image':'unparsed',parseNote:isText?'可读文字':image?'可预览图片':'原件保留，尚未解析内容／几何'});
  }
  return records;
 }

@@ -15,7 +15,7 @@ static REGISTRY:OnceLock<Mutex<Registry>>=OnceLock::new();
 pub(crate) static TEST_LOCK:Mutex<()>=Mutex::new(());
 fn matches(reference:&Value,image:&Value)->Result<(),String>{
  if reference["kind"]!="runtime-original"||reference["imageId"]!=image["id"]||reference["width"]!=image["width"]||reference["height"]!=image["height"]
-  ||image["source"]["contentSha256"].as_str().is_some_and(|hash|reference["sha256"]!=hash){return Err("原圖內存資源與本次來源不一致".into());}
+  ||image["source"]["contentSha256"].as_str().is_some_and(|hash|reference["sha256"]!=hash){return Err("原图内存资源与本次来源不一致".into());}
  Ok(())
 }
 pub fn lookup(image:&Value)->Result<Option<Original>,String>{
@@ -23,15 +23,15 @@ pub fn lookup(image:&Value)->Result<Option<Original>,String>{
  matches(reference,image)?;
  let mut r=REGISTRY.get_or_init(Default::default).lock().map_err(|e|e.to_string())?;
  let Some(index)=r.entries.iter().position(|v|v.reference["token"]==reference["token"]) else{r.misses+=1;return Ok(None)};
- if r.entries[index].reference!=*reference{return Err("原圖內存資源身份不一致".into());}
+ if r.entries[index].reference!=*reference{return Err("原图内存资源身份不一致".into());}
  let original=r.entries.remove(index).unwrap();r.entries.push_back(original.clone());r.hits+=1;Ok(Some(original))
 }
 pub fn capture(image:&Value,bytes:Vec<u8>)->Result<Original,String>{
- if bytes.is_empty()||bytes.len()>64*1024*1024{return Err("原圖大小超過輸入限制".into());}
+ if bytes.is_empty()||bytes.len()>64*1024*1024{return Err("原图大小超过输入限制".into());}
  let hash=format!("{:x}",Sha256::digest(&bytes));
- if image["source"]["contentSha256"].as_str().is_some_and(|v|v!=hash){return Err("原圖與來源內容雜湊不一致".into());}
+ if image["source"]["contentSha256"].as_str().is_some_and(|v|v!=hash){return Err("原图与来源内容哈希不一致".into());}
  let mut r=REGISTRY.get_or_init(Default::default).lock().map_err(|e|e.to_string())?;
- while r.entries.len()>=MAX_ENTRIES||r.bytes+bytes.len()>MAX_BYTES{let old=r.entries.pop_front().ok_or("原圖內存預算不足")?;r.bytes-=old.bytes.len();}
+ while r.entries.len()>=MAX_ENTRIES||r.bytes+bytes.len()>MAX_BYTES{let old=r.entries.pop_front().ok_or("原图内存预算不足")?;r.bytes-=old.bytes.len();}
  r.sequence+=1;r.misses+=1;
  let token=format!("{:x}",Sha256::digest(format!("{:?}:{}:{}:{hash}",SystemTime::now(),std::process::id(),r.sequence)));
  let reference=json!({"kind":"runtime-original","token":token,"imageId":image["id"],"width":image["width"],"height":image["height"],"sha256":hash,"bytes":bytes.len()});

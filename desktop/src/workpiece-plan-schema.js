@@ -27,6 +27,7 @@ export const workpiecePlanSchema={
 workpiecePlanSchema.properties.understanding=understandingBindingSchema;
 workpiecePlanSchema.properties.execution.properties.resourceInputs=resourceInputSchema;
 workpiecePlanSchema.$defs.node.properties.aboutIds={type:'array',minItems:1,uniqueItems:true,items:string};
+workpiecePlanSchema.$defs.node.properties.disabled={type:'boolean',description:'When true, masks this operator node during testing (displayed gray in the flowchart and skipped with reason NODE_DISABLED) while keeping its declared metrics, rules, and category exits in the scheme.'};
 workpiecePlanSchema.$defs.node.properties.expected_outputs.items.properties.meaning=outputMeaningSchema;
 workpiecePlanSchema.$defs.node.properties.inputs.additionalProperties.properties.meaning=outputMeaningSchema;
 workpiecePlanSchema.properties.metricBindings.items.properties.quantityId=string;

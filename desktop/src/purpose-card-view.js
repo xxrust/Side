@@ -175,7 +175,7 @@ export function renderCompilationSummary(compileResult) {
     }
     return `
       <div class="compilation-summary success">
-        <h4>✓ 方案結構編譯通過（仍需執行、案例回歸與發布）</h4>
+        <h4>✓ 方案结构编译通过（仍需执行、案例回归与发布）</h4>
         ${warnings.length > 0 
           ? `<div class="warnings-count">${warnings.length} 个警告</div>` 
           : ''}

@@ -19,7 +19,7 @@ import {validatePipelineEvidenceProposal} from '../src/pipeline-evidence-contrac
 
 const require=createRequire(import.meta.url),{createCanvas}=require('../../qa/node_modules/@napi-rs/canvas');
 const exec=promisify(execFile),desktop=path.resolve(new URL('..',import.meta.url).pathname);
-function plan(){return {id:'documentation-qa',execution:{unit:'workpiece',inputSlots:[{id:'image',required:true}]},classificationSpec:{schema:'agentcv-classification-spec-1',id:'size',provenance:[{type:'human',ref:'QA image-width rule only',status:'confirmed'}],categories:[{id:'known',label:'已讀尺寸',quality:'good'},{id:'missing',label:'缺少',quality:'undetermined'}],metrics:[{id:'width',unit:'px',range:{min:0,max:1000}}],rules:[{id:'size',categoryId:'known',when:{metric:'width',interval:{min:0,max:1000,includeMin:true,includeMax:true}}}],coverage:{policy:'exhaustive'},missing:{NOT_FOUND:'missing',MISSING:'missing',SKIPPED:'missing'},conflicts:{mode:'priority',priority:['size']},aggregation:{mode:'all-good'},fault:{exit:'FAULT'}},operatorGraph:{nodes:[{id:'measure',title:'讀取像素尺寸',documentation:'直接讀圖寬，不推估實際工件尺寸。',parameters:{},expected_outputs:[{id:'size',type:'evidence'}],code:'with step("size", documentation="這裡只讀原圖的像素寬度。") as s:\n    width = int(image.shape[1])\n    s.set_output("width", width)\n    save_json("size", {"width": width})\nresult = {"valid": True, "width": width}'}],edges:[]},metricBindings:[{metric:'width',nodeId:'measure',path:'width'}]};}
+function plan(){return {id:'documentation-qa',execution:{unit:'workpiece',inputSlots:[{id:'image',required:true}]},classificationSpec:{schema:'agentcv-classification-spec-1',id:'size',provenance:[{type:'human',ref:'QA image-width rule only',status:'confirmed'}],categories:[{id:'known',label:'已读尺寸',quality:'good'},{id:'missing',label:'缺少',quality:'undetermined'}],metrics:[{id:'width',unit:'px',range:{min:0,max:1000}}],rules:[{id:'size',categoryId:'known',when:{metric:'width',interval:{min:0,max:1000,includeMin:true,includeMax:true}}}],coverage:{policy:'exhaustive'},missing:{NOT_FOUND:'missing',MISSING:'missing',SKIPPED:'missing'},conflicts:{mode:'priority',priority:['size']},aggregation:{mode:'all-good'},fault:{exit:'FAULT'}},operatorGraph:{nodes:[{id:'measure',title:'读取像素尺寸',documentation:'直接读图宽，不推估实际工件尺寸。',parameters:{},expected_outputs:[{id:'size',type:'evidence'}],code:'with step("size", documentation="这里只读原图的像素宽度。") as s:\n    width = int(image.shape[1])\n    s.set_output("width", width)\n    save_json("size", {"width": width})\nresult = {"valid": True, "width": width}'}],edges:[]},metricBindings:[{metric:'width',nodeId:'measure',path:'width'}]};}
 
 test('free documentation survives real Python execution, persistence and edits without invalidating results',async()=>{
  const temp=await fs.mkdtemp(path.join(os.tmpdir(),'agentcv-node-documentation-'));
@@ -35,8 +35,8 @@ test('free documentation survives real Python execution, persistence and edits w
   assert.equal(result.execution.counts.execution.FAULT,0);
   const run=p.data.algorithmRuns[0];assert.equal(run.status,'SUCCEEDED',run.traceback);assert.equal(run.result.width,32);
   assert.equal(run.evidenceAudit.status,'READY_FOR_REVIEW',JSON.stringify(run.evidenceAudit.errors));assert.equal(run.artifacts.length,1,'no documentation-only images are required');
-  assert.equal(run.documentation,p.purposeScheme.operatorGraph.nodes[0].documentation);assert.equal(run.procedureTrace.nodes[0].documentation,'這裡只讀原圖的像素寬度。');
-  const before=JSON.stringify(run),basis=schemeFingerprint(p.purposeScheme),next='# 尺寸從哪裡來\n\n直接讀取圖像寬度，這不是毫米測量。\n\n'+('自由段落，無需三欄。\n\n'.repeat(30));
+  assert.equal(run.documentation,p.purposeScheme.operatorGraph.nodes[0].documentation);assert.equal(run.procedureTrace.nodes[0].documentation,'这里只读原图的像素宽度。');
+  const before=JSON.stringify(run),basis=schemeFingerprint(p.purposeScheme),next='# 尺寸从哪里来\n\n直接读取图像宽度，这不是毫米测量。\n\n'+('自由段落，无需三栏。\n\n'.repeat(30));
   setNodeDocumentation(p,'measure',next,{schemeId:p.purposeScheme.id});
   assert.equal(schemeFingerprint(p.purposeScheme),basis);assert.equal(algorithmRunCurrent(p,run),true);assert.equal(JSON.stringify(run),before,'immutable execution snapshot');
   assert.equal(buildProgramFlow(p).nodes[0].documentation,next);
@@ -50,16 +50,16 @@ test('free documentation survives real Python execution, persistence and edits w
  }finally{await fs.rm(temp,{recursive:true,force:true});}
 });
 test('legacy prose remains readable without three fixed headings',()=>{
- const legacy={justification:{tool:{reason:'定位外框。'},parameters:[{name:'threshold',reason:'暫用設定，未比較。',source:'agent-proposal'}],boundaries:[{condition:'遮擋尚未驗證。',onFailure:'UNKNOWN'}]}};
- const doc=nodeDocumentation(legacy);assert.equal(doc.legacy,true);for(const value of ['定位外框','暫用設定','遮擋尚未驗證'])assert.ok(doc.text.includes(value));assert.doesNotMatch(doc.text,/為何使用此|適用邊界/);
- assert.deepEqual(nodeDocumentation({...legacy,documentation:'單段說明'}),{text:'單段說明',legacy:false});
+ const legacy={justification:{tool:{reason:'定位外框。'},parameters:[{name:'threshold',reason:'暂用设置，未比较。',source:'agent-proposal'}],boundaries:[{condition:'遮挡尚未验证。',onFailure:'UNKNOWN'}]}};
+ const doc=nodeDocumentation(legacy);assert.equal(doc.legacy,true);for(const value of ['定位外框','暂用设置','遮挡尚未验证'])assert.ok(doc.text.includes(value));assert.doesNotMatch(doc.text,/为何使用此|适用边界/);
+ assert.deepEqual(nodeDocumentation({...legacy,documentation:'单段说明'}),{text:'单段说明',legacy:false});
 });
 test('tool and schema allow documents without fixed justification fields',()=>{
  const tool=agentTools.find(t=>t.function.name==='run_algorithm').function.parameters;
  assert.ok(!tool.required.includes('justification'));assert.equal(tool.properties.documentation.type,'string');
  assert.ok(agentTools.some(t=>t.function.name==='set_node_documentation'));
  const scheme=plan();scheme.operatorGraph.nodes[0].documentation=42;assert.equal(compileScheme(scheme).ok,false);
- const builtin=createPipelinePlan({task:'holes',documentations:{features:'這裡量測封閉孔洞。'}});assert.equal(validatePipelineEvidenceProposal(builtin).valid,true);
+ const builtin=createPipelinePlan({task:'holes',documentations:{features:'这里量测封闭孔洞。'}});assert.equal(validatePipelineEvidenceProposal(builtin).valid,true);
 });
 
 test('output-mode fast refresh opens, preserves scrolling, updates and closes the document without rebuilding images',async()=>{
@@ -68,9 +68,9 @@ test('output-mode fast refresh opens, preserves scrolling, updates and closes th
   const p=h.api.project;p.data.purposeScheme=h.w.JSON.parse(JSON.stringify(plan()));await h.api.go(6);await h.tick();
   const view=h.api.inquiryView,flow=view.programFlow;view.outputView.focus('measure');view.render();
   const image=view.outputView.surface.image;flow.openEvidence('scheme::measure');
-  const panel=h.w.document.querySelector('.node-document-panel');assert.ok(panel);assert.match(panel.textContent,/直接讀圖寬/);assert.equal(panel.querySelector('nav'),null);
+  const panel=h.w.document.querySelector('.node-document-panel');assert.ok(panel);assert.match(panel.textContent,/直接读图宽/);assert.equal(panel.querySelector('nav'),null);
   const body=panel.querySelector('.program-evidence-body');body.scrollTop=100;view.render();assert.equal(h.w.document.querySelector('.node-document-panel'),panel);assert.equal(body.scrollTop,100);assert.equal(view.outputView.surface.image,image);
-  setNodeDocumentation(p,'measure','新的自由文檔。');view.render();assert.match(h.w.document.querySelector('.node-document-panel').textContent,/新的自由文檔/);assert.equal(view.outputView.surface.image,image);
+  setNodeDocumentation(p,'measure','新的自由文档。');view.render();assert.match(h.w.document.querySelector('.node-document-panel').textContent,/新的自由文档/);assert.equal(view.outputView.surface.image,image);
   h.w.document.querySelector('.node-document-panel header button').click();assert.equal(h.w.document.querySelector('.node-document-panel'),null);assert.equal(view.outputView.surface.image,image);
  }finally{h.close();}
 });
@@ -95,7 +95,7 @@ test('illustrated node article uses isolated diagrams and its controls update th
   assert.equal(exportedDOM.querySelectorAll('main script').length,0);
 
   const {JSDOM}=require('../../qa/node_modules/jsdom');
-  const demo=new JSDOM([...frames].find(frame=>frame.title.startsWith('互動示意')).srcdoc,{runScripts:'dangerously'});
+  const demo=new JSDOM([...frames].find(frame=>frame.title.startsWith('互动示意')).srcdoc,{runScripts:'dangerously'});
   try{
    const doc=demo.window.document,slider=doc.getElementById('dx');
    assert.match(doc.getElementById('reading').textContent,/25.0 px/);
@@ -103,7 +103,7 @@ test('illustrated node article uses isolated diagrams and its controls update th
    assert.match(doc.getElementById('reading').textContent,/-40.0 px/);
    doc.getElementById('reset').click();assert.match(doc.getElementById('reading').textContent,/25.0 px/);
   }finally{demo.window.close();}
-  assert.ok([...panel.querySelectorAll('button')].some(b=>b.textContent==='動畫模式'));
+  assert.ok([...panel.querySelectorAll('button')].some(b=>b.textContent==='动画模式'));
   const source=buildNodeAnimationPage(scheme.operatorGraph.nodes[0],{document:h.w.document});
   let scheduled=null,time=0;
   const evidence=new JSDOM(source,{runScripts:'dangerously',pretendToBeVisual:true,beforeParse(win){win.requestAnimationFrame=fn=>{scheduled=fn;return 1};win.cancelAnimationFrame=()=>{scheduled=null};}});
@@ -119,7 +119,7 @@ test('illustrated node article uses isolated diagrams and its controls update th
    assert.match(stats()[0].textContent,/y=262 px/);assert.match(stats()[1].textContent,/y=298 px/);
    const probe=doc.querySelector('#normal .probe').getAttribute('y1');
    progress.value=90;progress.dispatchEvent(new evidence.window.Event('input'));assert.notEqual(doc.querySelector('#normal .probe').getAttribute('y1'),probe);
-   click('#next');assert.equal(root.dataset.phase,'2');click('#next');assert.equal(root.dataset.phase,'3');click('#next');assert.equal(root.dataset.phase,'4');assert.match(stats()[1].textContent,/細化後 lid/);
+   click('#next');assert.equal(root.dataset.phase,'2');click('#next');assert.equal(root.dataset.phase,'3');click('#next');assert.equal(root.dataset.phase,'4');assert.match(stats()[1].textContent,/细化后 lid/);
    click('#restart');assert.equal(root.dataset.side,'0');assert.equal(root.dataset.phase,'0');assert.ok(scheduled);
    const step=()=>{const fn=scheduled;scheduled=null;time+=100;fn(time)};
    for(let i=0;i<21;i++)step();assert.equal(root.dataset.phase,'1');

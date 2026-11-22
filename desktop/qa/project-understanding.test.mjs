@@ -9,23 +9,23 @@ import {runDatasetScheme} from '../src/workpiece-runner.js';
 import {executeUnderstandingTool} from '../src/agent-understanding-tools.js';
 
 test('one shared understanding has readable prose, genuine review, immutable history and stale-proposal rejection',()=>{
- const p=new Workspace(),proposal=p.proposeUnderstanding(content(),{expectedRevision:0,reason:'先核對部件和含義'});
+ const p=new Workspace(),proposal=p.proposeUnderstanding(content(),{expectedRevision:0,reason:'先核对部件和含义'});
  assert.equal(understandingState(p).current,null);assert.equal(proposal.actor,'agent');
  p.confirmUnderstanding(proposal.id);const current=understandingState(p).current;assert.equal(current.actor,'human');assert.equal(current.content.quantities[0].state,'assumed');
- const document=understandingMarkdown(current.content);assert.match(document,/整件一起移動不算缺陷/);assert.match(document,/底座外邊到蓋板邊緣/);assert.match(document,/目前的假設/);
+ const document=understandingMarkdown(current.content);assert.match(document,/整件一起移动不算缺陷/);assert.match(document,/底座外边到盖板边缘/);assert.match(document,/目前的假设/);
  assert.throws(()=>current.content.objects[0].description='quiet rewrite',TypeError);
- const changed=content();changed.objects[0].description='改成整個外框';assert.throws(()=>p.proposeUnderstanding(changed,{expectedRevision:0,reason:'舊回合'}),/已改變/);
+ const changed=content();changed.objects[0].description='改成整个外框';assert.throws(()=>p.proposeUnderstanding(changed,{expectedRevision:0,reason:'旧回合'}),/已改变/);
  validateUnderstandingState(JSON.parse(p.serialize()));p.undo();assert.equal(understandingState(p).revision,0);p.redo();assert.equal(understandingState(p).revision,1);
 });
 test('a changed physical meaning blocks the actual dispatch while preserving the old plan and records',async()=>{
- const p=project(),oldPlan=structuredClone(p.purposeScheme),oldBasis=schemeFingerprint(oldPlan),changed=content();changed.quantities[0].description='兩個物體分別對齊後比較寬度差';
- const proposal=p.proposeUnderstanding(changed,{expectedRevision:1,reason:'改了量的含義'});p.confirmUnderstanding(proposal.id);
+ const p=project(),oldPlan=structuredClone(p.purposeScheme),oldBasis=schemeFingerprint(oldPlan),changed=content();changed.quantities[0].description='两个物体分别对齐后比较宽度差';
+ const proposal=p.proposeUnderstanding(changed,{expectedRevision:1,reason:'改了量的含义'});p.confirmUnderstanding(proposal.id);
  assert.ok(auditSchemeUnderstanding(p,p.purposeScheme).errors.some(e=>e.code==='UNDERSTANDING_STALE'));let dispatched=0;
- await assert.rejects(()=>runDatasetScheme(p,()=>{dispatched++;}),/編譯|方案|含義/);assert.equal(dispatched,0);assert.deepEqual(p.purposeScheme,oldPlan);assert.equal(schemeFingerprint(p.purposeScheme),oldBasis);
+ await assert.rejects(()=>runDatasetScheme(p,()=>{dispatched++;}),/编译|方案|含义/);assert.equal(dispatched,0);assert.deepEqual(p.purposeScheme,oldPlan);assert.equal(schemeFingerprint(p.purposeScheme),oldBasis);
  p.data.purposeScheme=bindSchemeUnderstanding(p,p.purposeScheme);assert.equal(auditSchemeUnderstanding(p,p.purposeScheme).ok,true);assert.notEqual(schemeFingerprint(p.purposeScheme),oldBasis);
 });
 test('display renaming does not invalidate computational meaning and a wrong metric/object contract is rejected',()=>{
- const p=project(),renamed=content();renamed.objects[0].name='上蓋';const q=p.proposeUnderstanding(renamed,{expectedRevision:1,reason:'只把名稱換成常用詞'});p.confirmUnderstanding(q.id);assert.equal(auditSchemeUnderstanding(p,p.purposeScheme).ok,true);
+ const p=project(),renamed=content();renamed.objects[0].name='上盖';const q=p.proposeUnderstanding(renamed,{expectedRevision:1,reason:'只把名称换成常用词'});p.confirmUnderstanding(q.id);assert.equal(auditSchemeUnderstanding(p,p.purposeScheme).ok,true);
  const bad=structuredClone(p.purposeScheme);bad.metricBindings[0].quantityId='lid';assert.ok(auditSchemeUnderstanding(p,bad).errors.some(e=>e.code==='QUANTITY_BINDING_REQUIRED'));
  const units=structuredClone(p.purposeScheme);units.classificationSpec.metrics[0].unit='mm';assert.ok(auditSchemeUnderstanding(p,units).errors.some(e=>e.code==='QUANTITY_UNIT_MISMATCH'));
 });
@@ -35,7 +35,7 @@ test('nested upstream contracts reject swapping equally typed contours of differ
  const candidate=bindSchemeUnderstanding(p,s);assert.ok(auditSchemeUnderstanding(p,candidate).errors.some(e=>e.code==='INPUT_MEANING_MISMATCH'));
 });
 test('agent tools can propose and explain but cannot sign human understanding or observations',async()=>{
- const p=project(),agent={p,ui:{refresh(){}}};const read=await executeUnderstandingTool(agent,'get_project_understanding',{});assert.equal(read.revision,1);assert.ok(read.document.includes('蓋板'));
+ const p=project(),agent={p,ui:{refresh(){}}};const read=await executeUnderstandingTool(agent,'get_project_understanding',{});assert.equal(read.revision,1);assert.ok(read.document.includes('盖板'));
  await assert.rejects(()=>executeUnderstandingTool(agent,'confirm_project_understanding',{proposal_id:'anything'}),/未知/);
 });
 test('references, ownership cycles and malformed restored understanding fail before use',()=>{

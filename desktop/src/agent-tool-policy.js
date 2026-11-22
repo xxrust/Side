@@ -36,6 +36,7 @@ const risks = Object.freeze({
   reject_purpose_scheme: TOOL_RISK.PROJECT_WRITE,
   set_node_documentation: TOOL_RISK.PROJECT_WRITE,
   rename_flow_node: TOOL_RISK.PROJECT_WRITE,
+  set_flow_node_disabled: TOOL_RISK.PROJECT_WRITE,
   create_pipeline: TOOL_RISK.PROJECT_WRITE,
   set_pipeline_graph: TOOL_RISK.PROJECT_WRITE,
   set_workpiece_info: TOOL_RISK.PROJECT_WRITE,
@@ -113,14 +114,14 @@ export function toolPolicy(name, args = {}) {
     humanDecision,
     approvalReason: requiresHumanApproval
       ? (risk === TOOL_RISK.UNKNOWN
-        ? '這個工具尚未完成風險註冊，宿主先阻止其執行，需由人明確批准。'
+        ? '这个工具尚未完成风险注册，宿主先阻止其执行，需由人明确批准。'
         : risk === TOOL_RISK.ENVIRONMENT
-        ? '這會修改專案執行環境或安裝依賴。'
+        ? '这会修改项目执行环境或安装依赖。'
         : risk === TOOL_RISK.COMPUTE
-          ? '這會啟動實際檢測或批量運算。'
+          ? '这会启动实际检测或批量运算。'
           : name==='apply_canvas_consultation'
-            ? '這會把人類回答寫入正式檢測規格並使既有結果需要回歸，請先核對回執。'
-            : '這會提出方案修改，需先由人採用。')
+            ? '这会把人类回答写入正式检测规格并使既有结果需要回归，请先核对回执。'
+            : '这会提出方案修改，需先由人采用。')
       : null,
   });
 }

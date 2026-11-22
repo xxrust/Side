@@ -24,7 +24,7 @@ test('map reuses positions and camera across image titles while rendering curren
   assert.equal(map.update({flow:next,runId:'scheme'}),ready);assert.equal(map.geometry,geometry);assert.equal(map.cache.size,1);assert.deepEqual({...map.main.camera},{x:12,y:15,scale:.5});
   const source=map.main.world.querySelector('[data-program-node="image"]');assert.ok(source.textContent.includes('original-b.bmp'));assert.ok(!source.textContent.includes('original-a.bmp'));
   assert.equal(map.main.world.querySelector('[data-program-node="node"]').getAttribute('data-status'),'SUCCEEDED');source.dispatchEvent(new w.MouseEvent('click',{bubbles:true}));assert.deepEqual(selected,['image']);
-  delete next.nodes[0].title;assert.equal(map.update({flow:next,runId:'scheme'}),ready);assert.ok(map.main.world.querySelector('[data-program-node="image"]').textContent.includes('未命名步驟'));assert.ok(!map.main.world.textContent.includes('original-a.bmp'));
+  delete next.nodes[0].title;assert.equal(map.update({flow:next,runId:'scheme'}),ready);assert.ok(map.main.world.querySelector('[data-program-node="image"]').textContent.includes('未命名步骤'));assert.ok(!map.main.world.textContent.includes('original-a.bmp'));
   next.nodes[0].kind='decision';const changed=map.update({flow:next,runId:'scheme'});assert.notEqual(changed,ready);await changed;assert.notEqual(map.geometry,geometry);
  }finally{dom.window.close();}
 });

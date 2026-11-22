@@ -81,9 +81,9 @@ save_json('boundary', result['boundaryChecks'], section='boundary')
 print('normal imports, dataclass and integral completed')
 `;
 function rationale(){return {
- tool:{reason:'以原彩色圖紅通道形成明確遮罩，使用本次編寫的積分表和 dataclass 統計支持像素；此算法不在內建算子名單。',expectedEvidence:[{kind:'artifact',type:'image',id:'mask'},{kind:'artifact',type:'image',id:'overlay'}]},
- parameters:[{name:'red_floor',source:'agent-proposal',reason:'此試驗明確指定紅強度128，檢查對已知彩色像素的作用，沒有宣稱此閾值由資料自動選定或適用其他相機。',verification:{kind:'artifact',type:'evidence',id:'stats'}}],
- boundaries:[{condition:'此程式需要至少一個符合紅通道條件的原圖像素；沒有支持則保留診斷。',check:{kind:'gate',id:'nonempty_foreground'},onFailure:'UNKNOWN'}]
+ tool:{reason:'以原彩色图红通道形成明确遮罩，使用本次编写的积分表和 dataclass 统计支持像素；此算法不在内置算子名单。',expectedEvidence:[{kind:'artifact',type:'image',id:'mask'},{kind:'artifact',type:'image',id:'overlay'}]},
+ parameters:[{name:'red_floor',source:'agent-proposal',reason:'此试验明确指定红强度128，检查对已知彩色像素的作用，没有宣称此阈值由资料自动选定或适用其他相机。',verification:{kind:'artifact',type:'evidence',id:'stats'}}],
+ boundaries:[{condition:'此程序需要至少一个符合红通道条件的原图像素；没有支持则保留诊断。',check:{kind:'gate',id:'nonempty_foreground'},onFailure:'UNKNOWN'}]
 }}
 function request(project,patch={}){
  const source=copy(algorithmContext(project).source),justification=rationale();
@@ -109,7 +109,7 @@ test('normal nonregistered Python algorithm preserves exact inputs, code, parame
 
 test('free documentation accepts partial legacy prose while invalid references and stale pixels reject atomically',async()=>{
  const project=await workspace(),executor=actualExecutor();
- for(const section of ['tool','parameters','boundaries']){const input=request(project);delete input.justification[section];input.documentation='說明可以自由組織，這次不填舊欄位。';const run=await runAlgorithm(project,input,executor.execute);assert.equal(run.status,'SUCCEEDED');assert.equal(run.evidenceAudit.status,'READY_FOR_REVIEW');}
+ for(const section of ['tool','parameters','boundaries']){const input=request(project);delete input.justification[section];input.documentation='说明可以自由组织，这次不填旧字段。';const run=await runAlgorithm(project,input,executor.execute);assert.equal(run.status,'SUCCEEDED');assert.equal(run.evidenceAudit.status,'READY_FOR_REVIEW');}
  const invalid=request(project);invalid.justification.tool.expectedEvidence=[{kind:'artifact',type:'image',id:'nonexistent-output'}];const before=JSON.stringify(project.data);await assert.rejects(runAlgorithm(project,invalid,executor.execute),error=>error.code==='ALGORITHM_EVIDENCE_PROPOSAL_REJECTED');assert.equal(JSON.stringify(project.data),before);
  const input=request(project);project.pixels.get(project.image.id).gray[0]+=1;await assert.rejects(runAlgorithm(project,input,executor.execute),error=>error.code==='ALGORITHM_SOURCE_STALE');assert.equal(executor.calls.length,3);
 });
@@ -199,8 +199,8 @@ test('host edge trial exposes explicit first/last policy with real PNG pixels an
  for(const selection of ['first','last']){
   const options={intent:'scan',selection,scanDirection:'outside-in',contrastPolarity:'any'},context=getEdgeSearchContext(project,{imageId:project.image.id,targetIds:[id],...options});
   const requirements=[...context.requiredParameters,...context.optionalParameterRequirements.filter(row=>options[row.name]!==undefined)];
-  const justification={tool:{reason:'工程師明確要求沿方向的第一或最後合格邊，直接在目前原圖真候選選序，保留其餘候選。',expectedEvidence:context.evidenceArtifacts.map(a=>({kind:'artifact',id:a.id,type:a.type}))},parameters:requirements.map(({name,source})=>({name,source,reason:`本次 ${name} 依明確掃描提案或沿用設定保存，與當次參數比較共同核對，不宣稱物件語義。`,verification:{kind:'artifact',id:'edge-parameter-comparison',type:'curves'}})),boundaries:context.gateIds.map(gate=>({condition:`本次 ${gate} 需有原圖實際支持；選序指令不能繞過固定品質與跨參數比較。`,check:{kind:'gate',id:gate},onFailure:'UNKNOWN'}))};
-  await trialEdgeSearch(project,{imageId:project.image.id,targetIds:[id],...options,source:context.source,reason:'按工程師的顯式序位指令試跑，保留人工資料與品質設定。',justification});
+  const justification={tool:{reason:'工程师明确要求沿方向的第一或最后合格边，直接在目前原图真候选选序，保留其余候选。',expectedEvidence:context.evidenceArtifacts.map(a=>({kind:'artifact',id:a.id,type:a.type}))},parameters:requirements.map(({name,source})=>({name,source,reason:`本次 ${name} 依明确扫描提案或沿用设置保存，与当次参数比较共同核对，不宣称对象语义。`,verification:{kind:'artifact',id:'edge-parameter-comparison',type:'curves'}})),boundaries:context.gateIds.map(gate=>({condition:`本次 ${gate} 需有原图实际支持；选序指令不能绕过固定品质与跨参数比较。`,check:{kind:'gate',id:gate},onFailure:'UNKNOWN'}))};
+  await trialEdgeSearch(project,{imageId:project.image.id,targetIds:[id],...options,source:context.source,reason:'按工程师的显式序位指令试跑，保留人工资料与品质设置。',justification});
   const measurement=project.image.result.targets[id].measurement;assert.equal(measurement.status,'MEASURED');assert.ok(Math.abs(measurement.width-(selection==='first'?260:244))<1);for(const edge of Object.values(measurement.edges)){assert.equal(edge.selection_policy.selection,selection);assert.equal(edge.selection_policy.scan.direction,'outside-in');assert.ok(edge.selection_policy.scanOrder.length>=2)}
  }
 });

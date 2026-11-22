@@ -37,7 +37,7 @@ export function createInspectionArchive({invoke,project,onChange=()=>{},onError=
     // Bounded process-local redirects for reads already in flight. Project and
     // all undo/redo snapshots above now contain the actual durable reference.
     while(resolved.size>256)resolved.delete(resolved.keys().next().value);
-   }else if(item.status==='FAILED'){failed.set(key(reference),reference);onError('歸檔失敗，檢測資料仍在記憶體中：'+item.error);}
+   }else if(item.status==='FAILED'){failed.set(key(reference),reference);onError('归档失败，检测资料仍在内存中：'+item.error);}
   }
   onChange(status);
  };
@@ -65,7 +65,7 @@ export function createInspectionArchive({invoke,project,onChange=()=>{},onError=
    schedule(pollDelay===16?0:pollDelay);return receipt;
   },
   async flush(){clearTimeout(timer);if(polling)await polling;await accept(await invoke('flush_inspection_archive'));schedule();},
-  async resolve(reference){if(reference?.kind!=='pending-inspection-unit')return reference;if(!resolved.has(key(reference)))await this.flush();const ref=resolved.get(key(reference));if(!ref||ref.executionId!==reference.executionId||ref.unitId!==reference.unitId)throw Error('歸檔尚未完成或此記憶體記錄已失效');return {...ref,...(reference.runId?{runId:reference.runId}:{}),...(reference.artifactId?{artifactId:reference.artifactId}:{})};},
+  async resolve(reference){if(reference?.kind!=='pending-inspection-unit')return reference;if(!resolved.has(key(reference)))await this.flush();const ref=resolved.get(key(reference));if(!ref||ref.executionId!==reference.executionId||ref.unitId!==reference.unitId)throw Error('归档尚未完成或此内存记录已失效');return {...ref,...(reference.runId?{runId:reference.runId}:{}),...(reference.artifactId?{artifactId:reference.artifactId}:{})};},
   async retry(reference){await invoke('retry_inspection_archive',{reference});failed.delete(key(reference));schedule();},
   async retryFailed(){for(const [id,reference]of failed){await this.retry(reference);failed.delete(id);}},
   poll,

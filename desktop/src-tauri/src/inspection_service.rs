@@ -298,9 +298,9 @@ pub fn adapt_native(native:Value,request:&Value,elapsed:f64)->Value{
  let hints=feature.get("parameterSources").or_else(||plan_feature.and_then(|n|n.get("parameterSources"))).cloned().unwrap_or(json!({}));
  let keys:Vec<_>=params.as_object().map(|o|o.keys().cloned().collect()).unwrap_or_default();
  let sources:serde_json::Map<String,Value>=keys.iter().map(|k|(k.clone(),hints.get(k).cloned().unwrap_or(json!("native-default")))).collect();
- let justification=json!({"tool":{"reason":"以 Rust gray8 typed pipeline 執行兩層邊界，保留實測支持與估計邊界的區分。","expectedEvidence":[{"kind":"artifact","type":"evidence","id":"geometry_data"}]},
-  "parameters":keys.iter().map(|name|json!({"name":name,"source":sources[name],"reason":if sources[name]=="native-default"{"本次方案未提供此值，使用 Rust 算子明示的工程預設；不可視為人類確認。"}else{"沿用目前方案已保存的工程參數；本次實算由 Rust 原生核心重新核對。"},"verification":{"kind":"artifact","type":"evidence","id":"geometry_data"}})).collect::<Vec<_>>(),
-  "boundaries":[{"condition":"需要獨立 pkg 外露支持與有限幾何；否則保持 UNKNOWN。","check":{"kind":"artifact","type":"evidence","id":"geometry_data"},"onFailure":"UNKNOWN"}]});
+ let justification=json!({"tool":{"reason":"以 Rust gray8 typed pipeline 执行两层边界，保留实测支持与估计边界的区分。","expectedEvidence":[{"kind":"artifact","type":"evidence","id":"geometry_data"}]},
+  "parameters":keys.iter().map(|name|json!({"name":name,"source":sources[name],"reason":if sources[name]=="native-default"{"本次方案未提供此值，使用 Rust 算子明示的工程默认；不可视为人类确认。"}else{"沿用目前方案已保存的工程参数；本次实算由 Rust 原生核心重新核对。"},"verification":{"kind":"artifact","type":"evidence","id":"geometry_data"}})).collect::<Vec<_>>(),
+  "boundaries":[{"condition":"需要独立 pkg 外露支持与有限几何；否则保持 UNKNOWN。","check":{"kind":"artifact","type":"evidence","id":"geometry_data"},"onFailure":"UNKNOWN"}]});
  let node_id=request["runtimePlan"]["nodeId"].as_str().unwrap_or("native");
  let duration=native["durationMs"].as_f64().unwrap_or(0.);
  json!({"runId":native["runId"],"status":if native["status"]=="OK"{"SUCCEEDED"}else{"FAILED"},"artifacts":artifacts,"backend":"rust-native","executionBackend":"rust-native","language":"rust","nativeResult":native,

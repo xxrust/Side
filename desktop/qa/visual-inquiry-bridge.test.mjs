@@ -73,9 +73,9 @@ test('installed text-only model metadata rejects visual inputs and plain results
  // a future installed catalog contains only vision models.
  const model=textModel;
  if(model){assert.ok(model.id);assert.ok(model.provider);assert.ok(!model.input.includes('image'));}
- assert.throws(()=>requireVision(model),/未聲明支援圖像/);
- assert.throws(()=>visualToolResult({_visualImages:images},model),/未聲明支援圖像/);
- assert.throws(()=>requireVision(undefined),/未聲明支援圖像/);
+ assert.throws(()=>requireVision(model),/未声明支持图像/);
+ assert.throws(()=>visualToolResult({_visualImages:images},model),/未声明支持图像/);
+ assert.throws(()=>requireVision(undefined),/未声明支持图像/);
  assert.deepEqual(visualToolResult({status:'No visual parts'},model),{content:[{type:'text',text:'{"status":"No visual parts"}'}],details:{status:'No visual parts'}});
 });
 test('transport rejects forged MIME signatures and damaged base64 encoding',()=>{
@@ -83,8 +83,8 @@ test('transport rejects forged MIME signatures and damaged base64 encoding',()=>
  assert.throws(()=>imageParts([{...images[1],mimeType:'image/webp'}]),/格式不符/);
  assert.throws(()=>imageParts([{...images[2],mimeType:'image/png'}]),/格式不符/);
  assert.throws(()=>imageParts([{...images[0],data:Buffer.from('not an image').toString('base64')}]),/格式不符/);
- for(const data of ['',images[0].data.slice(1),'%%%%','YWJj===!']) assert.throws(()=>imageParts([{...images[0],data}]),/編碼無效/);
+ for(const data of ['',images[0].data.slice(1),'%%%%','YWJj===!']) assert.throws(()=>imageParts([{...images[0],data}]),/编码无效/);
  assert.throws(()=>imageParts([{...images[0],mimeType:'image/svg+xml'}]),/缺少本地/);
- assert.throws(()=>imageParts(Array(17).fill(images[0])),/最多 16 張/);
- assert.throws(()=>imageParts(null),/必須為陣列/);
+ assert.throws(()=>imageParts(Array(17).fill(images[0])),/最多 16 张/);
+ assert.throws(()=>imageParts(null),/必须为数组/);
 });

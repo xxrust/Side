@@ -6,12 +6,12 @@ try{
  const p=await browser.newPage({viewport:{width:1440,height:920}}),errors=[];p.on('pageerror',e=>errors.push(e.message));
  await p.goto('http://127.0.0.1:1420');await p.waitForFunction(()=>!!window.AgentCVDesktop);
  const dataURL='data:image/png;base64,'+fs.readFileSync('/Users/liangshiben/13-cv/prd/2026-10-26-concept-agreement/assets/crystal-camera.png').toString('base64');
- await p.evaluate(async dataURL=>{await AgentCVDesktop.addImages([{name:'晶振原圖.png',dataUrl:dataURL}]);await AgentCVDesktop.go(6)},dataURL);
+ await p.evaluate(async dataURL=>{await AgentCVDesktop.addImages([{name:'晶振原图.png',dataUrl:dataURL}]);await AgentCVDesktop.go(6)},dataURL);
  await p.waitForFunction(()=>AgentCVDesktop.inquiryView.board()?.items.length===1);await p.waitForTimeout(400);
  await p.screenshot({path:out+'/canvas-entry.png'});
- const screen=await p.locator('body').innerText();if(screen.includes('請明確選擇齒輪'))throw Error('Restrictive category UI remains');
- const details=await p.evaluate(()=>{const v=AgentCVDesktop.inquiryView;const item=v.board().items[0];const a=AgentCVDesktop.project.addInquiryAnnotation(v.boardId,item.id,{type:'line',points:[{x:180,y:150},{x:1100,y:150}],text:'參照邊',color:'#ffd88d',strokeWidth:3});const b=AgentCVDesktop.project.addInquiryAnnotation(v.boardId,item.id,{type:'line',points:[{x:180,y:190},{x:1100,y:190}],text:'待比較邊',color:'#9af0bf',strokeWidth:3});v.annotationSelections=new Set([JSON.stringify([item.id,a.id]),JSON.stringify([item.id,b.id])]);v.selected=new Set([item.id]);v.render();return {boardId:v.boardId}});
- await p.locator('[data-intent-action="distance"]').click();await p.locator('[data-intent-action="ask"]').click();await p.getByLabel('畫板問題',{exact:true}).fill('請比較這兩個標記的位置，先說明需要哪些定位證據。');
+ const screen=await p.locator('body').innerText();if(screen.includes('请明确选择齿轮'))throw Error('Restrictive category UI remains');
+ const details=await p.evaluate(()=>{const v=AgentCVDesktop.inquiryView;const item=v.board().items[0];const a=AgentCVDesktop.project.addInquiryAnnotation(v.boardId,item.id,{type:'line',points:[{x:180,y:150},{x:1100,y:150}],text:'参照边',color:'#ffd88d',strokeWidth:3});const b=AgentCVDesktop.project.addInquiryAnnotation(v.boardId,item.id,{type:'line',points:[{x:180,y:190},{x:1100,y:190}],text:'待比较边',color:'#9af0bf',strokeWidth:3});v.annotationSelections=new Set([JSON.stringify([item.id,a.id]),JSON.stringify([item.id,b.id])]);v.selected=new Set([item.id]);v.render();return {boardId:v.boardId}});
+ await p.locator('[data-intent-action="distance"]').click();await p.locator('[data-intent-action="ask"]').click();await p.getByLabel('画板问题',{exact:true}).fill('请比较这两个标记的位置，先说明需要哪些定位证据。');
  await p.screenshot({path:out+'/canvas-question.png'});
  await p.locator('[data-intent-action="send"]').click();await p.waitForTimeout(200);
  const draft=await p.evaluate(()=>({thread:AgentCVDesktop.inquiryView.currentLocalThread(),relations:AgentCVDesktop.project.data.canvasRelations,chat:AgentCVDesktop.project.data.chat}));

@@ -10,9 +10,9 @@ export async function runNativeWorkpieceSession(project,{nodes,scheme,unit,execu
  qaPhase('session-prepare-start');
  const sessionId=crypto.randomUUID(),prepared=new Map(),requests=[];
  for(const node of nodes){
-  if(!isCurrent())throw Error('方案／專案在執行準備期間改變；停止派發。');
+  if(!isCurrent())throw Error('方案／项目在执行准备期间改变；停止派发。');
   const item=await prepareAlgorithmExecution(project,argsForNode(node),{deferUpstream:true});
-  if(!item.request)throw Error('逐件執行不可使用歷史替代觀測');
+  if(!item.request)throw Error('逐件执行不可使用历史替代观测');
   qaPhase('session-node-prepared:'+node.id);prepared.set(node.id,item);requests.push({nodeId:node.id,request:item.request});
  }
  const shared={};
@@ -21,7 +21,7 @@ export async function runNativeWorkpieceSession(project,{nodes,scheme,unit,execu
  // Large originals and the source/context are sent once for the workpiece.
  for(const key of ['images','sourceBinding','workpieceUnit','referenceInputs','inputContext']){
   shared[key]=requests[0].request[key];
-  for(const row of requests){if(JSON.stringify(row.request[key])!==JSON.stringify(shared[key]))throw Error('逐件節點的原圖來源不一致');delete row.request[key];}
+  for(const row of requests){if(JSON.stringify(row.request[key])!==JSON.stringify(shared[key]))throw Error('逐件节点的原图来源不一致');delete row.request[key];}
  }
  for(const row of requests){delete row.request.runtimePlan;delete row.request.upstream;}
  const request={sessionId,executionId,unitId:unit.id,fingerprint,scheme,shared,nodes:requests,evidenceAuditBackend:'rust-native-evidence-v1',runEnvelopeBackend:'rust-native-run-v1',...(productContext?{productContext}: {}),...(commit?{commit:{...commit,backend:'rust-native-commit-v1',unit:clone(unit)}}:{})};
@@ -34,8 +34,8 @@ export async function runNativeWorkpieceSession(project,{nodes,scheme,unit,execu
  }});
  qaPhase('session-dispatch-complete');
  const dispatchMs=performance.now()-dispatchStart;
- if(!isCurrent())throw Error('方案／原圖／專案在執行期間改變；未採用舊工件結果。');
- if(result.sessionId!==sessionId||result.executionId!==executionId||result.unitId!==unit.id||!jsonDataEqual(result.sourceBinding,shared.sourceBinding))throw Error('原生工件回覆身份不一致');
+ if(!isCurrent())throw Error('方案／原图／项目在执行期间改变；未采用旧工件结果。');
+ if(result.sessionId!==sessionId||result.executionId!==executionId||result.unitId!==unit.id||!jsonDataEqual(result.sourceBinding,shared.sourceBinding))throw Error('原生工件回复身份不一致');
  if(result.decision?.backend!=='rust-native'||!Array.isArray(result.decision.observations)||!result.decision.result||!result.decision.decisionEvidence)throw Error('原生工件缺少分类与判定依据');
  if(commit){
   const saved=result.commit,stamp=saved?.record?.nativeCommit,deferred=commit.mode==='background',receipt=saved?.receipt,ref=deferred?receipt?.archiveRef:receipt?.recordRef;
@@ -48,7 +48,7 @@ export async function runNativeWorkpieceSession(project,{nodes,scheme,unit,execu
  const importStart=performance.now(),runs=[],runMap=new Map();
  for(const response of result.runs){
   const node=nodes.find(n=>n.id===response.schemeNodeId),item=node&&prepared.get(node.id);
-  if(!item||runMap.has(node.id))throw Error('原生工件回傳重複或未知節點');
+  if(!item||runMap.has(node.id))throw Error('原生工件返回重复或未知节点');
   const upstream={};
   for(const [slot,input]of Object.entries(node.inputs||{})){
    const parent=runMap.get(input.nodeId),artifact=parent?.artifacts.find(a=>a.id===input.artifactId);
@@ -60,7 +60,7 @@ export async function runNativeWorkpieceSession(project,{nodes,scheme,unit,execu
   // Both gates must agree before the imported result can be presented as a
   // successful native execution. Runtime and dispatch faults remain records.
   if(!jsonDataEqual(run.dataContractAudit.bindings,response.dataContractAudit.bindings)
-   ||run.dataContractAudit.valid!==response.dataContractAudit.valid)throw Error('原生與前端輸出契約不一致');
+   ||run.dataContractAudit.valid!==response.dataContractAudit.valid)throw Error('原生与前端输出契约不一致');
   runs.push(run);runMap.set(node.id,run);
  }
  const nodeStates=clone(result.nodeStates);

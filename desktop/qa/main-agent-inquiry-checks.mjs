@@ -40,7 +40,7 @@ export async function checkMainAgentInquiries(api){
   const graph=v.programFlow.flow,node=graph.nodes.find(n=>n.schemeNodeId);
   check(node,'No declared node for inquiry test');
   input.value='';collapseChat();v.programFlow.map.expand();
-  await menuClick(node.id,'詢問此節點');
+  await menuClick(node.id,'询问此节点');
   const captured=JSON.parse(JSON.stringify(agent.ui.reference()));
   check(captured.kind==='program_flow'&&captured.scope==='node'&&captured.graph.selectedNodeId===node.id,'Wrong node reference');
   check(equal(captured.graph.nodes.map(n=>n.id),graph.nodes.map(n=>n.id)),'Node inquiry lost the complete graph');
@@ -50,11 +50,11 @@ export async function checkMainAgentInquiries(api){
   check(equal(nodeTurn.reference,captured),'Saved main chat lost the captured graph');
   checks.push('Node context menu reveals main chat from expanded flow and preserves complete frozen graph');
 
-  collapseChat();await menuClick(null,'詢問整個流程');
+  collapseChat();await menuClick(null,'询问整个流程');
   check(agent.ui.reference().scope==='whole-flow'&&agent.ui.reference().graph.selectedNodeId===null,'Wrong whole-flow scope');
   await submit();checks.push('Whole-flow inquiry uses the same main thread and session');
 
-  input.value='Keep my unfinished question';collapseChat();await menuClick(node.id,'詢問此節點');
+  input.value='Keep my unfinished question';collapseChat();await menuClick(node.id,'询问此节点');
   check(input.value==='Keep my unfinished question','Inquiry overwrote the user draft');input.value='';
   // A real raster, annotation and semantic image relation; no algorithm outputs are fabricated.
   const canvas=doc.createElement('canvas');canvas.width=80;canvas.height=60;canvas.getContext('2d').fillRect(0,0,80,60);
@@ -73,7 +73,7 @@ export async function checkMainAgentInquiries(api){
 
   const relation=v.addImageRelation({fromItemId:first.item.id,toItemId:second.item.id,label:'Compare these images'});
   collapseChat();v.imageRelationMenu({clientX:100,clientY:100},relation);
-  [...v.menu.querySelectorAll('button')].find(b=>b.textContent==='詢問這條關係').click();
+  [...v.menu.querySelectorAll('button')].find(b=>b.textContent==='询问这条关系').click();
   await waitFor(()=>agent.ui.reference()?.snapshot?.selection?.relationIds?.[0]===relation.id);visible();
   const linked=agent.ui.reference();check(linked.snapshot.items.length===2,'Relation inquiry lost one endpoint');
   check(linked.snapshot.relations.some(r=>r.id===relation.id&&r.label===relation.label),'Relation inquiry lost relation semantics');
