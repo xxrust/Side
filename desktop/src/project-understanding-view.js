@@ -1,5 +1,6 @@
 import {understandingState,understandingKinds,understandingEntries,understandingMarkdown} from './project-understanding.js';
 import {buildDiscussionLedger} from './understanding-discussion-ledger.js';
+import {renderOntologyPortalBar,renderOntologyStoryView,renderOntologyGraphView,buildStandaloneOntologyHtml} from './ontology-visual-reader.js';
 import {understandingObservations} from './semantic-observations.js';
 import {auditSchemeUnderstanding} from './semantic-scheme.js';
 import {renderChatMarkdown} from './chat-markdown.js';
@@ -66,42 +67,86 @@ export function renderProjectUnderstanding(view,state={}){
   }
   if(state.editing)root.append(editor());
   else{
-   const renderLedgerSection=(cls,title,items,{editable=true,emptyText=null}={})=>{
-    if(!items.length&&!emptyText)return;
-    const sec=el('section',undefined,'understanding-ledger-section '+cls);
-    const head=el('header',undefined,'understanding-ledger-head');
-    head.append(el('h3',title),el('span',`${items.length} 项`,'understanding-group-count'));
-    sec.append(head);
-    if(!items.length){sec.append(el('p',emptyText,'understanding-ledger-empty'));root.append(sec);return;}
-    for(const item of items){
-     const card=el('article',undefined,'understanding-ledger-card');
-     const top=el('div',undefined,'understanding-ledger-top');
-     top.append(el('span',item.topicLabel,'understanding-topic-tag'));
-     if(item.origin)top.append(el('small',item.origin,'understanding-topic-origin'));
-     const rowActions=el('div',undefined,'understanding-ledger-actions');
-     if(item.discussPrompt)rowActions.append(button('与 Agent 讨论',()=>discussUnderstanding(view,item.discussPrompt)));
-     if(item.actionKind==='consultation'){
-      if(view.projectCards?.openProjectPanel)rowActions.append(button('前往待咨询',()=>view.projectCards.openProjectPanel('consultation')));
-     }else if(editable){
-      const jump=item.jumpKind&&understandingKinds[item.jumpKind]?item.jumpKind:'all';
-      const seed=item.id?.startsWith('missing-')&&understandingKinds[item.kind]?item.kind:null;
-      rowActions.append(button('补充',()=>startEdit(jump,seed)));
-     }
-     if(rowActions.childElementCount)top.append(rowActions);
-     card.append(top,el('strong',item.title),el('p',item.summary));
-     sec.append(card);
-    }
-    root.append(sec);
+   const docContent=s.current?.content||s.pending?.content||null;
+   const docRevision=s.current?s.revision:(s.pending?s.revision+1:0);
+   const docStatusLabel=s.current?(s.pending?'已核对 · 另有新草案':'人类已核对'):(s.pending?'草案待核对':'尚未定版');
+   if(!state.viewMode)state.viewMode=s.current&&!ledger.counts.undiscussed?'story':'ledger';
+   const exportMarkdown=async()=>{
+    const md=understandingMarkdown(docContent,{revision:docRevision,status:docStatusLabel});
+    if(isTauri())return invoke('save_understanding_document',{document:md});
+    const blob=new Blob([md],{type:'text/markdown;charset=utf-8'}),url=URL.createObjectURL(blob),a=el('a');a.href=url;a.download='共同理解.md';a.click();URL.revokeObjectURL(url);
    };
-   renderLedgerSection('is-undiscussed','一、还没讨论（需先一起对齐）',ledger.undiscussed,{emptyText:'所有必要讨论项都已有记录，可在下方核对内容与版本。'});
-   renderLedgerSection('is-in-discussion','二、讨论中／目前假设（待拍板）',ledger.inDiscussion);
-   renderLedgerSection('is-discussed','三、已讨论／已确认',ledger.discussed,{editable:Boolean(s.current||s.pending),emptyText:'目前尚未有已确认项；可先从上方「还没讨论」与 Agent 对齐或手动补充。'});
-   if(s.current){
-    const docBox=el('details',undefined,'understanding-full-doc');
-    docBox.open=!s.pending;
-    docBox.append(el('summary',`完整共同理解文件（目前已核对第 ${s.revision} 版）`),renderChatMarkdown(understandingMarkdown(s.current.content,{revision:s.revision,status:'人类已核对'})));
-    const audit=auditSchemeUnderstanding(p,p.purposeScheme||{});const footer=el('div',undefined,'understanding-doc-footer');footer.append(el('p',audit.status==='BOUND'?'目前方案已连到这份理解；算法仍需实算与验收。':audit.status==='UNBOUND'?'目前方案还没连到共同理解。':'共同理解与方案需要重新核对。'),button('导出这份说明',async()=>{if(isTauri())return invoke('save_understanding_document',{document:understandingMarkdown(s.current.content,{revision:s.revision,status:'人类已核对'})});const blob=new Blob([understandingMarkdown(s.current.content,{revision:s.revision,status:'人类已核对'})],{type:'text/markdown;charset=utf-8'}),url=URL.createObjectURL(blob),a=el('a');a.href=url;a.download='共同理解.md';a.click();URL.revokeObjectURL(url);}));
-    docBox.append(footer);root.append(docBox);
+   const exportHtml=()=>{
+    const domName=document.getElementById('projectName')?.textContent?.trim();
+    const projectName=(domName&&domName!=='新的视觉项目')?domName:(p.purposeScheme?.title||'视觉检测项目');
+    const html=buildStandaloneOntologyHtml({projectName,content:docContent,revision:docRevision,statusLabel:docStatusLabel,classificationSpec:p.purposeScheme?.classificationSpec});
+    const blob=new Blob([html],{type:'text/html;charset=utf-8'}),url=URL.createObjectURL(blob),a=el('a');a.href=url;a.download=`${projectName.replace(/[\\/:*?"<>|]/g,'_')}-项目本体图谱.html`;a.click();URL.revokeObjectURL(url);
+   };
+   root.append(renderOntologyPortalBar({
+    activeMode:state.viewMode,
+    counts:ledger.counts,
+    revision:s.revision,
+    hasContent:Boolean(docContent),
+    onSelectMode:mode=>{state.viewMode=mode;draw();},
+    onExportHtml:exportHtml
+   }));
+   if(state.viewMode==='story'){
+    root.append(renderOntologyStoryView({
+     project:p,
+     content:docContent,
+     revision:docRevision,
+     statusLabel:docStatusLabel,
+     schemeAudit:auditSchemeUnderstanding(p,p.purposeScheme||{}),
+     onDiscuss:prompt=>discussUnderstanding(view,prompt),
+     onEdit:kind=>{startEdit(kind||'all');draw();},
+     onSwitchMode:mode=>{state.viewMode=mode;draw();},
+     onExportHtml:docContent?exportHtml:undefined,
+     onExportMarkdown:docContent?exportMarkdown:undefined
+    }));
+   }else if(state.viewMode==='graph'){
+    root.append(renderOntologyGraphView({
+     content:docContent,
+     onDiscuss:prompt=>discussUnderstanding(view,prompt),
+     onEdit:kind=>{startEdit(kind||'all');draw();}
+    }));
+   }else{
+    const renderLedgerSection=(cls,title,items,{editable=true,emptyText=null}={})=>{
+     if(!items.length&&!emptyText)return;
+     const sec=el('section',undefined,'understanding-ledger-section '+cls);
+     const head=el('header',undefined,'understanding-ledger-head');
+     head.append(el('h3',title),el('span',`${items.length} 项`,'understanding-group-count'));
+     sec.append(head);
+     if(!items.length){sec.append(el('p',emptyText,'understanding-ledger-empty'));root.append(sec);return;}
+     for(const item of items){
+      const card=el('article',undefined,'understanding-ledger-card');
+      const top=el('div',undefined,'understanding-ledger-top');
+      top.append(el('span',item.topicLabel,'understanding-topic-tag'));
+      if(item.origin)top.append(el('small',item.origin,'understanding-topic-origin'));
+      const rowActions=el('div',undefined,'understanding-ledger-actions');
+      if(item.discussPrompt)rowActions.append(button('与 Agent 讨论',()=>discussUnderstanding(view,item.discussPrompt)));
+      if(item.actionKind==='consultation'){
+       if(view.projectCards?.openProjectPanel)rowActions.append(button('前往待咨询',()=>view.projectCards.openProjectPanel('consultation')));
+      }else if(editable){
+       const jump=item.jumpKind&&understandingKinds[item.jumpKind]?item.jumpKind:'all';
+       const seed=item.id?.startsWith('missing-')&&understandingKinds[item.kind]?item.kind:null;
+       rowActions.append(button('补充',()=>startEdit(jump,seed)));
+      }
+      if(rowActions.childElementCount)top.append(rowActions);
+      card.append(top,el('strong',item.title),el('p',item.summary));
+      sec.append(card);
+     }
+     root.append(sec);
+    };
+    renderLedgerSection('is-undiscussed','一、还没讨论（需先一起对齐）',ledger.undiscussed,{emptyText:'所有必要讨论项都已有记录，可切换上方「图文说明书」或「关系与判定图谱」查看全貌。'});
+    renderLedgerSection('is-in-discussion','二、讨论中／目前假设（待拍板）',ledger.inDiscussion);
+    renderLedgerSection('is-discussed','三、已讨论／已确认',ledger.discussed,{editable:Boolean(s.current||s.pending),emptyText:'目前尚未有已确认项；可先从上方「还没讨论」与 Agent 对齐或手动补充。'});
+    if(s.current){
+     const docBox=el('details',undefined,'understanding-full-doc');
+     docBox.open=false;
+     docBox.append(el('summary',`完整共同理解文件（目前已核对第 ${s.revision} 版）`),renderChatMarkdown(understandingMarkdown(s.current.content,{revision:s.revision,status:'人类已核对'})));
+     const audit=auditSchemeUnderstanding(p,p.purposeScheme||{});const footer=el('div',undefined,'understanding-doc-footer');footer.append(el('p',audit.status==='BOUND'?'目前方案已连到这份理解；算法仍需实算与验收。':audit.status==='UNBOUND'?'目前方案还没连到共同理解。':'共同理解与方案需要重新核对。'),button('导出交互式 HTML 图谱',exportHtml),button('导出这份说明',exportMarkdown));
+     docBox.append(footer);root.append(docBox);
+    }
    }
   }
  }else if(state.tab==='observations'){
