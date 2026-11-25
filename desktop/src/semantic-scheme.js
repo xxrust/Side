@@ -33,9 +33,11 @@ export function auditSchemeUnderstanding(p,scheme,{required=false}={}){
   }
  }
  for(const [i,b]of (scheme.metricBindings||[]).entries()){
-  const q=byId.get(b.quantityId),metric=scheme.classificationSpec?.metrics?.find(m=>m.id===b.metric);
-  if(q?.kind!=='quantities'){add('QUANTITY_BINDING_REQUIRED',`metricBindings[${i}].quantityId`,'分类用的量需要连到共同理解中「要量什么」');continue;}
-  if(metric?.type==='boolean'?q.unit!=='boolean':metric?.type!=='enum'&&q.unit!==metric?.unit)add('QUANTITY_UNIT_MISMATCH',`metricBindings[${i}]`,'量测定义与分类指标使用不同单位');
+  const target=byId.get(b.quantityId),metric=scheme.classificationSpec?.metrics?.find(m=>m.id===b.metric);
+  const isBooleanPredicate=metric?.type==='boolean';
+  const validTarget=isBooleanPredicate?['quantities','defects','relations'].includes(target?.kind):target?.kind==='quantities';
+  if(!validTarget){add('QUANTITY_BINDING_REQUIRED',`metricBindings[${i}].quantityId`,isBooleanPredicate?'布尔分类指标需连到共同理解中的物理量测、缺陷定义或关系':'分类用的量需要连到共同理解中「要量什么」');continue;}
+  if(!isBooleanPredicate&&metric?.type!=='enum'&&target.unit!==metric?.unit)add('QUANTITY_UNIT_MISMATCH',`metricBindings[${i}]`,'量测定义与分类指标使用不同单位');
   const n=nodeById.get(b.nodeId);if(n&&!(n.aboutIds||[]).includes(b.quantityId))add('QUANTITY_PRODUCER_MISMATCH',`metricBindings[${i}]`,'产生此数值的节点尚未声明它负责这项量测');
  }
  const unresolved=entries.filter(e=>all.includes(e.id)&&e.state==='unresolved');

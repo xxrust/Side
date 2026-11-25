@@ -42,3 +42,15 @@ test('references, ownership cycles and malformed restored understanding fail bef
  const p=new Workspace();for(const mutate of [c=>c.relations[0].subjectId='missing',c=>c.objects[0].parentId='lid',c=>c.quantities[0].sourceIds=['invented'],c=>c.conditions[0].aboutIds=['invented']]){const c=content();mutate(c);assert.throws(()=>p.proposeUnderstanding(c,{expectedRevision:0,reason:'invalid fixture'}));}
  const good=project(),saved=JSON.parse(good.serialize());saved.understanding.current.content.goal='quiet rewrite';assert.throws(()=>validateUnderstandingState(saved),/不一致/);
 });
+test('boolean classification metrics bind directly to physical quantities, defects or relations without dummy boolean flags',()=>{
+ const p=project(),s=structuredClone(p.purposeScheme);
+ s.classificationSpec.metrics.push({id:'isOut',type:'boolean'},{id:'isContained',type:'boolean'},{id:'isGapPositive',type:'boolean'});
+ s.operatorGraph.nodes[0].aboutIds=[...new Set([...(s.operatorGraph.nodes[0].aboutIds||[]),'outside','inside','gap'])];
+ s.metricBindings.push(
+  {metric:'isOut',nodeId:'measure',path:'isOut',quantityId:'outside'},
+  {metric:'isContained',nodeId:'measure',path:'isContained',quantityId:'inside'},
+  {metric:'isGapPositive',nodeId:'measure',path:'isGapPositive',quantityId:'gap'}
+ );
+ const bound=bindSchemeUnderstanding(p,s);
+ assert.equal(auditSchemeUnderstanding(p,bound,{required:true}).ok,true);
+});
