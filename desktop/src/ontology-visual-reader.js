@@ -4,221 +4,490 @@ import {understandingEntries} from './project-understanding.js';
 import {auditSchemeUnderstanding} from './semantic-scheme.js';
 
 const stateNames = new Map([
-  ['known', '已确认'], ['assumed', '当前假设'], ['unresolved', '未明确'], ['refuted', '已否定']
+  ['known', '已确认'],
+  ['assumed', '待拍板假设'],
+  ['unresolved', '未明确'],
+  ['refuted', '已否定']
 ]);
-const observabilityNames = new Map([
-  ['visible', '直接可见'], ['estimated', '遮挡推估'], ['ambiguous', '有歧义'], ['not_observed', '不可见']
+const obsNames = new Map([
+  ['visible', '直接可见'],
+  ['estimated', '遮挡推估'],
+  ['ambiguous', '存在歧义'],
+  ['not_observed', '当前不可见']
 ]);
 const kindNames = {
-  objects: '对象', relations: '关系', quantities: '量测', defects: '缺陷',
-  conditions: '条件', nuisanceFactors: '干扰因子', questions: '问题'
+  objects: '物理对象',
+  relations: '空间基准',
+  quantities: '视觉量测',
+  defects: '缺陷判定',
+  conditions: '适用条件',
+  nuisanceFactors: '非缺陷波动',
+  questions: '待复核项'
 };
 const kindTones = {
-  objects: 'object', relations: 'object', quantities: 'measure', defects: 'defect',
-  conditions: 'slate', nuisanceFactors: 'slate', questions: 'caution'
+  objects: 'object',
+  relations: 'object',
+  quantities: 'measure',
+  defects: 'defect',
+  conditions: 'slate',
+  nuisanceFactors: 'slate',
+  questions: 'caution'
+};
+const kindDot = {
+  objects: 'is-obj',
+  relations: 'is-obj',
+  quantities: 'is-ok',
+  defects: 'is-ng',
+  conditions: '',
+  nuisanceFactors: '',
+  questions: 'is-warn'
 };
 const sourceKinds = new Map([
-  ['human', '人工说明'], ['document', '参考文件'], ['agent', '代理提议'], ['sim_spec', '仿真规范']
+  ['human', '人工确认'],
+  ['document', '参考文件'],
+  ['agent', 'Agent 提议'],
+  ['sim_spec', '仿真规范']
 ]);
 const bindingNames = new Map([
-  ['BOUND', '方案已绑定'], ['UNBOUND', '方案尚未绑定'],
-  ['MISSING', '等待核对共同理解'], ['NEEDS_REVIEW', '方案绑定待复核']
+  ['BOUND', '方案已绑定'],
+  ['UNBOUND', '未绑定方案'],
+  ['MISSING', '尚未定版'],
+  ['NEEDS_REVIEW', '需重新核对绑定']
 ]);
 
-const list = value => value ?? [];
-const esc = value => String(value ?? '').replace(/[&<>"']/g, char => ({
+const list = value => Array.isArray(value) ? value : [];
+const esc = value => String(value ?? '').replace(/[&<>"']/g, ch => ({
   '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
-}[char]));
-const pending = entry => entry.state === 'assumed' || entry.state === 'unresolved';
-const revisionText = revision => revision == null ? '版本未记录' : `第 ${revision} 版`;
-const promptFor = entry => `请和我核对「${entry.name}」的检测含义、现有依据与待确认的细节。当前说明：${entry.description}`;
-const button = (label, action, primary = false) =>
-  `<button type="button" class="ontology-button${primary ? ' is-primary' : ''}" data-action="${action}">${esc(label)}</button>`;
-const pill = (label, tone = 'slate') => `<span class="ontology-pill tone-${tone}">${esc(label)}</span>`;
-const statePill = entry => pill(stateNames.get(entry.state) || '未明确', entry.state === 'known' ? 'measure' : entry.state === 'refuted' ? 'slate' : 'caution');
-const empty = text => `<p class="ontology-empty">${esc(text)}</p>`;
+}[ch]));
+const isPending = entry => entry.state === 'assumed' || entry.state === 'unresolved';
+const isInternalFlag = entry => entry.kind === 'quantities' && String(entry.unit || '').toLowerCase() === 'boolean';
+const promptFor = entry => `请和我核对「${entry.name}」的检测含义、视觉依据与边界条件。当前说明：${entry.description}`;
 
 let nextView = 0;
 function elementFrom(markup) {
-  const template = document.createElement('template');
-  template.innerHTML = markup;
-  return template.content.firstElementChild;
+  const tpl = document.createElement('template');
+  tpl.innerHTML = markup.trim();
+  return tpl.content.firstElementChild;
 }
 
-const portalIcons = {
-  story: '<rect x="8" y="3" width="24" height="22" rx="2"/><path d="M12 8h16m-16 4h16m-8 5h8m-8 4h8"/><rect x="12" y="16" width="5" height="5" rx="1"/>',
-  graph: '<path d="M11 8h4l3 6m-7 6h4l3-6m6 0h5"/><rect x="3" y="5" width="8" height="6" rx="1"/><rect x="3" y="17" width="8" height="6" rx="1"/><rect x="17" y="11" width="8" height="6" rx="1"/><rect x="29" y="11" width="8" height="6" rx="1"/>',
-  ledger: '<rect x="8" y="3" width="24" height="22" rx="2"/><path d="m12 9 2 2 3-4m-5 10 2 2 3-4m3-5h8m-8 8h8"/>'
+const segIcons = {
+  story: '<rect x="2.5" y="2" width="11" height="12" rx="1.2"/><path d="M5 5.5h6M5 8.2h6M5 10.9h3.8"/>',
+  graph: '<circle cx="3.2" cy="4.2" r="1.5"/><circle cx="3.2" cy="11.8" r="1.5"/><circle cx="12.5" cy="8" r="1.7"/><path d="M4.7 4.2h3.2L10.8 8M4.7 11.8h3.2L10.8 8"/>',
+  ledger: '<path d="M2.5 4.2l1.4 1.4 2.4-2.4M8 4.5h5.5M2.5 10.2l1.4 1.4 2.4-2.4M8 10.5h5.5"/>'
 };
 
-export function renderOntologyPortalBar({activeMode, counts = {}, onSelectMode} = {}) {
-  const {undiscussed = 0, inDiscussion = 0, discussed = 0} = counts;
-  const cards = [
-    ['story', '图文说明书', '顺畅阅读 · 目标、零件与判定逻辑'],
-    ['graph', '关系与判定图谱', '对象 → 量测 → 缺陷 交互链路'],
-    ['ledger', '待对齐台账', `${undiscussed ? '待讨论 ' + undiscussed : '已讨论 ' + discussed} 项 · 待拍板 ${inDiscussion} 项`]
+export function renderOntologyPortalBar({activeMode, counts = {}, hasContent = false, onSelectMode, onExportHtml} = {}) {
+  const {undiscussed = 0, inDiscussion = 0} = counts;
+  const openBadge = undiscussed + inDiscussion;
+  const modes = [
+    ['story', '规格说明书', ''],
+    ['graph', '关系图谱', ''],
+    ['ledger', '对齐台账', openBadge ? String(openBadge) : '']
   ];
-  const root = elementFrom(`<nav class="ontology-portal-grid" lang="zh-CN" aria-label="本体阅读方式">${cards.map(([mode, title, subtitle]) =>
-    `<button class="ontology-portal-card" type="button" data-mode="${mode}" aria-pressed="${activeMode === mode}">
-      <svg width="40" height="28" viewBox="0 0 40 28" aria-hidden="true">${portalIcons[mode]}</svg>
-      <span><strong>${title}</strong><small>${esc(subtitle)}</small></span>
-    </button>`).join('')}</nav>`);
+  const root = elementFrom(`
+    <div class="ontology-toolbar" lang="zh-CN">
+      <nav class="ontology-segmented" aria-label="本体视图切换">
+        ${modes.map(([mode, label, badge]) => `
+          <button type="button" class="ontology-seg-btn" data-mode="${mode}" aria-pressed="${activeMode === mode}">
+            <svg viewBox="0 0 16 16" aria-hidden="true">${segIcons[mode]}</svg>
+            <span>${label}</span>
+            ${badge ? `<span class="ontology-seg-count${undiscussed ? ' is-alert' : ''}">${badge}</span>` : ''}
+          </button>`).join('')}
+      </nav>
+      <div class="ontology-toolbar-meta">
+        ${hasContent && onExportHtml ? `<button type="button" class="ontology-toolbar-btn" data-export-html>导出 HTML 图谱</button>` : ''}
+      </div>
+    </div>
+  `);
   root.addEventListener('click', event => {
-    const card = event.target.closest('[data-mode]');
-    if (!card) return;
-    for (const item of root.children) item.setAttribute('aria-pressed', String(item === card));
-    onSelectMode?.(card.dataset.mode);
+    const modeBtn = event.target.closest('[data-mode]');
+    if (modeBtn) {
+      onSelectMode?.(modeBtn.dataset.mode);
+      return;
+    }
+    if (event.target.closest('[data-export-html]')) onExportHtml?.();
   });
   return root;
 }
 
+/* Dynamic CAD-style monochrome engineering schematic for Section 01 */
+function geometryBlueprintSvg(objects, relations) {
+  if (!objects.length) return '';
+  const rel = relations[0];
+  const sub = rel ? objects.find(o => o.id === rel.subjectId) : objects[0];
+  const obj = rel ? objects.find(o => o.id === rel.objectId) : objects[1];
+  const short = (text, max = 12) => {
+    const s = String(text || '').replace(/（[^）]*）|\([^)]*\)/g, '').trim();
+    return s.length > max ? s.slice(0, max - 1) + '…' : s;
+  };
+
+  if (sub && obj && /内|包|含|inside|within/i.test(`${rel?.predicate || ''}${rel?.name || ''}`)) {
+    return `
+      <figure class="ontology-blueprint-box">
+        <figcaption class="ontology-blueprint-caption">
+          <span>空间基准示意</span>
+          <span class="ont-mono">TOP VIEW · DATUM</span>
+        </figcaption>
+        <svg class="ontology-blueprint-svg" viewBox="0 0 280 184" role="img" aria-label="对象空间包含示意图">
+          <defs>
+            <pattern id="ont-hatch" width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
+              <line x1="0" y1="0" x2="0" y2="6" stroke="#e4e4e7" stroke-width="1"/>
+            </pattern>
+          </defs>
+          <!-- Centerline datum crosshairs -->
+          <line x1="140" y1="12" x2="140" y2="172" stroke="#d4d4d8" stroke-width="0.8" stroke-dasharray="4 3"/>
+          <line x1="18" y1="92" x2="262" y2="92" stroke="#d4d4d8" stroke-width="0.8" stroke-dasharray="4 3"/>
+          <!-- Outer base object -->
+          <rect x="48" y="34" width="184" height="116" rx="14" fill="#fafafa" stroke="#52525b" stroke-width="1.3"/>
+          <!-- Weld / perimeter inspection ring -->
+          <rect x="64" y="48" width="152" height="88" rx="9" fill="url(#ont-hatch)" stroke="#0f766e" stroke-width="1" stroke-dasharray="3 2"/>
+          <!-- Inner top object -->
+          <rect x="74" y="58" width="132" height="68" rx="5" fill="#ffffff" stroke="#09090b" stroke-width="1.5"/>
+          <!-- Clearance dimension marker (right side) -->
+          <line x1="206" y1="128" x2="206" y2="162" stroke="#0f766e" stroke-width="0.9"/>
+          <line x1="232" y1="128" x2="232" y2="162" stroke="#0f766e" stroke-width="0.9"/>
+          <line x1="206" y1="156" x2="232" y2="156" stroke="#0f766e" stroke-width="1.2"/>
+          <text x="219" y="170" text-anchor="middle" font-size="9.5" font-family="ui-monospace,monospace" fill="#0f766e">余量 ≥ 0</text>
+          <!-- Callout leaders -->
+          <polyline points="74,66 42,24 14,24" fill="none" stroke="#09090b" stroke-width="0.9"/>
+          <circle cx="74" cy="66" r="2" fill="#09090b"/>
+          <text x="14" y="20" font-size="10.5" font-weight="600" fill="#09090b">${esc(short(sub.name))}</text>
+          <polyline points="232,54 250,24 268,24" fill="none" stroke="#52525b" stroke-width="0.9"/>
+          <circle cx="232" cy="54" r="2" fill="#52525b"/>
+          <text x="268" y="20" text-anchor="end" font-size="10.5" font-weight="600" fill="#52525b">${esc(short(obj.name))}</text>
+          <text x="140" y="96" text-anchor="middle" font-size="10" fill="#71717a">${esc(short(rel?.predicate || '位于内部'))}</text>
+        </svg>
+      </figure>
+    `;
+  }
+
+  // Generic 1-or-2 object engineering datum schematic
+  return `
+    <figure class="ontology-blueprint-box">
+      <figcaption class="ontology-blueprint-caption">
+        <span>检测对象示意</span>
+        <span class="ont-mono">DATUM VIEW</span>
+      </figcaption>
+      <svg class="ontology-blueprint-svg" viewBox="0 0 280 156" role="img" aria-label="检测对象结构示意图">
+        <line x1="140" y1="10" x2="140" y2="146" stroke="#e4e4e7" stroke-width="0.8" stroke-dasharray="4 3"/>
+        <line x1="16" y1="78" x2="264" y2="78" stroke="#e4e4e7" stroke-width="0.8" stroke-dasharray="4 3"/>
+        ${obj ? `
+          <rect x="26" y="42" width="96" height="72" rx="4" fill="#ffffff" stroke="#09090b" stroke-width="1.4"/>
+          <text x="74" y="82" text-anchor="middle" font-size="11" font-weight="600" fill="#09090b">${esc(short(sub.name))}</text>
+          <rect x="158" y="42" width="96" height="72" rx="4" fill="#fafafa" stroke="#52525b" stroke-width="1.3"/>
+          <text x="206" y="82" text-anchor="middle" font-size="11" font-weight="600" fill="#52525b">${esc(short(obj.name))}</text>
+          <line x1="122" y1="78" x2="158" y2="78" stroke="#0f766e" stroke-width="1.2"/>
+          <text x="140" y="30" text-anchor="middle" font-size="10" fill="#0f766e">${esc(short(rel?.predicate || '相对基准'))}</text>
+        ` : `
+          <rect x="64" y="36" width="152" height="84" rx="5" fill="#ffffff" stroke="#09090b" stroke-width="1.4"/>
+          <text x="140" y="82" text-anchor="middle" font-size="11.5" font-weight="600" fill="#09090b">${esc(short(sub.name))}</text>
+        `}
+      </svg>
+    </figure>
+  `;
+}
+
 function storyMarkup({content, revision, statusLabel, schemeAudit, classificationSpec, actions = {}, prefix}) {
   if (!content) {
-    return `<article class="ontology-story" lang="zh-CN"><div class="ontology-empty">
-      <h2>先明确检测目标</h2><p>可以从样图或规格开始，补齐检测对象、量测和判定依据。</p>
-      <div class="ontology-actions">
-        ${actions.discuss ? button('请 Agent 一起讨论缺项', 'discuss-missing', true) : ''}
-        ${actions.switchMode ? button('切换到待对齐台账', 'ledger') : ''}
-      </div></div>${classificationMarkup(classificationSpec)}</article>`;
+    return `
+      <article class="ontology-story" lang="zh-CN">
+        <div class="ontology-empty">
+          <strong>尚未建立项目本体说明书</strong>
+          <p>请先明确检测目标、物理对象、关键量测与缺陷边界，再生成结构化说明书。</p>
+          <div class="ontology-actions">
+            ${actions.discuss ? `<button type="button" class="ontology-btn is-primary" data-action="discuss-missing">请 Agent 一起讨论缺项</button>` : ''}
+            ${actions.switchMode ? `<button type="button" class="ontology-btn" data-action="ledger">前往对齐台账</button>` : ''}
+          </div>
+        </div>
+      </article>
+    `;
   }
 
   const entries = understandingEntries(content);
   const byId = new Map(entries.map((entry, index) => [entry.id, {entry, index}]));
   const sources = list(content.sources);
-  const sourceIndex = new Map(sources.map((source, index) => [source.id, index]));
-  const open = entries.filter(entry => pending(entry) || entry.kind === 'questions');
-  const {objects = [], relations = [], quantities = [], defects = [], conditions = [], nuisanceFactors = []} = content;
-  const usedQuantities = new Set(defects.flatMap(defect => list(defect.quantityIds)));
-  const remainingQuantities = quantities.filter(quantity => !usedQuantities.has(quantity.id));
-  const binding = schemeAudit?.status === 'BOUND' && schemeAudit.revision != null
-    ? `方案已绑定第 ${schemeAudit.revision} 版`
-    : bindingNames.get(schemeAudit?.status) || schemeAudit?.label;
-  const auditIssues = list(schemeAudit?.errors).length ? schemeAudit.errors : list(schemeAudit?.warnings);
-  const name = id => byId.get(id)?.entry.name || '未指明对象';
-  const resolve = ids => list(ids).flatMap(id => byId.has(id) ? [byId.get(id).entry] : []);
-  const provenance = entry => {
-    const indices = list(entry.sourceIds).filter(id => sourceIndex.has(id)).map(id => sourceIndex.get(id));
-    return indices.length ? `<div class="ontology-provenance"><span>依据</span>${indices.map(index =>
-      `<a href="#${prefix}-source-${index}" data-source="${index}" title="${esc(sources[index].ref)}">来源 ${index + 1}</a>`
-    ).join('')}</div>` : '';
-  };
-  const title = (entry, meta = '') =>
-    `<header class="ontology-card-heading"><h3>${esc(entry.name)}</h3><div class="ontology-tags">${statePill(entry)}${meta}</div></header>`;
-  const description = entry => `<p class="ontology-description">${esc(entry.description)}</p>`;
-  const proxy = entry => entry.observability?.visualProxy
-    ? `<p class="ontology-field"><strong>图上看什么：</strong>${esc(entry.observability.visualProxy)}</p>` : '';
-  const namedChips = (label, ids, tone) => {
-    const resolved = resolve(ids);
-    return resolved.length ? `<div class="ontology-linked"><strong>${label}</strong><div class="ontology-tags">
-      ${resolved.map(entry => pill(entry.name, tone)).join('')}</div></div>` : '';
-  };
-  const quantityCard = (entry, compact = false) =>
-    `<div class="ontology-quantity"><div class="ontology-card-heading"><strong class="ontology-quantity-name">${esc(entry.name)}</strong>
-      <div class="ontology-tags">${entry.unit ? pill(entry.unit, 'measure') : ''}${entry.state !== 'known' ? statePill(entry) : ''}</div></div>
-      ${description(entry)}${compact ? '' : namedChips('量测对象', entry.subjectIds, 'object')}
-      ${namedChips('参考基准', entry.referenceIds, 'object')}
-      ${entry.relationId ? namedChips('关联关系', [entry.relationId], 'object') : ''}
-      ${provenance(entry)}</div>`;
-  const boundaryCard = (entry, discuss = false) =>
-    `<article class="ontology-card${discuss ? ' ontology-open-item' : ''}">${title(entry,
-      entry.requiredForAcceptance ? pill('验收必测', 'caution') : '')}
-      ${description(entry)}${namedChips('涉及事项', entry.aboutIds, 'slate')}${provenance(entry)}
-      ${discuss && actions.discuss ? button('与 Agent 讨论', 'discuss-' + byId.get(entry.id).index) : ''}</article>`;
+  const sourceIndex = new Map(sources.map((s, i) => [s.id, i]));
+  const nameOf = id => byId.get(id)?.entry.name || '未指明对象';
+  const resolve = ids => list(ids).map(id => byId.get(id)?.entry).filter(Boolean);
 
-  return `<article class="ontology-story" lang="zh-CN">
-    <header class="ontology-story-hero">
-      <div class="ontology-card-heading"><h2>检测目标与共识</h2><div class="ontology-tags">
-        ${pill(revisionText(revision), 'measure')}${statusLabel ? pill(statusLabel) : ''}
-        ${binding ? pill(binding, schemeAudit?.status === 'BOUND' ? 'measure' : 'caution') : ''}
-      </div></div>
-      <p class="ontology-goal">${esc(content.goal)}</p>
-      <dl class="ontology-kpis">${[
-        ['对象', objects.length], ['量测', quantities.length], ['缺陷', defects.length],
-        ['条件与干扰', conditions.length + nuisanceFactors.length], ['待拍板事项', open.length]
-      ].map(([label, value]) => `<div><dt>${label}</dt><dd>${value}</dd></div>`).join('')}</dl>
-    </header>
-    <section class="ontology-story-section">
-      <h2>一、我们在看什么（物体与空间关系）</h2>
-      ${objects.length ? `<div class="ontology-card-grid">${objects.map(entry => `<article class="ontology-card ontology-object-card">
-        ${title(entry, entry.observability ? pill(observabilityNames.get(entry.observability.status) || '未明确', 'object') : '')}
-        ${description(entry)}${entry.parentId ? `<p class="ontology-field"><strong>所属对象：</strong>${esc(name(entry.parentId))}</p>` : ''}
-        ${proxy(entry)}${provenance(entry)}</article>`).join('')}</div>` : empty('尚未记录检测对象。')}
-      ${relations.length ? `<div class="ontology-relation-list"><h3>空间关系</h3>${relations.map(entry =>
-        `<article class="ontology-card">
-          <div class="ontology-relation-equation">
-            ${pill(name(entry.subjectId), 'object')}
-            <span class="ontology-predicate">${esc(entry.predicate)} <span aria-hidden="true">→</span></span>
-            ${pill(name(entry.objectId), 'object')}
-          </div>
-          <div class="ontology-tags"><strong>${esc(entry.name)}</strong>${statePill(entry)}</div>
-          ${description(entry)}${provenance(entry)}</article>`).join('')}</div>` : ''}
-    </section>
-    <section class="ontology-story-section">
-      <h2>二、怎么判断好坏（特征量测 → 缺陷判定）</h2>
-      ${defects.length ? `<div class="ontology-stack">${defects.map(entry => {
-        const evidence = resolve(entry.quantityIds);
-        return `<article class="ontology-card ontology-decision-card${pending(entry) ? ' is-caution' : ''}">
-          ${title(entry)}${description(entry)}
-          ${namedChips('观察对象', entry.subjectIds, 'object')}
-          ${namedChips('相关关系', entry.relationIds, 'object')}
-          ${evidence.length ? `<div class="ontology-linked"><strong>依据量测</strong><div class="ontology-card-grid">
-            ${evidence.map(item => quantityCard(item, true)).join('')}</div></div>` : ''}
-          ${provenance(entry)}</article>`;
-      }).join('')}</div>` : empty('尚未记录缺陷判定。')}
-      ${remainingQuantities.length ? `<div class="ontology-stack"><h3>其他关键量测</h3>
-        <div class="ontology-card-grid">${remainingQuantities.map(quantityCard).join('')}</div></div>` : ''}
-      ${classificationMarkup(classificationSpec)}
-    </section>
-    <section class="ontology-story-section">
-      <h2>三、适用边界、干扰与待拍板事项</h2>
-      <div class="${nuisanceFactors.length ? 'ontology-card-grid' : 'ontology-stack'}">
-        <div class="ontology-stack"><h3>现场适用条件</h3>
-          ${conditions.length ? conditions.map(entry => boundaryCard(entry)).join('') : empty('尚未记录现场适用条件。')}</div>
-        ${nuisanceFactors.length ? `<div class="ontology-stack"><h3>非缺陷干扰因子</h3>
-          ${nuisanceFactors.map(entry => boundaryCard(entry)).join('')}</div>` : ''}
-      </div>
-      <div class="ontology-stack"><h3>待拍板／未理清事项</h3>
-        ${open.length ? `<div class="ontology-card-grid">${open.map(entry => boundaryCard(entry, true)).join('')}</div>`
-          : empty('暂无待拍板事项。')}</div>
-    </section>
-    <details class="ontology-sources-drawer">
-      <summary>原始依据与来源记录 (${sources.length} 条)</summary>
-      <div class="ontology-stack">${sources.map((source, index) =>
-        `<article class="ontology-card" id="${prefix}-source-${index}" tabindex="-1">
-          <div class="ontology-tags">${pill(`来源 ${index + 1}`)}${pill(sourceKinds.get(source.kind) || '来源记录')}</div>
-          <h3>${esc(source.ref)}</h3><p class="ontology-description">${esc(source.text)}</p>
-        </article>`).join('') || empty('暂无原始依据。')}</div>
-    </details>
-    ${binding || Object.values(actions).some(Boolean) ? `<footer class="ontology-story-footer">
-      ${binding ? `<div><strong>${esc(binding)}</strong>${auditIssues[0]?.message ? `<p>${esc(auditIssues[0].message)}</p>` : ''}</div>` : ''}
-      <div class="ontology-actions">
-        ${actions.switchMode ? button('切换关系图谱', 'graph', true) : ''}
-        ${actions.edit ? button('编辑共同理解', 'edit') : ''}
-        ${actions.exportHtml ? button('导出交互式 HTML 图谱', 'html') : ''}
-        ${actions.exportMarkdown ? button('导出 Markdown', 'markdown') : ''}
-      </div></footer>` : ''}
-  </article>`;
-}
+  const objects = list(content.objects);
+  const relations = list(content.relations);
+  const allQuantities = list(content.quantities);
+  const physicalQuantities = allQuantities.filter(q => !isInternalFlag({...q, kind: 'quantities'}));
+  const internalFlags = allQuantities.filter(q => isInternalFlag({...q, kind: 'quantities'}));
+  const defects = list(content.defects);
+  const conditions = list(content.conditions);
+  const nuisances = list(content.nuisanceFactors);
+  const openItems = entries.filter(e => isPending(e) || e.kind === 'questions');
 
-function classificationMarkup(spec) {
-  if (!spec) return '';
-  const categories = list(spec.categories);
-  const qualities = new Map([['good', ['合格', 'measure']], ['bad', ['不良', 'defect']],
-    ['undetermined', ['待判定', 'caution']]]);
+  const usedPhysicalIds = new Set(defects.flatMap(d => list(d.quantityIds)));
+  const extraPhysical = physicalQuantities.filter(q => !usedPhysicalIds.has(q.id));
+
+  const bindingText = schemeAudit?.status === 'BOUND' && schemeAudit.revision != null
+    ? `方案已绑定 v${schemeAudit.revision}`
+    : bindingNames.get(schemeAudit?.status) || '';
+
+  const refLinks = entry => {
+    const idxList = list(entry.sourceIds).filter(id => sourceIndex.has(id)).map(id => sourceIndex.get(id));
+    if (!idxList.length) return '';
+    return idxList.map(i => `<a class="ontology-ref-link" href="#${prefix}-src-${i}" data-source="${i}" title="${esc(sources[i].ref)}">[${i + 1}]</a>`).join(' ');
+  };
+
+  // Only emit status badge when an item is NOT in default confirmed ('known') state
+  const stateNotice = entry => {
+    if (entry.state === 'known') return '';
+    const tone = entry.state === 'refuted' ? '' : ' is-warn';
+    return `<span class="ont-tag${tone}">${esc(stateNames.get(entry.state) || '未明确')}</span>`;
+  };
+
+  const renderMeasurementTable = items => {
+    if (!items.length) return '';
+    return `
+      <table class="ontology-spec-table">
+        <thead><tr><th>关键量测指标</th><th>物理含义与计算方式</th><th>单位</th></tr></thead>
+        <tbody>
+          ${items.map(q => {
+            const refs = [
+              q.referenceIds?.length ? `基准：${resolve(q.referenceIds).map(e => e.name).join('、')}` : '',
+              q.relationId ? `关联：${nameOf(q.relationId)}` : ''
+            ].filter(Boolean).join(' · ');
+            return `
+              <tr>
+                <td>
+                  ${esc(q.name)} ${refLinks(q)}
+                  ${q.state !== 'known' ? `<span class="ontology-table-sub">${esc(stateNames.get(q.state))}</span>` : ''}
+                  ${refs ? `<span class="ontology-table-sub">${esc(refs)}</span>` : ''}
+                </td>
+                <td>${esc(q.description)}</td>
+                <td>${esc(q.unit || '—')}</td>
+              </tr>
+            `;
+          }).join('')}
+        </tbody>
+      </table>
+    `;
+  };
+
+  const categories = list(classificationSpec?.categories);
   const ruleCounts = new Map();
-  for (const rule of list(spec.rules)) ruleCounts.set(rule.categoryId, (ruleCounts.get(rule.categoryId) || 0) + 1);
-  return `<section class="ontology-stack"><h3>分类类别</h3>
-    ${categories.length ? `<div class="ontology-card-grid">${categories.map(category => {
-      const [label, tone] = qualities.get(category.quality) || ['未明确', 'slate'];
-      const routes = [
-        ruleCounts.has(category.id) ? `${ruleCounts.get(category.id)} 条判定规则` : '',
-        spec.coverage?.fallbackCategoryId === category.id ? '规则未命中时归入此类' : '',
-        Object.values(spec.missing || {}).includes(category.id) ? '接收部分量测缺失结果' : ''
-      ].filter(Boolean);
-      return `<article class="ontology-card"><div class="ontology-card-heading">
-        <h4>${esc(category.label || category.id)}</h4>${pill(label, tone)}</div>
-        ${routes.length ? `<p>${routes.join(' · ')}</p>` : ''}</article>`;
-    }).join('')}</div>` : empty('尚未列出分类类别。')}</section>`;
+  for (const r of list(classificationSpec?.rules)) ruleCounts.set(r.categoryId, (ruleCounts.get(r.categoryId) || 0) + 1);
+
+  return `
+    <article class="ontology-story" lang="zh-CN">
+      <header class="ontology-spec-header">
+        <div class="ontology-spec-eyebrow">
+          <div class="ontology-spec-eyebrow-left">
+            <span class="ontology-spec-eyebrow-label">INSPECTION SPECIFICATION</span>
+            <span class="ont-mono">v${revision ?? 0}</span>
+            ${statusLabel ? `<span class="ont-flag is-ok"><i class="ont-dot is-ok"></i>${esc(statusLabel)}</span>` : ''}
+          </div>
+          ${bindingText ? `<span class="ont-flag${schemeAudit?.status === 'BOUND' ? ' is-ok' : ' is-warn'}"><i class="ont-dot ${schemeAudit?.status === 'BOUND' ? 'is-ok' : 'is-warn'}"></i>${esc(bindingText)}</span>` : ''}
+        </div>
+        <p class="ontology-spec-goal">${esc(content.goal)}</p>
+        <div class="ontology-spec-metrics">
+          <span>物理对象 <strong>${objects.length}</strong></span>
+          <span>空间基准 <strong>${relations.length}</strong></span>
+          <span>核心量测 <strong>${physicalQuantities.length}</strong></span>
+          <span>缺陷类型 <strong>${defects.length}</strong></span>
+          <span>边界与波动 <strong>${conditions.length + nuisances.length}</strong></span>
+          <span class="${openItems.length ? 'is-warn' : ''}">待复核 <strong>${openItems.length}</strong></span>
+        </div>
+      </header>
+
+      <section class="ontology-section">
+        <header class="ontology-section-head">
+          <span class="ontology-section-num">01</span>
+          <h2>检测对象与空间基准</h2>
+          <span class="ontology-section-sub">Objects &amp; Spatial Datum</span>
+        </header>
+        ${objects.length ? `
+          <div class="ontology-geometry-layout">
+            <div class="ontology-object-list">
+              ${objects.map(o => `
+                <article class="ontology-object-row">
+                  <div class="ontology-row-head">
+                    <h3>${esc(o.name)} ${refLinks(o)}</h3>
+                    <div class="ontology-row-meta">
+                      ${o.observability ? `<span>${esc(obsNames.get(o.observability.status) || o.observability.status)}</span>` : ''}
+                      ${stateNotice(o)}
+                    </div>
+                  </div>
+                  <p class="ontology-prose">${esc(o.description)}</p>
+                  ${o.observability?.visualProxy ? `<div class="ontology-kv-line"><span>视觉特征</span><span>${esc(o.observability.visualProxy)}</span></div>` : ''}
+                  ${o.parentId ? `<div class="ontology-kv-line"><span>所属部件</span><span>${esc(nameOf(o.parentId))}</span></div>` : ''}
+                </article>
+              `).join('')}
+            </div>
+            ${geometryBlueprintSvg(objects, relations)}
+          </div>
+        ` : `<div class="ontology-empty">尚未定义检测对象。</div>`}
+        ${relations.map(r => `
+          <div class="ontology-relation-strip">
+            <div class="ontology-relation-formula">
+              <span>${esc(nameOf(r.subjectId))}</span>
+              <span class="ontology-relation-arrow">${esc(r.predicate)}</span>
+              <span>${esc(nameOf(r.objectId))}</span>
+              ${stateNotice(r)}
+              ${refLinks(r)}
+            </div>
+            <p class="ontology-prose">${esc(r.description)}</p>
+          </div>
+        `).join('')}
+      </section>
+
+      <section class="ontology-section">
+        <header class="ontology-section-head">
+          <span class="ontology-section-num">02</span>
+          <h2>判定规则与关键量测</h2>
+          <span class="ontology-section-sub">Defect Criteria &amp; Measurements</span>
+        </header>
+        ${defects.length ? defects.map(d => {
+          const linkedPhys = resolve(d.quantityIds).filter(q => !isInternalFlag(q));
+          const linkedObjs = resolve(d.subjectIds);
+          const linkedRels = resolve(d.relationIds);
+          return `
+            <article class="ontology-defect-block${isPending(d) ? ' is-warn' : ''}">
+              <div class="ontology-defect-head">
+                <h3>${esc(d.name)} ${refLinks(d)}</h3>
+                ${stateNotice(d)}
+              </div>
+              <p class="ontology-prose">${esc(d.description)}</p>
+              <div class="ontology-defect-context">
+                ${linkedObjs.length ? `<span><strong>对象</strong>${esc(linkedObjs.map(o => o.name).join('、'))}</span>` : ''}
+                ${linkedRels.length ? `<span><strong>基准关系</strong>${esc(linkedRels.map(r => r.name).join('、'))}</span>` : ''}
+              </div>
+              ${renderMeasurementTable(linkedPhys)}
+            </article>
+          `;
+        }).join('') : `<div class="ontology-empty">尚未定义缺陷判定准则。</div>`}
+        ${extraPhysical.length ? `
+          <div>
+            <div class="ontology-subhead">其他物理量测</div>
+            ${renderMeasurementTable(extraPhysical)}
+          </div>
+        ` : ''}
+      </section>
+
+      ${categories.length ? `
+        <section class="ontology-section">
+          <header class="ontology-section-head">
+            <span class="ontology-section-num">03</span>
+            <h2>最终分类出口</h2>
+            <span class="ontology-section-sub">Classification Exits</span>
+          </header>
+          <div class="ontology-exit-grid">
+            ${categories.map(cat => {
+              const dotCls = cat.quality === 'good' ? 'is-ok' : cat.quality === 'bad' ? 'is-ng' : 'is-warn';
+              const qLabel = cat.quality === 'good' ? '合格' : cat.quality === 'bad' ? '不良' : '待定';
+              const routes = [
+                ruleCounts.has(cat.id) ? `${ruleCounts.get(cat.id)} 条判定规则` : '',
+                classificationSpec?.coverage?.fallbackCategoryId === cat.id ? '兜底回落出口' : '',
+                Object.values(classificationSpec?.missing || {}).includes(cat.id) ? '量测缺失归此' : ''
+              ].filter(Boolean).join(' · ');
+              return `
+                <article class="ontology-exit-cell">
+                  <div class="ontology-exit-top">
+                    <span class="ontology-exit-code">${esc(cat.id)}</span>
+                    <span class="ont-flag ${dotCls}"><i class="ont-dot ${dotCls}"></i>${qLabel}</span>
+                  </div>
+                  <h4>${esc(cat.label || cat.id)}</h4>
+                  ${routes ? `<p>${esc(routes)}</p>` : ''}
+                </article>
+              `;
+            }).join('')}
+          </div>
+        </section>
+      ` : ''}
+
+      <section class="ontology-section">
+        <header class="ontology-section-head">
+          <span class="ontology-section-num">${categories.length ? '04' : '03'}</span>
+          <h2>成像边界、非缺陷波动与待复核项</h2>
+          <span class="ontology-section-sub">Operating Envelope &amp; Verifications</span>
+        </header>
+        <div class="${nuisances.length ? 'ontology-two-col' : ''}">
+          <div>
+            <div class="ontology-subhead">适用成像条件</div>
+            <div class="ontology-plain-list">
+              ${conditions.length ? conditions.map(c => `
+                <div class="ontology-plain-item">
+                  <div class="ontology-row-head">
+                    <h3>${esc(c.name)} ${refLinks(c)}</h3>
+                    ${c.requiredForAcceptance ? '<span class="ont-tag is-ok">验收必测</span>' : '<span class="ont-tag">记录条件</span>'}
+                  </div>
+                  <p class="ontology-prose">${esc(c.description)}</p>
+                </div>
+              `).join('') : '<p class="ontology-prose">暂无记录条件。</p>'}
+            </div>
+          </div>
+          ${nuisances.length ? `
+            <div>
+              <div class="ontology-subhead">非缺陷干扰波动（不判不良）</div>
+              <div class="ontology-plain-list">
+                ${nuisances.map(n => `
+                  <div class="ontology-plain-item">
+                    <div class="ontology-row-head"><h3>${esc(n.name)} ${refLinks(n)}</h3></div>
+                    <p class="ontology-prose">${esc(n.description)}</p>
+                  </div>
+                `).join('')}
+              </div>
+            </div>
+          ` : ''}
+        </div>
+        ${openItems.length ? `
+          <div>
+            <div class="ontology-subhead">待拍板与复核事项</div>
+            <div style="display:grid;gap:8px">
+              ${openItems.map(item => `
+                <article class="ontology-open-box">
+                  <div>
+                    <h3>${esc(item.name)} ${stateNotice(item)} ${refLinks(item)}</h3>
+                    <p class="ontology-prose">${esc(item.description)}</p>
+                  </div>
+                  ${actions.discuss ? `<button type="button" class="ontology-btn" data-action="discuss-${byId.get(item.id).index}">与 Agent 讨论</button>` : ''}
+                </article>
+              `).join('')}
+            </div>
+          </div>
+        ` : ''}
+      </section>
+
+      ${internalFlags.length ? `
+        <details class="ontology-disclosure">
+          <summary>算法规则布尔绑定信号（${internalFlags.length} 项 · 供算法工程师核对）</summary>
+          <div class="ontology-disclosure-body">
+            ${renderMeasurementTable(internalFlags)}
+          </div>
+        </details>
+      ` : ''}
+
+      <details class="ontology-disclosure ontology-sources-drawer">
+        <summary>原始确认依据与来源记录（${sources.length} 条）</summary>
+        <div class="ontology-disclosure-body">
+          ${sources.map((s, i) => `
+            <div class="ontology-source-row" id="${prefix}-src-${i}" tabindex="-1">
+              <div class="ontology-source-id">[${i + 1}] ${esc(sourceKinds.get(s.kind) || s.kind)}</div>
+              <div>
+                <div class="ontology-source-ref">${esc(s.ref)}</div>
+                <p class="ontology-prose">${esc(s.text)}</p>
+              </div>
+            </div>
+          `).join('') || '<p class="ontology-prose">暂无原始记录。</p>'}
+        </div>
+      </details>
+
+      ${Object.values(actions).some(Boolean) ? `
+        <footer class="ontology-story-footer">
+          <span>${esc(bindingText || '共同理解与当前方案状态')}</span>
+          <div class="ontology-actions">
+            ${actions.switchMode ? `<button type="button" class="ontology-btn is-primary" data-action="graph">查看关系图谱</button>` : ''}
+            ${actions.exportHtml ? `<button type="button" class="ontology-btn" data-action="html">导出交互式 HTML 图谱</button>` : ''}
+            ${actions.exportMarkdown ? `<button type="button" class="ontology-btn" data-action="markdown">导出 Markdown</button>` : ''}
+          </div>
+        </footer>
+      ` : ''}
+    </article>
+  `;
 }
 
 export function renderOntologyStoryView({
@@ -229,12 +498,12 @@ export function renderOntologyStoryView({
     content, revision, statusLabel,
     classificationSpec: classificationSpec ?? scheme?.classificationSpec,
     schemeAudit: schemeAudit ?? auditSchemeUnderstanding(project || {}, scheme),
-    prefix: `ontology-${++nextView}`,
+    prefix: `ont-${++nextView}`,
     actions: {discuss: onDiscuss, edit: onEdit, switchMode: onSwitchMode, exportHtml: onExportHtml, exportMarkdown: onExportMarkdown}
   }));
   mountSources(root);
   const entries = understandingEntries(content);
-  const actions = {
+  const map = {
     'discuss-missing': () => onDiscuss?.('请结合样图和资料，和我确认检测目标、观察对象、判定依据及尚未明确的条件。'),
     ledger: () => onSwitchMode?.('ledger'),
     graph: () => onSwitchMode?.('graph'),
@@ -243,237 +512,317 @@ export function renderOntologyStoryView({
     markdown: () => onExportMarkdown?.()
   };
   root.addEventListener('click', event => {
-    const action = event.target.closest('button[data-action]')?.dataset.action;
-    if (!action) return;
-    if (action.startsWith('discuss-') && action !== 'discuss-missing') {
-      onDiscuss?.(promptFor(entries[Number(action.slice('discuss-'.length))]));
-    } else actions[action]?.();
+    const act = event.target.closest('button[data-action]')?.dataset.action;
+    if (!act) return;
+    if (act.startsWith('discuss-') && act !== 'discuss-missing') {
+      const target = entries[Number(act.slice('discuss-'.length))];
+      if (target) onDiscuss?.(promptFor(target));
+    } else {
+      map[act]?.();
+    }
   });
   return root;
 }
 
 function mountSources(root) {
-  if (!root) return;
-  const drawer = root.querySelector('.ontology-sources-drawer');
+  const drawer = root?.querySelector('.ontology-sources-drawer');
   if (!drawer) return;
-  const sources = drawer.querySelectorAll('[id]');
+  const rows = drawer.querySelectorAll('[id]');
   root.addEventListener('click', event => {
     const link = event.target.closest('[data-source]');
     if (!link) return;
-    const source = sources[Number(link.dataset.source)];
-    if (!source) return;
+    const row = rows[Number(link.dataset.source)];
+    if (!row) return;
     event.preventDefault();
     drawer.open = true;
-    source.focus();
-    source.scrollIntoView({block: 'nearest'});
+    row.focus();
+    row.scrollIntoView({block: 'nearest'});
   });
 }
 
+/* ============================================================================
+   CLEAN 3-LANE TECHNICAL SCHEMATIC GRAPH (Zero redundant spaghetti!)
+   ============================================================================ */
 const lanes = [
-  {kind: 'objects', label: '物理对象', x: 24, width: 210},
-  {kind: 'quantities', label: '视觉量测与特征', x: 284, width: 220},
-  {kind: 'defects', label: '缺陷与判定', x: 554, width: 220}
+  {kind: 'objects', num: '01', label: '物理对象与基准', x: 24, width: 210},
+  {kind: 'quantities', num: '02', label: '核心视觉量测', x: 288, width: 224},
+  {kind: 'defects', num: '03', label: '缺陷与判定', x: 566, width: 210}
 ];
 const svgWidth = 800;
-const graphTop = 46;
+const graphTop = 44;
 const nodeHeight = 46;
-const nodeGap = 10;
+const nodeGap = 12;
 
-function groupIndices(indices, keyFor) {
-  const groups = new Map();
-  for (const index of indices) {
-    const key = keyFor(index);
-    if (!groups.has(key)) groups.set(key, []);
-    groups.get(key).push(index);
-  }
-  return groups;
-}
-
-function graphModel(content) {
+function buildGraphModel(content, {showInternalFlags = false} = {}) {
   if (!lanes.some(({kind}) => content?.[kind]?.length)) return null;
-  const entries = understandingEntries(content);
-  const byId = new Map(entries.map((entry, index) => [entry.id, index]));
-  const groups = groupIndices(entries.keys(), index => entries[index].kind);
-  const relationsBySubject = groupIndices(groups.get('relations') || [], index => entries[index].subjectId);
-  const boxes = new Map();
-  const edges = [];
-  const addBox = (index, x, y, width, height, style = 'node') =>
-    boxes.set(index, {x, y, width, height, style});
-  const addEdges = (ids, index, route) => {
-    for (const id of new Set(ids)) if (byId.has(id)) edges.push({from: byId.get(id), to: index, route});
-  };
+  const rawEntries = understandingEntries(content);
+  const hiddenFlagIds = new Set(
+    showInternalFlags ? [] : rawEntries.filter(isInternalFlag).map(e => e.id)
+  );
+  const entries = rawEntries.filter(e => !hiddenFlagIds.has(e.id));
+  const byId = new Map(entries.map((entry, idx) => [entry.id, idx]));
+  const groups = new Map();
+  entries.forEach((e, idx) => {
+    if (!groups.has(e.kind)) groups.set(e.kind, []);
+    groups.get(e.kind).push(idx);
+  });
 
+  const relsBySub = new Map();
+  for (const idx of groups.get('relations') || []) {
+    const subId = entries[idx].subjectId;
+    if (!relsBySub.has(subId)) relsBySub.set(subId, []);
+    relsBySub.get(subId).push(idx);
+  }
+
+  const boxes = new Map();
   let laneBottom = graphTop;
-  let relationTrack = 0;
+  let track = 0;
   for (const {kind, x, width} of lanes) {
     let y = graphTop;
-    for (const index of groups.get(kind) || []) {
-      addBox(index, x, y, width, nodeHeight);
+    for (const idx of groups.get(kind) || []) {
+      boxes.set(idx, {x, y, width, height: nodeHeight, style: 'node'});
       y += nodeHeight + nodeGap;
-      if (kind !== 'objects') continue;
-      for (const relation of relationsBySubject.get(entries[index].id) || []) {
-        addBox(relation, x + 14, y - 4, width - 14, 26, 'relation');
-        boxes.get(relation).track = relationTrack++;
-        y += 32;
+      if (kind === 'objects') {
+        for (const relIdx of relsBySub.get(entries[idx].id) || []) {
+          boxes.set(relIdx, {x: x + 16, y: y - 4, width: width - 16, height: 26, style: 'relation', track: track++});
+          y += 34;
+        }
       }
     }
     laneBottom = Math.max(laneBottom, y - nodeGap);
   }
-  for (const [index, entry] of entries.entries()) {
-    switch (entry.kind) {
-      case 'objects':
-        addEdges([entry.parentId], index, 'parent');
-        break;
-      case 'relations':
-        addEdges([entry.subjectId], index, 'relation');
-        if (byId.has(entry.objectId)) edges.push({from: index, to: byId.get(entry.objectId), route: 'relation'});
-        break;
-      case 'quantities':
-        addEdges([...list(entry.subjectIds), ...list(entry.referenceIds), entry.relationId], index, 'lane');
-        break;
-      case 'defects':
-        addEdges(list(entry.quantityIds), index, 'lane');
-        addEdges([...list(entry.subjectIds), ...list(entry.relationIds)], index, 'bypass');
-        break;
-      default:
-        addEdges(list(entry.aboutIds), index, 'context');
+
+  // Build clean edges — suppress redundant direct object -> defect bypass edges
+  // whenever that object already reaches the defect via a displayed quantity!
+  const edges = [];
+  const edgeSeen = new Set();
+  const pushEdge = (from, to, route) => {
+    if (from === undefined || to === undefined || from === to) return;
+    const key = `${from}->${to}`;
+    if (edgeSeen.has(key)) return;
+    edgeSeen.add(key);
+    edges.push({from, to, route});
+  };
+
+  for (const [idx, e] of entries.entries()) {
+    if (e.kind === 'objects') {
+      if (byId.has(e.parentId)) pushEdge(byId.get(e.parentId), idx, 'relation');
+    } else if (e.kind === 'relations') {
+      if (byId.has(e.subjectId)) pushEdge(byId.get(e.subjectId), idx, 'relation');
+      if (byId.has(e.objectId)) pushEdge(idx, byId.get(e.objectId), 'relation');
+    } else if (e.kind === 'quantities') {
+      for (const id of [...list(e.subjectIds), ...list(e.referenceIds)]) {
+        if (byId.has(id)) pushEdge(byId.get(id), idx, 'lane');
+      }
+      if (e.relationId && byId.has(e.relationId)) pushEdge(byId.get(e.relationId), idx, 'lane');
+    } else if (e.kind === 'defects') {
+      const visibleQtyIds = list(e.quantityIds).filter(id => byId.has(id));
+      const coveredObjects = new Set();
+      const coveredRelations = new Set();
+      for (const qId of visibleQtyIds) {
+        const q = entries[byId.get(qId)];
+        pushEdge(byId.get(qId), idx, 'lane');
+        for (const oid of [...list(q.subjectIds), ...list(q.referenceIds)]) coveredObjects.add(oid);
+        if (q.relationId) coveredRelations.add(q.relationId);
+      }
+      // Only add direct bypass if an object/relation has NO visible quantity bridging it
+      for (const oid of list(e.subjectIds)) {
+        if (!coveredObjects.has(oid) && byId.has(oid)) pushEdge(byId.get(oid), idx, 'bypass');
+      }
+      for (const rid of list(e.relationIds)) {
+        if (!coveredRelations.has(rid) && byId.has(rid)) pushEdge(byId.get(rid), idx, 'bypass');
+      }
+    } else {
+      for (const aid of list(e.aboutIds)) {
+        if (byId.has(aid)) pushEdge(byId.get(aid), idx, 'context');
+      }
     }
   }
 
-  const hasBypass = edges.some(edge => edge.route === 'bypass');
-  const bandTop = laneBottom + (hasBypass ? 44 : 18);
-  const context = ['conditions', 'nuisanceFactors', 'questions'].flatMap(kind => groups.get(kind) || []);
-  context.forEach((index, position) => {
-    addBox(index, 24 + position % 4 * 190, bandTop + 32 + Math.floor(position / 4) * 44, 180, 38, 'context');
+  const hasBypass = edges.some(ed => ed.route === 'bypass');
+  const bandTop = laneBottom + (hasBypass ? 38 : 22);
+  const contextIndices = ['conditions', 'nuisanceFactors', 'questions'].flatMap(k => groups.get(k) || []);
+  contextIndices.forEach((idx, pos) => {
+    boxes.set(idx, {
+      x: 24 + (pos % 4) * 190,
+      y: bandTop + 26 + Math.floor(pos / 4) * 44,
+      width: 180,
+      height: 36,
+      style: 'context'
+    });
   });
-  const height = context.length
-    ? bandTop + 32 + Math.ceil(context.length / 4) * 44 + 12
-    : bandTop + 8;
-  return {entries, edges, boxes, laneBottom, bandTop, hasContext: Boolean(context.length), height};
+  const height = contextIndices.length
+    ? bandTop + 26 + Math.ceil(contextIndices.length / 4) * 44 + 14
+    : bandTop + 10;
+
+  return {
+    entries,
+    edges,
+    boxes,
+    laneBottom,
+    bandTop,
+    hasContext: contextIndices.length > 0,
+    hiddenFlagCount: hiddenFlagIds.size,
+    height
+  };
 }
 
-function graphPath(edge, model) {
+function edgePath(edge, model) {
   const {from, to, route} = edge;
   const a = model.boxes.get(from);
   const b = model.boxes.get(to);
   if (route === 'context' || !a || !b) return '';
-  const y1 = a.y + a.height / 2, y2 = b.y + b.height / 2;
-  if (route === 'relation' || route === 'parent') {
-    const track = a.track ?? b.track ?? from;
-    const gutter = 6 + track % 5 * 3;
-    const bend = Math.min(12, Math.abs(y2 - y1) / 2);
-    const direction = Math.sign(y2 - y1);
-    return `M${a.x} ${y1}H${gutter + 5}Q${gutter} ${y1} ${gutter} ${y1 + direction * bend}
-      V${y2 - direction * bend}Q${gutter} ${y2} ${gutter + 5} ${y2}H${b.x}`;
+  const y1 = a.y + a.height / 2;
+  const y2 = b.y + b.height / 2;
+  if (route === 'relation') {
+    const gutter = 9 + ((a.track ?? b.track ?? 0) % 3) * 4;
+    const bend = Math.min(10, Math.abs(y2 - y1) / 2);
+    const dir = Math.sign(y2 - y1) || 1;
+    return `M${a.x} ${y1}H${gutter + 5}Q${gutter} ${y1} ${gutter} ${y1 + dir * bend}V${y2 - dir * bend}Q${gutter} ${y2} ${gutter + 5} ${y2}H${b.x}`;
   }
-  const x1 = a.x + a.width, x2 = b.x;
+  const x1 = a.x + a.width;
+  const x2 = b.x;
   if (route === 'bypass') {
-    // Use the gutters and a dedicated route below the nodes for direct object-to-defect links.
-    const left = 245 + from % 4 * 6;
-    const right = 542 - to % 4 * 6;
-    const bottom = model.laneBottom + 15 + (from + to) % 4 * 7;
-    return `M${x1} ${y1}C${left} ${y1} ${left} ${y1 + 5} ${left} ${y1 + 13}
-      V${bottom - 8}Q${left} ${bottom} ${left + 8} ${bottom}
-      H${right - 8}Q${right} ${bottom} ${right} ${bottom - 8}
-      V${y2 + 13}C${right} ${y2 + 5} ${right} ${y2} ${x2} ${y2}`;
+    const left = 250;
+    const right = 550;
+    const bottom = model.laneBottom + 16;
+    return `M${x1} ${y1}H${left - 6}Q${left} ${y1} ${left} ${y1 + 6}V${bottom - 6}Q${left} ${bottom} ${left + 6} ${bottom}H${right - 6}Q${right} ${bottom} ${right} ${bottom - 6}V${y2 + 6}Q${right} ${y2} ${x2} ${y2}`;
   }
-  const middle = (x1 + x2) / 2;
-  return `M${x1} ${y1}C${middle} ${y1} ${middle} ${y2} ${x2} ${y2}`;
+  const mid = (x1 + x2) / 2;
+  return `M${x1} ${y1}C${mid} ${y1} ${mid} ${y2} ${x2} ${y2}`;
 }
 
 const segmenter = typeof Intl.Segmenter === 'function' ? new Intl.Segmenter('zh-CN', {granularity: 'grapheme'}) : null;
-function titleLines(value, limit, maxLines) {
-  const normalized = value.replace(/\s+/gu, ' ').trim();
-  const chars = segmenter ? Array.from(segmenter.segment(normalized), part => part.segment) : Array.from(normalized);
+function wrapText(text, maxChars, maxLines) {
+  const clean = String(text || '').replace(/\s+/gu, ' ').trim();
+  const chars = segmenter ? Array.from(segmenter.segment(clean), s => s.segment) : Array.from(clean);
   const lines = [];
   for (let i = 0; i < maxLines && chars.length; i++) {
-    const truncated = i === maxLines - 1 && chars.length > limit;
-    lines.push(chars.splice(0, truncated ? limit - 1 : limit).join('').trim() + (truncated ? '…' : ''));
+    const cut = i === maxLines - 1 && chars.length > maxChars;
+    let take = cut ? maxChars - 1 : maxChars;
+    // Prevent orphan closing punctuation on next line
+    if (!cut && chars.length === take + 1 && /[）)】》」。，]/.test(chars[take])) take += 1;
+    lines.push(chars.splice(0, take).join('').trim() + (cut ? '…' : ''));
   }
   return lines;
 }
 
-function graphNode(entry, index, box) {
+function renderSvgNode(entry, idx, box) {
   const {x, y, width, height, style} = box;
   const state = stateNames.has(entry.state) ? entry.state : 'unresolved';
-  const label = style === 'relation' ? entry.predicate || entry.name : entry.name;
-  const fontSize = style === 'node' ? 12.5 : 11.5;
-  const lineHeight = 15;
-  const textWidth = width - 34;
-  const lines = titleLines(label, Math.floor(textWidth / (fontSize * 1.03)), style === 'relation' ? 1 : 2);
-  const start = (height - lines.length * lineHeight) / 2 + 11.5;
-  const accessibleName = `${kindNames[entry.kind]}，${entry.name}，${stateNames.get(state)}`;
-  return `<g class="ontology-graph-node tone-${kindTones[entry.kind]} state-${state} shape-${style}" transform="translate(${x} ${y})"
-      data-node="${index}" role="button" tabindex="0" aria-pressed="false" aria-label="${esc(accessibleName)}">
-    <title>${esc(label === entry.name ? accessibleName : `${accessibleName}：${label}`)}</title>
-    <rect class="ontology-node-frame" width="${width}" height="${height}" rx="${style === 'relation' ? 13 : 6}"/>
-    <circle class="ontology-node-dot" cx="13" cy="${height / 2}" r="3.5"/>
-    <svg x="23" width="${textWidth}" height="${height}" overflow="hidden" aria-hidden="true">
-      <text class="ontology-node-title" font-size="${fontSize}">${lines.map((line, row) =>
-        `<tspan x="0" y="${start + row * lineHeight}">${esc(line)}</tspan>`).join('')}</text>
-    </svg>
-  </g>`;
-}
-
-function graphMarkup(model, prefix) {
-  if (!model) return `<section class="ontology-graph-shell" lang="zh-CN">${empty('记录对象、量测或缺陷后，这里会显示它们的关系和判定链路。')}</section>`;
-  const {entries, edges, boxes, height, bandTop, hasContext} = model;
-  const fullTitle = '关系与判定图谱';
-  return `<section class="ontology-graph-shell" lang="zh-CN" aria-label="${fullTitle}">
-    <div class="ontology-graph-legend">
-      <div class="ontology-tags">${pill('对象', 'object')}${pill('量测', 'measure')}${pill('缺陷', 'defect')}
-        <span class="ontology-line-key">已确认实线</span><span class="ontology-line-key is-dashed">假设虚线</span></div>
-      <button class="ontology-button" type="button" data-reset disabled>重置高亮</button>
-    </div>
-    <div class="ontology-graph-scroll" tabindex="0" role="region" aria-label="可滚动的图谱画布">
-      <svg class="ontology-graph-canvas" viewBox="0 0 ${svgWidth} ${height}" width="${svgWidth}" height="${height}" role="group" aria-label="${fullTitle}">
-        <defs>
-          <marker id="${prefix}-arrow" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto">
-            <path class="ontology-arrow" d="M0 0 8 4 0 8z"/>
-          </marker>
-          <marker id="${prefix}-arrow-active" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto">
-            <path class="ontology-arrow is-connected" d="M0 0 8 4 0 8z"/>
-          </marker>
-        </defs>
-        ${lanes.map(({kind, label, x, width}) =>
-          `<g class="ontology-lane tone-${kindTones[kind]}">
-            <text x="${x}" y="24">${label}</text><text class="ontology-lane-count" x="${x + width}" y="24" text-anchor="end">${entries.filter(entry => entry.kind === kind).length}</text>
-            <path d="M${x} 35h${width}"/>
-          </g>`).join('')}
-        ${hasContext ? `<rect class="ontology-band" x="16" y="${bandTop}" width="768" height="${height - bandTop - 12}" rx="6"/>
-          <text class="ontology-band-label" x="24" y="${bandTop + 22}">适用条件、干扰与待拍板事项</text>` : ''}
-        <g aria-hidden="true">${edges.map((edge, index) => {
-          const path = graphPath(edge, model);
-          if (!path) return '';
-          const uncertain = pending(entries[edge.from]) || pending(entries[edge.to]);
-          return `<path class="ontology-graph-edge${uncertain ? ' is-dashed' : ''}" data-edge="${index}"
-            d="${path}" marker-end="url(#${prefix}-arrow)"/>`;
-        }).join('')}</g>
-        ${[...boxes].map(([index, box]) => graphNode(entries[index], index, box)).join('')}
+  const rawLabel = style === 'relation' ? (entry.predicate || entry.name) : entry.name;
+  const fontSize = style === 'node' ? 12 : 11;
+  const lh = 14.5;
+  const showUnit = style === 'node' && entry.kind === 'quantities' && entry.unit;
+  const textW = width - 22;
+  const maxChars = Math.max(8, Math.floor(textW / (fontSize * 1.02)));
+  const lines = wrapText(rawLabel, maxChars, style === 'relation' || showUnit ? 1 : 2);
+  const startY = showUnit ? 19 : ((height - lines.length * lh) / 2 + 11);
+  const aria = `${kindNames[entry.kind]}，${entry.name}，${stateNames.get(state)}`;
+  return `
+    <g class="ontology-graph-node tone-${kindTones[entry.kind]} state-${state} shape-${style}"
+       transform="translate(${x} ${y})" data-node="${idx}" role="button" tabindex="0"
+       aria-pressed="false" aria-label="${esc(aria)}">
+      <title>${esc(entry.name)}：${esc(entry.description)}</title>
+      <rect class="ont-node-box" width="${width}" height="${height}" rx="3"/>
+      <rect class="ont-node-rail" x="0.5" y="0.5" width="3" height="${height - 1}" rx="1.5"/>
+      <svg x="12" width="${textW}" height="${height}" overflow="hidden" aria-hidden="true">
+        <text class="ont-node-title" font-size="${fontSize}">
+          ${lines.map((line, row) => `<tspan x="0" y="${startY + row * lh}">${esc(line)}</tspan>`).join('')}
+        </text>
+        ${showUnit ? `<text class="ont-node-sub" x="0" y="36">${esc(entry.unit)}</text>` : ''}
       </svg>
-    </div>
-    <div class="ontology-graph-inspector" aria-live="polite" aria-label="节点详情">
-      <p>选择图中的对象、关系或判定项，查看说明及上下游依据。</p>
-    </div>
-  </section>`;
+    </g>
+  `;
 }
 
-function interactionData(model, prefix) {
+function graphMarkup(model, prefix, {showInternalFlags = false, allowFlagToggle = false} = {}) {
+  if (!model) {
+    return `<section class="ontology-graph-shell" lang="zh-CN"><div class="ontology-empty">记录物理对象、量测或缺陷后，这里会生成交互式关系图谱。</div></section>`;
+  }
+  const {entries, edges, boxes, height, bandTop, hasContext, hiddenFlagCount} = model;
+  return `
+    <section class="ontology-graph-shell" lang="zh-CN" aria-label="本体关系与判定图谱">
+      <div class="ontology-graph-bar">
+        <div class="ontology-graph-keys">
+          <span class="ontology-graph-key"><i class="ontology-key-rail is-obj"></i>物理对象 / 基准</span>
+          <span class="ontology-graph-key"><i class="ontology-key-rail is-qty"></i>视觉量测</span>
+          <span class="ontology-graph-key"><i class="ontology-key-rail is-def"></i>缺陷判定</span>
+          <span class="ontology-graph-key"><i class="ontology-key-rail is-warn"></i>待拍板 / 虚线</span>
+        </div>
+        <div class="ontology-graph-controls">
+          ${allowFlagToggle && (hiddenFlagCount > 0 || showInternalFlags) ? `
+            <label class="ontology-graph-toggle">
+              <input type="checkbox" data-toggle-flags ${showInternalFlags ? 'checked' : ''}>
+              <span>显示内部布尔开关</span>
+            </label>
+          ` : ''}
+          <button type="button" class="ontology-btn" data-reset disabled>重置高亮</button>
+        </div>
+      </div>
+      <div class="ontology-graph-frame" tabindex="0" role="region" aria-label="交互式本体关系图谱画布">
+        <svg class="ontology-graph-canvas" viewBox="0 0 ${svgWidth} ${height}" width="${svgWidth}" height="${height}" role="group" aria-label="本体关系图谱">
+          <defs>
+            <marker id="${prefix}-arr" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="6" markerHeight="6" orient="auto">
+              <path class="ont-arrow" d="M0 1 7 4 0 7z"/>
+            </marker>
+            <marker id="${prefix}-arr-on" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="6.5" markerHeight="6.5" orient="auto">
+              <path class="ont-arrow is-connected" d="M0 1 7 4 0 7z"/>
+            </marker>
+          </defs>
+          ${lanes.map(({kind, num, label, x, width}) => `
+            <g>
+              <text class="ont-lane-num" x="${x}" y="22">${num}</text>
+              <text class="ont-lane-title" x="${x + 20}" y="22">${label}</text>
+              <text class="ont-lane-num" x="${x + width}" y="22" text-anchor="end">${entries.filter(e => e.kind === kind).length}</text>
+              <line class="ont-lane-rule" x1="${x}" y1="31" x2="${x + width}" y2="31"/>
+            </g>
+          `).join('')}
+          ${hasContext ? `
+            <line class="ont-band-rule" x1="24" y1="${bandTop}" x2="776" y2="${bandTop}"/>
+            <text class="ont-band-title" x="24" y="${bandTop + 17}">成像边界、非缺陷波动与待复核项</text>
+          ` : ''}
+          <g aria-hidden="true">
+            ${edges.map((ed, i) => {
+              const d = edgePath(ed, model);
+              if (!d) return '';
+              const dashed = isPending(entries[ed.from]) || isPending(entries[ed.to]);
+              return `<path class="ontology-graph-edge${dashed ? ' is-dashed' : ''}" data-edge="${i}" d="${d}" marker-end="url(#${prefix}-arr)"/>`;
+            }).join('')}
+          </g>
+          ${[...boxes].map(([idx, box]) => renderSvgNode(entries[idx], idx, box)).join('')}
+        </svg>
+      </div>
+      <div class="ontology-graph-inspector" aria-live="polite" aria-label="选中节点详情">
+        <p class="ontology-inspector-empty">点击图中任意对象、量测或缺陷节点，可追踪其上下游因果链路并查看完整说明。</p>
+      </div>
+    </section>
+  `;
+}
+
+function interactionPayload(model, prefix) {
   if (!model) return null;
   return {
     prefix,
-    entries: model.entries.map(entry => ({
-      name: entry.name, description: entry.description, kind: entry.kind, id: entry.id,
-      category: kindNames[entry.kind], tone: kindTones[entry.kind], status: stateNames.get(entry.state) || '未明确',
-      stateTone: entry.state === 'known' ? 'measure' : entry.state === 'refuted' ? 'slate' : 'caution',
-      visibility: observabilityNames.get(entry.observability?.status), proxy: entry.observability?.visualProxy,
-      predicate: entry.predicate, unit: entry.unit, required: entry.requiredForAcceptance
+    entries: model.entries.map(e => ({
+      id: e.id,
+      kind: e.kind,
+      name: e.name,
+      description: e.description,
+      category: kindNames[e.kind] || e.kind,
+      dot: kindDot[e.kind] || '',
+      status: stateNames.get(e.state) || '未明确',
+      isWarn: isPending(e),
+      visibility: obsNames.get(e.observability?.status) || '',
+      proxy: e.observability?.visualProxy || '',
+      predicate: e.predicate || '',
+      unit: e.unit || '',
+      required: e.requiredForAcceptance
     })),
     links: model.edges.map(({from, to}) => [from, to])
   };
 }
 
-// Keep this controller self-contained so the desktop and exported HTML share the same interactions.
 function mountGraph(root, data, onDiscuss, onEdit) {
   if (!root || !data) return;
   const {entries, links, prefix} = data;
@@ -490,72 +839,82 @@ function mountGraph(root, data, onDiscuss, onEdit) {
   }
   let selected = null;
 
-  function el(tag, text, className) {
-    const element = root.ownerDocument.createElement(tag);
-    if (text != null) element.textContent = text;
-    if (className) element.className = className;
-    return element;
-  }
-  function inspectorButton(label, className, act) {
-    const node = el('button', label, className);
-    node.type = 'button';
-    node.addEventListener('click', act);
-    return node;
-  }
-  function jumps(label, indices) {
-    const group = el('div', null, 'ontology-linked');
-    group.append(el('strong', label));
-    const tags = el('div', null, 'ontology-tags');
-    for (const index of indices) {
-      const entry = entries[index];
-      const jump = inspectorButton(entry.name, 'ontology-pill tone-' + entry.tone, () => {
-        select(index);
+  const mk = (tag, text, cls) => {
+    const n = root.ownerDocument.createElement(tag);
+    if (text != null) n.textContent = text;
+    if (cls) n.className = cls;
+    return n;
+  };
+  const mkBtn = (label, cls, fn) => {
+    const b = mk('button', label, cls);
+    b.type = 'button';
+    b.addEventListener('click', fn);
+    return b;
+  };
+
+  function renderJumps(label, indexSet) {
+    const row = mk('div', null, 'ontology-jump-group');
+    row.append(mk('span', label));
+    for (const idx of indexSet) {
+      const target = entries[idx];
+      const b = mk('button', null, 'ontology-jump-btn');
+      b.type = 'button';
+      b.append(mk('i', null, 'ont-dot ' + target.dot), root.ownerDocument.createTextNode(target.name));
+      b.addEventListener('click', () => {
+        select(idx);
         inspector.querySelector('h3')?.focus({preventScroll: true});
       });
-      jump.title = entry.category + '：' + entry.name;
-      tags.append(jump);
+      row.append(b);
     }
-    group.append(tags);
-    return group;
+    return row;
   }
+
   function renderInspector() {
     if (selected === null) {
       inspector.replaceChildren(placeholder);
       return;
     }
     const item = entries[selected];
-    const header = el('div', null, 'ontology-card-heading');
-    const title = el('h3', item.name);
-    title.tabIndex = -1;
-    const tags = el('div', null, 'ontology-tags');
-    tags.append(el('span', item.category, 'ontology-pill tone-' + item.tone),
-      el('span', item.status, 'ontology-pill tone-' + item.stateTone));
-    header.append(title, tags);
-    inspector.replaceChildren(header, el('p', item.description, 'ontology-description'));
-    const fields = [
-      ['关系含义', item.predicate], ['可见性', item.visibility], ['图上看什么', item.proxy], ['单位', item.unit],
-      ['验收要求', item.required === true ? '验收必测' : item.required === false ? '记录条件' : '']
-    ];
-    const details = el('dl', null, 'ontology-inspector-fields');
-    for (const [label, text] of fields) {
-      if (!text) continue;
-      const field = el('div');
-      field.append(el('dt', label), el('dd', text));
-      details.append(field);
-    }
-    if (details.children.length) inspector.append(details);
-    if (upstream[selected].size) inspector.append(jumps('上游依据', upstream[selected]));
-    if (downstream[selected].size) inspector.append(jumps('下游关联', downstream[selected]));
+    const head = mk('div', null, 'ontology-inspector-head');
+    const h3 = mk('h3', item.name);
+    h3.tabIndex = -1;
+    const meta = mk('div', null, 'ontology-row-meta');
+    const cat = mk('span', null, 'ont-flag');
+    cat.append(mk('i', null, 'ont-dot ' + item.dot), root.ownerDocument.createTextNode(item.category));
+    meta.append(cat);
+    if (item.isWarn) meta.append(mk('span', item.status, 'ont-tag is-warn'));
+    head.append(h3, meta);
 
-    if (onDiscuss || onEdit) {
-      const actions = el('div', null, 'ontology-actions');
-      if (onDiscuss) actions.append(inspectorButton('与 Agent 讨论此项', 'ontology-button is-primary', () => onDiscuss(item)));
-      if (onEdit) actions.append(inspectorButton('去编辑修改', 'ontology-button', () => onEdit(item.kind, item.id)));
-      inspector.append(actions);
+    const frag = [head, mk('p', item.description, 'ontology-prose')];
+    const fields = [
+      ['关系语义', item.predicate],
+      ['可见性', item.visibility],
+      ['视觉特征', item.proxy],
+      ['单位', item.unit],
+      ['验收覆盖', item.required === true ? '验收必测' : item.required === false ? '记录条件' : '']
+    ].filter(([, v]) => Boolean(v));
+    if (fields.length) {
+      const dl = mk('dl', null, 'ontology-inspector-fields');
+      for (const [k, v] of fields) {
+        const div = mk('div');
+        div.append(mk('dt', k), mk('dd', v));
+        dl.append(div);
+      }
+      frag.push(dl);
     }
+    if (upstream[selected].size) frag.push(renderJumps('上游依据', upstream[selected]));
+    if (downstream[selected].size) frag.push(renderJumps('下游影响', downstream[selected]));
+    if (onDiscuss || onEdit) {
+      const acts = mk('div', null, 'ontology-actions');
+      if (onDiscuss) acts.append(mkBtn('与 Agent 讨论此项', 'ontology-btn is-primary', () => onDiscuss(item)));
+      if (onEdit) acts.append(mkBtn('编辑此项', 'ontology-btn', () => onEdit(item.kind, item.id)));
+      frag.push(acts);
+    }
+    inspector.replaceChildren(...frag);
   }
-  function select(index) {
-    selected = index;
+
+  function select(idx) {
+    selected = idx;
     const ancestors = new Set();
     const descendants = new Set();
     const connected = new Set();
@@ -579,19 +938,22 @@ function mountGraph(root, data, onDiscuss, onEdit) {
       const active = selected !== null && ((ancestors.has(from) && ancestors.has(to)) || (descendants.has(from) && descendants.has(to)));
       edge.classList.toggle('is-connected', active);
       edge.classList.toggle('is-dimmed', selected !== null && !active);
-      edge.setAttribute('marker-end', 'url(#' + prefix + (active ? '-arrow-active)' : '-arrow)'));
+      edge.setAttribute('marker-end', 'url(#' + prefix + (active ? '-arr-on)' : '-arr)'));
     }
-    reset.disabled = selected === null;
+    if (reset) reset.disabled = selected === null;
     renderInspector();
   }
 
   root.addEventListener('click', event => {
     const node = event.target.closest('[data-node]');
-    if (node) select(Number(node.dataset.node));
-    else if (event.target.closest('[data-reset]')) {
-      const previouslySelected = root.querySelector('.ontology-graph-node.is-selected');
+    if (node) {
+      select(Number(node.dataset.node));
+      return;
+    }
+    if (event.target.closest('[data-reset]')) {
+      const prev = root.querySelector('.ontology-graph-node.is-selected');
       select(null);
-      previouslySelected?.focus({preventScroll: true});
+      prev?.focus({preventScroll: true});
     }
   });
   root.addEventListener('keydown', event => {
@@ -603,51 +965,73 @@ function mountGraph(root, data, onDiscuss, onEdit) {
 }
 
 export function renderOntologyGraphView({content, onDiscuss, onEdit} = {}) {
-  const model = graphModel(content);
-  const prefix = `ontology-${++nextView}`;
-  const root = elementFrom(graphMarkup(model, prefix));
-  mountGraph(root, interactionData(model, prefix), onDiscuss && (item => onDiscuss(promptFor(item))), onEdit);
-  return root;
+  const host = document.createElement('div');
+  let showInternalFlags = false;
+  const draw = () => {
+    const model = buildGraphModel(content, {showInternalFlags});
+    const prefix = `ont-${++nextView}`;
+    const view = elementFrom(graphMarkup(model, prefix, {showInternalFlags, allowFlagToggle: true}));
+    mountGraph(view, interactionPayload(model, prefix), onDiscuss && (item => onDiscuss(promptFor(item))), onEdit);
+    const toggle = view.querySelector('[data-toggle-flags]');
+    if (toggle) {
+      toggle.addEventListener('change', () => {
+        showInternalFlags = toggle.checked;
+        draw();
+      });
+    }
+    host.replaceChildren(view);
+  };
+  draw();
+  return host;
 }
 
 function inlineJson(data) {
-  // Neutralize the HTML script delimiter as well as JavaScript line separators.
-  return JSON.stringify(data).replace(/[<>&\u2028\u2029]/g, char =>
-    '\\u' + char.charCodeAt(0).toString(16).padStart(4, '0'));
+  return JSON.stringify(data).replace(/[<>&\u2028\u2029]/g, ch =>
+    '\\u' + ch.charCodeAt(0).toString(16).padStart(4, '0'));
 }
 
 export function buildStandaloneOntologyHtml({projectName, content, revision, statusLabel, classificationSpec} = {}) {
-  const model = graphModel(content);
-  const prefix = 'ontology-export';
+  const model = buildGraphModel(content, {showInternalFlags: false});
+  const prefix = 'ont-export';
   const now = new Date();
-  const timestamp = new Intl.DateTimeFormat('zh-CN', {
-    dateStyle: 'medium', timeStyle: 'medium', hour12: false
-  }).format(now);
-  const title = projectName || '检测项目';
+  const ts = new Intl.DateTimeFormat('zh-CN', {dateStyle: 'medium', timeStyle: 'short', hour12: false}).format(now);
+  const title = projectName || '视觉检测项目本体规格';
   return `<!doctype html>
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>${esc(title)} · 关系与判定图谱</title>
+<title>${esc(title)} · 项目本体规格与图谱</title>
 <style>${standaloneStyles}</style>
 </head>
 <body class="ontology-export">
-<main class="ontology-export-main">
-  <header class="ontology-export-header">
-    <div><h1>${esc(title)}</h1><div class="ontology-tags">
-      ${pill(revisionText(revision), 'measure')}${statusLabel ? pill(statusLabel) : ''}
-      <span class="ontology-export-timestamp">导出于 <time datetime="${esc(now.toISOString())}">${esc(timestamp)}</time></span>
-    </div></div>
-    <button type="button" class="ontology-button" data-print>打印</button>
+<main class="ontology-export-page">
+  <header class="ontology-export-masthead">
+    <div>
+      <div class="ontology-export-doc-code">AGENTCV · PROJECT ONTOLOGY SPECIFICATION</div>
+      <h1>${esc(title)}</h1>
+      <div class="ontology-export-sub">
+        <span class="ont-mono">Revision v${revision ?? 0}</span>
+        ${statusLabel ? `<span>${esc(statusLabel)}</span>` : ''}
+        <span>导出时间 ${esc(ts)}</span>
+      </div>
+    </div>
+    <button type="button" class="ontology-btn" data-print>打印 / 存为 PDF</button>
   </header>
-  ${graphMarkup(model, prefix)}
+  <section class="ontology-section">
+    <header class="ontology-section-head">
+      <span class="ontology-section-num">00</span>
+      <h2>本体因果与判定图谱</h2>
+      <span class="ontology-section-sub">Interactive Causal Schematic</span>
+    </header>
+    ${graphMarkup(model, prefix, {showInternalFlags: false, allowFlagToggle: false})}
+  </section>
   ${storyMarkup({content, revision, statusLabel, classificationSpec, prefix})}
 </main>
 <script>
-(${mountGraph.toString()})(document.querySelector('.ontology-graph-shell'), ${inlineJson(interactionData(model, prefix))});
+(${mountGraph.toString()})(document.querySelector('.ontology-graph-shell'), ${inlineJson(interactionPayload(model, prefix))});
 (${mountSources.toString()})(document.querySelector('.ontology-story'));
-document.querySelector('[data-print]').addEventListener('click', () => window.print());
+document.querySelector('[data-print]')?.addEventListener('click', () => window.print());
 </script>
 </body>
 </html>`;
