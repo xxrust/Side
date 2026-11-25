@@ -33,13 +33,13 @@ test('agent-roles defines two distinct specialists with strict Ontology vs Algor
     'get_understanding_observations','record_understanding_observation',
     'get_canvas_consultations','apply_canvas_consultation',
     'get_project_acceptance','propose_project_acceptance',
-    'propose_label','propose_check','get_purpose_scheme','get_visual_context'
+    'get_purpose_scheme','get_visual_context'
   ]){
     assert.equal(isToolAllowedForRole('ontology',tool),true,`ontology must allow ${tool}`);
   }
   for(const tool of [
     'run_algorithm','set_purpose_scheme','adopt_purpose_scheme',
-    'run_dataset_scheme','validate_purpose_scheme','run_edge_search','install_algorithm_packages'
+    'run_dataset_scheme','validate_purpose_scheme','install_algorithm_packages'
   ]){
     assert.equal(isToolAllowedForRole('ontology',tool),false,`ontology must block ${tool}`);
   }
@@ -52,7 +52,7 @@ test('agent-roles defines two distinct specialists with strict Ontology vs Algor
   }
   for(const tool of [
     'propose_project_understanding','record_understanding_observation',
-    'propose_project_acceptance','apply_canvas_consultation','propose_label','propose_check'
+    'propose_project_acceptance','apply_canvas_consultation'
   ]){
     assert.equal(isToolAllowedForRole('algorithm',tool),false,`algorithm must block ${tool}`);
   }
@@ -127,7 +127,7 @@ test('Agent runtime enforces role tool isolation, separate thread keys, and lega
   assert.equal(project.data.chat.at(-1).agentRole,'algorithm');
 
   // Algorithm must reject ontology mutation tools
-  for(const [idx,forbiddenTool] of ['propose_project_understanding','apply_canvas_consultation','propose_label'].entries()){
+  for(const [idx,forbiddenTool] of ['propose_project_understanding','apply_canvas_consultation','propose_project_acceptance'].entries()){
     await agent.event({type:'tool_request',turn:agent.turn,id:`algo-tool-${idx}`,name:forbiddenTool,args:{}});
     const resp=wired.find(c=>c.type==='tool_response'&&c.id===`algo-tool-${idx}`);
     assert.match(String(resp?.result?.error||''),/无权限/,forbiddenTool);

@@ -1,141 +1,76 @@
 import {documentationSchema} from './node-documentation.js';
 import {dataContractSchema} from './data-contract-schema.js';
 import {toolPolicy} from './agent-tool-policy.js';
+
 const schema=(name,description,properties={},required=[])=>({type:'function',function:{name,description,parameters:{type:'object',properties,required,additionalProperties:false}}});
 const str={type:'string'},point={type:'object',properties:{x:{type:'number'},y:{type:'number'}},required:['x','y'],additionalProperties:false};
-const evidenceReference={type:'object',properties:{kind:{type:'string',enum:['artifact','gate','execution-status']},type:{type:'string',enum:['file','evidence','image','mask','histogram','curves','contours','circles','points']},id:str,allowed:{type:'array',items:{type:'string',enum:['OK']},minItems:1}},required:['kind'],additionalProperties:false};
-const programEvidenceReference={"type":"object","properties":{"kind":{"type":"string","enum":["artifact","gate","execution-status"]},"type":{"type":"string","enum":["file","evidence","image","mask","histogram","curves","contours","circles","points"]},"id":{"type":"string"},"allowed":{"type":"array","items":{"type":"string","enum":["OK"]},"minItems":1},"caption":{"type":"string"},"visuals":{"type":"array","minItems":1,"maxItems":12,"items":{"type":"object","properties":{"id":{"type":"string"},"caption":{"type":"string"},"kind":{"type":"string","enum":["artifact","project-image","canvas-asset"]}},"required":["id","caption"],"additionalProperties":false}}},"required":["kind"],"additionalProperties":false};
-const stepJustification={type:'object',properties:{tool:{type:'object',properties:{reason:str,expectedEvidence:{type:'array',items:evidenceReference,minItems:1}},required:['reason','expectedEvidence'],additionalProperties:false},parameters:{type:'array',items:{type:'object',properties:{name:str,source:{type:'string',enum:['agent-proposal','human-input','operator-default','data-derived','not-supplied']},reason:str,verification:evidenceReference},required:['name','source','reason','verification'],additionalProperties:false}},boundaries:{type:'array',items:{type:'object',properties:{condition:str,check:evidenceReference,onFailure:{type:'string',enum:['STOP','UNKNOWN','REQUEST_HUMAN']}},required:['condition','check','onFailure'],additionalProperties:false},minItems:1}},required:['tool','parameters','boundaries'],additionalProperties:false};
-const templateJustifications={type:'object',properties:Object.fromEntries(['grayscale','segment','components','features','rules'].map(id=>[id,stepJustification])),required:['grayscale','segment','components','features','rules'],additionalProperties:false};
-const edgeJustification=JSON.parse(JSON.stringify(stepJustification));
-edgeJustification.properties.parameters.items.properties.source.enum=['agent-explicit','inherited-recipe','engineering-default'];
-const edgeSource={type:'object',properties:{imageId:str,imageSha256:str,pixelFingerprint:str,recipeId:str,recipeRevision:{type:'integer',minimum:1},runId:{type:['string','null']}},required:['imageId','imageSha256','pixelFingerprint','recipeId','recipeRevision','runId'],additionalProperties:false};
-// The context chooses one identity format. Echo it unchanged: encoded-file
-// SHA-256 and legacy pixel/asset fingerprints are different representations.
 const programImageIdentity={imageId:str,imageSha256:{type:['string','null']},width:{type:'integer'},height:{type:'integer'}};
 const programImageSource={anyOf:[
  {type:'object',properties:{...programImageIdentity,contentSha256:{type:'string',pattern:'^[a-f0-9]{64}$'}},required:['imageId','imageSha256','width','height','contentSha256'],additionalProperties:false},
  {type:'object',properties:{...programImageIdentity,imageSha256:str,pixelFingerprint:str,assetFingerprint:str},required:['imageId','imageSha256','width','height','pixelFingerprint','assetFingerprint'],additionalProperties:false}
 ]};
 const programSource={type:'object',properties:{projectEpoch:{type:'integer'},workflowRevision:{type:'integer'},schemeFingerprint:{type:['string','null']},images:{type:'array',items:programImageSource,minItems:1}},required:['projectEpoch','workflowRevision','images'],additionalProperties:false};
-const programJustification=JSON.parse(JSON.stringify(stepJustification));
-programJustification.properties.tool.properties.expectedEvidence.items=programEvidenceReference;
-programJustification.properties.parameters.items.properties.verification=programEvidenceReference;
-programJustification.properties.boundaries.items.properties.check=programEvidenceReference;
-programJustification.properties.meta={type:'object',properties:{sourceFingerprint:str,schemeFingerprint:str},required:['sourceFingerprint'],additionalProperties:false};
-programJustification.required.push('meta');
-// Historical explanation edits accept optional source metadata without requiring
-// a fresh execution fingerprint; they cannot modify execution facts.
-const revisionJustification=JSON.parse(JSON.stringify(programJustification));
-revisionJustification.required=revisionJustification.required.filter(key=>key!=='meta');
-const revisionNodeJustification=JSON.parse(JSON.stringify(revisionJustification));
-revisionNodeJustification.properties.tool.properties.expectedEvidence.minItems=0;
+
 export const agentTools=[
- schema('get_project_resources','读取本项目模型或资料原件的真实名称、内容哈希与大小，供 execution.resourceInputs 绑定；不读原件内容、不自动启用模型。'),
- schema('get_release_status','以实际执行环境读取软件发布、部署、现场观测及尚缺的发布条件。只读，不批准、不发布、不把软件验收冒充现场通过。',{execution_id:str}),
- schema('prepare_release','核对目前共同理解、物体身份、固定参考、模型、保留验收及实际环境，准备待人类核对的发布候选。缺项拒绝并列出原因；人类通过发布与运行面板正式发布。',{name:str,execution_id:str},['name']),
- schema('get_engineering_experience','分页读取本项目已保存的方法、前后实算、反例、限制、人工采用与历史参考。',{offset:{type:'integer',minimum:0},limit:{type:'integer',minimum:1,maximum:100}}),
- schema('record_engineering_experience','从同一固定基准的两次真实执行整理经验。experience_json={beforeId,afterId,name,method,lesson,limits,proposal:keep-current|keep-previous|needs-more-data,counterexampleUnitIds:[]}。宿主读取原始方案、图片身份、答案与比较，不接收 Agent 自造统计。先保存，人工核对后才可收藏。',{experience_json:str},['experience_json']),
- schema('search_engineering_experience','按现象、方法和适用条件搜寻跨项目历史经验。相似只代表候选，不代表本次算法或工件有效。',{query:str,offset:{type:'integer',minimum:0},limit:{type:'integer',minimum:1,maximum:100}}),
- schema('read_engineering_experience','核对指定经验的内容哈希，读原项目、固定样本、前后方案、失败与限制，并和本项目条件对照。',{experience_id:str},['experience_id']),
- schema('save_engineering_experience','把本项目中人类已核对的经验收藏到本机跨项目经验库。只接受本项目 record ID，不接受另造人工采用回执。',{record_id:str},['record_id']),
- schema('reference_engineering_experience','将经验库中的历史经验加入本项目作为参考。保留原来源与限制；不修改目前方案、人工答案或验收状态。',{experience_id:str},['experience_id']),
- schema('get_project_understanding','读取人类和 Agent 共用的检测含义、易读文件、未决问题、版本、待核对提案及完整字段说明。先读再修改；已有工件／部件 ID 可复用。'),
- schema('propose_project_understanding','提出完整共同理解草案；用常用语言说清对象、关系、要量什么、缺陷、适用条件和未知，保留原话来源。人类在面板核对后才形成已确认版本；不可自称人工确认。',{content_json:str,expected_revision:{type:'integer',minimum:0},reason:str},['content_json','expected_revision','reason']),
- schema('bind_scheme_understanding','把候选方案中明确的 aboutIds、产物／输入 meaning 与 quantityId 绑到目前共同理解。只返回候选及检查，不保存、不猜对象、不修改人工共识。',{scheme_json:str},['scheme_json']),
- schema('get_understanding_observations','分页读取对象观察、实测／推估／歧义／反例、原始证据和人工核对状态。过期表示含义、原图、标记或方案已改变，不能再用于目前结论。',{about_id:str,offset:{type:'integer',minimum:0},limit:{type:'integer',minimum:1,maximum:200}}),
- schema('record_understanding_observation','把共同理解中的一项含义连到真实图像标记或已保存的同件实算产物。observation_json={aboutId,kind:visible|estimated|ambiguous|not_observed|counterexample,explanation,limitations,evidence:{kind:annotation,boardId,itemId,annotationId}或{kind:artifact,runId,artifactId,layerId?,objectId?}}。宿主核对来源；这不代表人类已接受物体身份。',{observation_json:str},['observation_json']),
- schema('get_geometry_tools','读取画板找线／找圆工具的最新版本、实算候选、参数范围与关联量测。手绘标注不能当作实算特征。',{board_id:str,item_id:str},[]),
- schema('tune_geometry_tool','仅在人类指定此工具的调参对话内更新参数并对原图实算；不接受模型自填结果，不改正式方案。先 get_geometry_tools，保留明确调整依据。新候选需人类确认。',{board_id:str,item_id:str,tool_id:str,expected_revision:{type:'integer',minimum:1},parameters:{type:'object',additionalProperties:{type:'number'}},reason:str},['board_id','item_id','tool_id','expected_revision','parameters','reason']),
- schema("search_visual_assets","先检索跨项目收藏图解／历史图像的描述，避免重画相同原理解释。只返回分类、方法、适用条件、限制及来源，不传图片或HTML；相似不代表本次量测有效。",{"query":{"type":"string"},"role":{"type":"string","enum":["schematic","evidence","result","reference"]},"tags":{"type":"array","items":{"type":"string"}},"limit":{"type":"integer","minimum":1,"maximum":24},"offset":{"type":"integer","minimum":0}},[]),
- schema("get_visual_asset","取得收藏描述；include_content=true才读HTML/SVG原码，include_pixels=true才取得已收藏点阵图像素。直接重用呈现用show_visual_asset，无须把原码重新生成一遍。历史结果不能当成本次量测。 offset/limit按字符分页原码（默认8000、最多16000），返回contentLength/contentTruncated；不把全文直接塞入上下文。",{"asset_id":{"type":"string"},"include_content":{"type":"boolean"},"include_pixels":{"type":"boolean"},"offset":{"type":"integer","minimum":0},"limit":{"type":"integer","minimum":1,"maximum":16000}},["asset_id"]),
- schema("show_visual_asset","把已收藏图解或图像直接引用到本轮对话，保留来源；HTML/SVG由隔离渲染器呈现，无需复写原码，节省token。只表示引用历史资产，不是新实算。",{"asset_id":{"type":"string"},"caption":{"type":"string"}},["asset_id"]),
- schema("save_visual_asset","收藏可复用图解或真实图像。使用source_id引用get_visual_context的真实图片，或content加mimeType保存自绘HTML/SVG。title/role/tags/topics/method/applicability/limits描述用途与边界；既有量测图不可冒充通用结论。",{"source_id":{"type":"string"},"content":{"type":"string"},"mimeType":{"type":"string","enum":["text/html","image/svg+xml"]},"title":{"type":"string"},"role":{"type":"string","enum":["schematic","evidence","result","reference"]},"tags":{"type":"array","items":{"type":"string"}},"topics":{"type":"array","items":{"type":"string"}},"method":{"type":"string"},"applicability":{"type":"string"},"limits":{"type":"string"}},["title", "role"]),
- schema("revise_algorithm_evidence","依新skill重写既有运算及procedure/step三项依据，追加修订历史，不修改原程序、参数、产物或实验事实。先get_algorithm_run读真实数据和explanationRevision（无修订为0）；expected_revision防止覆盖他人修改。nodes使用真实instanceId。parameterNotes可补充程序中的继承值、库默认及未追踪设置，最多8000字，不改实际参数；可只传parameterNotes。只有历史步骤artifactIds确实为空，可填evidenceGap明说缺失，tool.expectedEvidence留空；此修订不补造验证。每项依据图必须属于该步artifactIds；未比较、未验证要明说，不能补造。",{run_id:str,expected_revision:{type:'integer',minimum:0},reason:str,justification:revisionJustification,parameterNotes:{type:'string',minLength:1,maxLength:8000},nodes:{type:'array',maxItems:1000,items:{type:'object',properties:{instanceId:str,justification:revisionNodeJustification,evidenceGap:str,parameterNotes:{type:'string',minLength:1,maxLength:8000}},required:['instanceId'],additionalProperties:false}}},["run_id", "expected_revision", "reason"]),
- schema("get_canvas_artifact_groups","读取画板真实运算产物图组、过程图/结果图和procedure trace派生依赖；分组不证明算法有效。",{"board_id":{"type":"string"}},[]),
- schema("group_canvas_artifacts","将指定真实run已发布到画板的产物按真程序/步骤分组，保留实际依赖；不接受自造流程。结果角色须有实际declaredOutputs或role来源，否则保留为过程图。",{"board_id":{"type":"string"},"run_id":{"type":"string"},"thread_id":{"type":"string"},"turn_id":{"type":"string"}},["run_id"]),
- schema("set_canvas_artifact_group","展开/收起或移动画板产物图组，只改显示不重新计算。",{"board_id":{"type":"string"},"group_id":{"type":"string"},"expanded":{"type":"boolean"},"title":{"type":"string"},"x":{"type":"number"},"y":{"type":"number"}},["group_id"]),
- schema("add_canvas_image_label","在画板真图加有连接锚点的文字气泡，anchor使用该资产原始像素，position使用画板坐标。气泡是讨论注解，不能冒充精确量测或三项依据。不得覆写人工标注。",{"board_id":{"type":"string"},"item_id":{"type":"string"},"text":{"type":"string"},"anchor":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"}},"required":["x","y"],"additionalProperties":false},"position":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"}},"required":["x","y"],"additionalProperties":false},"thread_id":{"type":"string"},"turn_id":{"type":"string"}},["item_id", "text", "anchor", "position"]),
- schema('create_linked_canvas_board','建立与来源画板关联的空画板，保留原画板、图像源、参考资料关系和问答历史；默认不切换目前视图。容量满载时可用，再以 show_algorithm_run(board_id) 发布已保存的真实结果。',{source_board_id:str,title:str,open:{type:'boolean'}},['source_board_id']),
- schema("get_canvas_project_context","读取当前或指定画板的分页图像源metadata、参考资料IDs、reference_for关系与标记/工具向量；全文用read_reference分页读取，图片集用get_dataset_images。像素另用 get_visual_image；不把没有坐标映射的渲染图标记冒充原图坐标。",{"board_id":{"type":"string"}},[]),
- schema("connect_visual_images","在发问来源画板上连接两张真实图片，记录有方向的关系说明；工程师可直接选中连线继续询问。不要只在文字里描述关系。",{"board_id":{"type":"string"},"from_item_id":{"type":"string"},"to_item_id":{"type":"string"},"label":{"type":"string"}},["from_item_id", "to_item_id", "label"]),
- schema('get_purpose_scheme_capabilities','读取单件方案schema、分类规则、算子契约及分页原图metadata；旧方案仅相容。',{source_id:str,offset:{type:'integer',minimum:0},limit:{type:'integer',minimum:1,maximum:200}}),
- schema('set_node_documentation','编写或更新目前方案节点的自由 Markdown 文档。说明目的、方法选择、关键取舍与已知限制，结构由内容决定。只更新说明，不重算、不改历史结果。',{node_id:str,scheme_id:str,documentation:documentationSchema},['node_id','documentation']),
- schema('rename_flow_node','修改目前方案节点的显示名称；保留稳定 ID、程序、连线与执行指纹，不使既有实算失效。先 get_purpose_scheme 确认节点 ID；显示名保存于 scheme.presentation.nodeTitles。',{node_id:str,title:str,scheme_id:str},['node_id','title']),
- schema('set_flow_node_disabled','在测试阶段屏蔽（变灰）或恢复目前方案中的算子／目的节点。屏蔽后节点在流程图显示为灰色且执行时略过（NODE_DISABLED），但完整保留其宣告的量测与人工标注分类出口；框架禁止删除人工标注的分类出口。',{node_id:str,disabled:{type:'boolean'},scheme_id:str},['node_id','disabled']),
- schema('get_purpose_scheme','读取当前 Purpose/成像约束/执行图/验收卡片和编译错误。'),
- schema('validate_purpose_scheme','检查完整候选方案，不保存、不切换、不执行。与平台编译和单件执行共用检查；返回ok/errors(code/path/hint)/questions与方案指纹。先修正候选再set_purpose_scheme；形式通过不等于算法验收。',{scheme_json:str,bind_current_sources:{type:'boolean'}},['scheme_json']),
- schema('set_purpose_scheme','提交完整方案 JSON 作为 Agent 候选；宿主保存到待审区，不直接替换正式方案。先保存卡片与代码，再 get_algorithm_context 获取 sourceFingerprint，重新填写节点 source 和 justification.meta.sourceFingerprint/schemeFingerprint 后提交。bind_current_sources:true明确绑定当前真实图像身份与meta指纹，不补写选用理由、不捏造验证。提交后由人类在方案面板采用或拒绝。',{scheme_json:str,bind_current_sources:{type:'boolean'}},['scheme_json']),
- schema('adopt_purpose_scheme','采用指定的 Agent 待审方案；重新编译成功后才替换正式方案，保留方案事件与指纹。',{proposal_id:str},['proposal_id']),
- schema('reject_purpose_scheme','拒绝指定的 Agent 待审方案并保留拒绝原因；不改正式方案。',{proposal_id:str,reason:str},['proposal_id']),
- schema('compile_scheme','编译当前方案；scheme 缺链硬失败，draft 仅用于临时实算。',{mode:{type:'string',enum:['draft','scheme']}}),
- schema('run_purpose_scheme','编译并执行目前工件的完整方案，通常一张图片；不默认遍历图像源。多视图单件用run_workpiece_scheme，明确批量用run_dataset_scheme。旧式方案依已绑定输入执行；禁止未编译或失效依据。'),
-schema('get_algorithm_capabilities','读取算法执行能力与实际套件版本。能力 mode=hybrid-native-first；新建固定算子方案默认使用 Rust typed pipeline/run_pipeline，legacyMode=programmable-python 仅供旧客户端相容；每个节点与每次 run 都会返回 resolved executionBackend。run_algorithm 是明确的 Python 相容 fallback，只有在没有 Rust 算子或明确要求可编程 Python 时使用。像素单位可在未标定影像上开发，但 mm/m 固定方案在 calibration.status 不是 VALID 时会于批次派发被阻止。固定工具只是快捷方式。'),
- schema('get_algorithm_context','取得完整原图身份、尺寸、标定、人工圈选及既有程序运算记录。不需要先建立部件或矩形配方；run_algorithm 原样返回 source。',{image_ids:{type:'array',items:str,minItems:1}}),
- schema('install_algorithm_packages','在项目独立 Python 环境安装算法依赖，返回真实 pip 结果及环境版本。缺套件时可直接补装后重跑，不将未预装套件解释成不支持该算法。',{packages:{type:'array',items:str,minItems:1},reason:str,timeout_seconds:{type:'integer',minimum:10,maximum:600}},['packages','reason']),
- schema('run_algorithm','编写并执行任意 Python CV 算法程序；可 import、定义函数、组合新流程，不受内置算子清单限制。完整原图以 image/images/gray 提供，parameters 为明确保存参数；用 save_image/save_json 保存实算中间产物，result 保存数值和 boundaryChecks。程序、环境、错误与输出全部留存。先读 get_algorithm_capabilities/context，编写节点文档，执行失败可依 traceback 自行修正再跑。多步程序使用procedure/step SDK保存procedureTrace与具名输入输出；完整项目使用mode:scheme并指定scheme_node_id，探索使用draft。source 原样取自 get_algorithm_context；documentation 为自由文档，旧 justification 仅相容历史引用。',{title:str,code:str,parameters_json:str,image_ids:{type:'array',items:str,minItems:1},source:programSource,expected_outputs:{type:'array',items:{type:'object',properties:{id:str,type:{type:'string',enum:['image','evidence','file']},dataContract:dataContractSchema,role:{type:'string',enum:['result','intermediate']}},required:['id','type'],additionalProperties:false},minItems:1,maxItems:48},mode:{type:'string',enum:['draft','scheme']},scheme_node_id:str,documentation:documentationSchema,justification:{type:'object',additionalProperties:true},timeout_seconds:{type:'integer',minimum:1,maximum:600}},['title','code','parameters_json','source','expected_outputs']),
- schema('get_algorithm_run','读取已保存的算法程序、参数、原图绑定、实算数据、环境和错误；可据此改写程序或重跑。已封存记录自动依批次索引读取，也可传 get_inspection_unit / get_dataset_execution 的 recordRef 为 reference_json（同时指定run_id）；不恢复整批到内存或画板。完整JSON产物用artifact_id及path分页；大型支持点不直接塞入对话。offset/limit读数组（每页最多128）或文字（最多16000字）。图像像素另从 get_visual_context / get_visual_image 读取。',{run_id:str,reference_json:str,include_code:{type:'boolean'},artifact_id:str,path:str,offset:{type:'integer',minimum:0},limit:{type:'integer',minimum:1,maximum:16000}}),
- schema('show_algorithm_run','打开自编算法的图像结果及节点文档；可选具体产物。真正回贴聊天另用 get_visual_context + show_visual_image。',{run_id:str,board_id:str,artifact_id:str,section:{type:'string',enum:['document','tool','parameters','boundary']}}),
- schema('present_algorithm_result','把任意自编算法结果编排到第6步主工作区，而非只开记录弹窗。先读 get_algorithm_capabilities.presentation：presentation_json 宣告 title/imageId/layout(focus|compare)/components；image 引用 source.artifactId；metrics/table/plot/text 引用 source:{artifactId?,path?} 的真实资料。不能填造数值、HTML或URL。返回真正渲染的回执；接着 get_algorithm_presentation 回读验证。',{run_id:str,presentation_json:str,component_id:str},['run_id','presentation_json']),
- schema('get_algorithm_presentation','回读目前主工作区的Pi结果视图、来源是否仍有效、选中元件及宿主渲染回执。viewVisible 表示该主工作区目前可见；图片须有 loaded 及实际 naturalWidth/Height。MOUNTED 只证明元件存在，不代表算法准确或验收通过；不能把保存的旧回执当本次画面。',{presentation_id:str}),
- schema('set_algorithm_presentation','调整已建立视图的选中元件、原图并排版面或节点文档，返回目前界面。这是Pi可操作的显示协定，不改前端原始码或检测结果。切换后再 get_algorithm_presentation 核对回执。',{presentation_id:str,component_id:str,layout:{type:'string',enum:['focus','compare']},section:{type:'string',enum:['document','tool','parameters','boundary']}}),
- schema('adopt_algorithm_output','将某次自编程序的具名结构化量测输出接回主流程。先读 get_algorithm_capabilities.measurementOutputs；只有 result.measurementOutputs 中的完整四边几何/支持点/品质阈值/实际边界检查可供矩形量测 adapter 使用。任意算法仍可呈现，不需此契约。宿主重算品质、交点、宽高与既有规则；采用保持TRIAL，失败会列详细errors，不改人工答案、不发布。',{run_id:str,output_id:str},['run_id','output_id']),
- schema('get_inspection_capabilities','读取四侧几何量测快捷工具：扫描方向、第一/最后/第N条合格线、内/外/最近、极性及设计文档。新算法另用 run_algorithm，不受此快捷工具的选项限制。它与可执行算子图是不同入口；已有四侧量测方案应先读此工具与 get_edge_search_context。'),
- schema('get_edge_search_context','读取目前四侧 ROI、真候选、支持品质、人工锚点来源、选边意图、实际参数来源和 source 绑定。trial_edge_search 必须原样传回 source 并保存实际参数，不猜来源。',{image_id:str,target_ids:{type:'array',items:str,minItems:1}}),
- schema('trial_edge_search','按人描述实际重算四侧候选。按方向取第一/最后/第N条时用 intent:scan，selection:first/last/index，scan_direction:outside-in/inside-out/positive/negative，index时带candidate_index（一基）。scan不要求相对示教框在外侧。其他模式可用outer/inner/nearest。建立可撤销TRIAL。必须提供 get_edge_search_context.source ；documentation 可自由说明设计取舍。沿用固定品质与 ROI，不许放宽门槛；人工锚点留存并明示暂不作用。多个可信外框或不一致回 UNKNOWN，不把最外背景当工件。返回前后量测、新候选、品质与图像来源。',{image_id:str,target_ids:{type:'array',items:str,minItems:1},sides:{type:'array',items:{type:'string',enum:['top','bottom','left','right']},minItems:1,maxItems:4},intent:{type:'string',enum:['outer','inner','nearest','scan']},selection:{type:'string',enum:['first','last','nearest','strongest','index']},scan_direction:{type:'string',enum:['positive','negative','inside-out','outside-in']},candidate_index:{type:'integer',minimum:1},contrast_polarity:{type:'string',enum:['auto','bright-on-dark','dark-on-bright','rising','falling','any']},source:edgeSource,reason:str,documentation:documentationSchema,justification:{type:'object',additionalProperties:true}},['intent','contrast_polarity','source','reason']),
- schema('set_inspection_view','把既有四侧量测方案显示为找线叠图或大幅依据图，可指定目标、侧别及工具/参数/边界分页；只改检视，不改人选、不重新运算。',{target_id:str,side:{type:'string',enum:['top','bottom','left','right']},section:{type:'string',enum:['document','tool','parameters','boundary']},figure_id:{type:'string',enum:['overview','candidates','coverage','comparison','scan-order']} }),
- schema('get_pipeline_capabilities','读取真实可执行算子、版本、参数型别、图连接方式与适用限制。新任务先核对能力，不能凭旧检查项选单判断不支持。'),
- schema('get_pipeline_evidence','按需分页读取目前版本真实图像证据。path 留空看可用字段；例如 evidence.peaks、evidence.radialCurve、evidence.peakGaps、evidence.missingSectors、evidence.centerEstimation、evidence.holeCenterCandidates、decision.toolChoice、decision.parameterChoices、decision.boundaries、summary 或 parameters。包含原图坐标系；失效结果拒读，不能用候选值冒充有效量测。',{image_id:str,node_id:str,path:str,offset:{type:'integer',minimum:0},limit:{type:'integer',minimum:1,maximum:128}},['node_id']),
- schema('select_image','选取项目中的另一张原图；返回该图状态。不能以第一张图片代表整批。',{image_id:str},['image_id']),
- schema('set_pipeline_view','直接将方案画布切到指定算子、原图/结果/并排、影像/曲线，可同时切图片。只改检视，不计算、不改方案；用来把实算证据展示给用户。',{node_id:str,image_id:str,visual:{type:'string',enum:['image','curves']},mode:{type:'string',enum:['input','result','compare']},section:{type:'string',enum:['document','tool','parameters','boundary']},parameter_name:str},['node_id']),
- schema('create_pipeline','依检测目标提交可执行草案。先读能力与真实输出契约；documentations 可按节点 id 提供自由 Markdown 文档。规格不得从样本答案猜测。',{task:{type:'string',enum:['gear','annulus','holes','two_boundary']},goal:str,parameters:{type:'object',additionalProperties:true},documentations:{type:'object',additionalProperties:documentationSchema},justifications:{type:'object',additionalProperties:true},rules:{type:'array',items:{type:'object',properties:{id:str,measurement:str,min:{type:'number'},max:{type:'number'},equals:{type:['number','string','boolean']},unit:str},required:['measurement'],additionalProperties:false}}},['task','goal']),
- schema('set_pipeline_graph','依 get_pipeline_capabilities 组装显式算子图。plan_json 包含 schema/id/revision/nodes；节点可用 documentation 自由说明设计。图、参数和真实引用仍验证，新版方案须重新实算。',{plan_json:str,goal:str},['plan_json','goal']),
- schema('run_pipeline','实际运算指定原图或目前图，保存每一步遮罩、轮廓、曲线、支持点与参数依据；返回精简量测，图像证据在方案页。',{image_id:str}),
- schema('run_pipeline_batch','对项目所有图片逐张实算同一版方案，保留各图结果；未标注或缺公差不冒称验收通过。'),
- schema('verify_pipeline_delivery','仅适用旧式 workflow.pipelinePlan；单件 purposeScheme 改读 get_dataset_execution 的 evidenceReady 及 get_project_acceptance，不要调用此接口。提交前由宿主脚本重新核对真实引用、完整参数、真实产物及当前图像/方案/run 绑定。node_id 留空核对全链；指定时核对该步及全部上游。缺漏或仅诊断会拒绝并返回逐项 errors/hint；成功只表示本次证据合约成立，不是人工采用、量测准确率或正式发布。',{image_id:str,node_id:str}),
- schema('get_context','读取七步状态、原图尺寸、工件、通用部件、成像标定、可读参考资料、人工答案与真实算法结果。'),
- schema('get_canvas_image_mode','读取画板图卡的固定／即时模式、订阅接口与目前帧状态；不载入像素。',{board_id:str,item_id:str},['item_id']),
- schema('set_canvas_image_mode','设置 Agent 自己的图卡为 live 或 fixed；live 订阅目前方案节点的已宣告图像输出，fixed 固定当前已就绪帧。固定实算图组或已有标注不可改成 live，请先 add_visual_image 新增独立图卡。不可覆写工程师对象。',{board_id:str,item_id:str,mode:{type:'string',enum:['live','fixed']},scheme_node_id:str,artifact_id:str},['item_id','mode']),
- schema('get_visual_context','读取共用画板、分页图像目录与来源绑定；不含像素。offset 是 0-based，第一页使用 offset=0；使用 offset/limit 翻页或 image_ids/run_id 筛选。返回的 pixelAccess=NOT_READ 表示尚未读像素，目录不是看过图的证据。',{board_id:str,offset:{type:'integer',minimum:0},limit:{type:'integer',minimum:1,maximum:200},image_ids:{type:'array',items:str,maxItems:200},run_id:str,kind:str}),
- schema('get_visual_image','实际将平台图像像素送入本次模型上下文，返回真实图像 parts 和来源；source_id（get_visual_context 的 catalog[].source_id，不是资料集 imageId）与 asset_id 二择一；封存实算图则改传 reference_json、run_id、artifact_id 三者，不同时传画板引用。不发布、不切换工件。可读取历史快照，但不得冒称为目前有效量测；只支持图像输入模型。同一图在板上有多份标注时必须指定 item_id。',{source_id:str,asset_id:str,board_id:str,item_id:str,reference_json:str,run_id:str,artifact_id:str}),
- schema('show_visual_image','把平台真实图像引用显示在助理聊天内，保留不可变来源快照；不接受网址、HTML 或自造图片。source_id、asset_id 二择一。展示不代表你已读取像素，读图另用 get_visual_image；有多份标注时必须指定 item_id。',{source_id:str,asset_id:str,board_id:str,item_id:str,caption:str}),
- schema('add_visual_image','把图像目录中的真实图或已保存快照加入共用问询画板，source_id、asset_id 二择一。x/y 是画板坐标。仅共创讨论，不改算法、人工 ROI、品质答案或验收状态。',{source_id:str,asset_id:str,board_id:str,x:{type:'number'},y:{type:'number'}}),
- schema('annotate_visual_board','在共用画板指定图片上新增 Agent 标注；points 是该图原始像素坐标，不是画板或屏幕坐标。可用钢笔、遮罩、线、箭头、矩形、椭圆或文字；人类标注与 CV ROI 不可覆写。标注仅是讨论，不是实算证据。',{board_id:str,item_id:str,type:{type:'string',enum:['pen','mask','line','arrow','rect','ellipse','text']},points:{type:'array',items:point,minItems:1,maxItems:4096},text:str,color:str,stroke_width:{type:'number',minimum:.25,maximum:64}},['item_id','type','points']),
- schema('go_to_step','前往七步中的一页，仍遵守完成条件。',{step:{type:'integer',enum:[1,2,3,4,5,6,7]}},['step']),
- schema('propose_region','在原图坐标提出工件或部件范围供人采用，不能冒充精密边缘或已验证定位。',{target_id:str,points:{type:'array',items:point},reason:str},['target_id','points','reason']),
- schema('suggest_foreground','实际执行本机前景范围候选检测，返回算法结果与方法。'),
- schema('set_workpiece_info','按用户明确提供的信息记录工件名称与介绍，不猜型号。',{name:str,description:str}),
- schema('add_part','依用户说明建立通用部件；位置可另用propose_region提议，不预置部件名称。',{name:str,description:str},['name']),
- schema('set_target_note','为已存在工件或部件补充说明。',{target_id:str,note:str},['target_id','note']),
- schema('add_relation','记录用户描述的对象关系；不能把AI猜测的装配关系当人确认。',{from_id:str,to_id:str,type:{type:'string',enum:['contains','mounted_on','relative_to','adjacent_to']},note:str},['from_id','to_id','type']),
- schema('read_reference','读取一份实际已解析的文字参考资料；未解析PDF/3D必须回报限制。',{reference_id:str,offset:{type:'integer',minimum:0},limit:{type:'integer',minimum:1,maximum:24000}},['reference_id']),
- schema('propose_label','将用户所说判定对应到图片及检查项，打开人工标记表单供核对；不自行建立验收真值。',{image_id:str,check_id:str,status:{type:'string',enum:['OK','NG','UNKNOWN']},reason:str},['image_id','check_id','status']),
- schema('propose_check','提出通用检查项草案，软件打开供用户核对；不得猜正式公差。',{name:str,kind:{type:'string',enum:['width','height','center_distance','angle','presence']},target_id:str,reference_id:str,unit:{type:'string',enum:['px','mm','deg','boolean']},min:{type:'number'},max:{type:'number'},expected:{type:'boolean'},basis:str},['name','kind','target_id']),
- schema('build_recipe','依已确认对象与检查项生成真实可执行的算法配方；缺必要条件会失败。'),
- schema('get_dataset_images','分页读取图像源metadata，不解码整个资料集。offset 是 0-based，第一页使用 offset=0；原图需按需 get_visual_image，文件名不是标注答案。',{source_id:str,offset:{type:'integer',minimum:0},limit:{type:'integer',minimum:1,maximum:200}}),
- schema('run_workpiece_scheme','执行已编译方案的一件工件；通常一张图，多视图必须是同件且提供views。diagnostics:true 会为明确指定图片完整采集过程输出，产生新的诊断记录而非恢复历史快照；可用 expected_scheme_fingerprint 锁定方案。失败与故障分离，真输出回原画板。',{source_id:str,unit_id:str,image_ids:{type:'array',items:str,minItems:1},views_json:str,diagnostics:{type:'boolean'},expected_scheme_fingerprint:str}),
- schema('get_project_acceptance','读取验收约定、缺项问题、固定基准及真实失败案例；开发样本分页。保留验收集由人类启动，不能冒充盲测。',{baseline_id:str,case_id:str,offset:{type:'integer',minimum:0},limit:{type:'integer',minimum:1,maximum:200}}),
- schema('propose_project_acceptance','保存完整验收草案，不能代替人类确认。字段 maxMissRate/maxFalseRejectRate/maxMismatchRate/maxFaultRate 为0–1比例，maxCycleMs>0；unitDescription/missingPolicy/faultPolicy/source 为文字。缺项先保存草案或 UNKNOWN；只有不可推导且必须由人指定的项目才询问，禁止把猜测当确认答案。',{draft_json:str},['draft_json']),
- schema('run_acceptance_baseline','重跑固定开发基准：冻结的图片、人工答案与同一分类契约；使用真实完整执行与保存。保留验收集仅由人类面板启动。',{baseline_id:str},['baseline_id']),
- schema('compare_acceptance_runs','对比同一固定基准的两次真实执行，列出修复、新退步、未解决工件及验收条件；缺测不能算通过。',{before_id:str,after_id:str},['before_id','after_id']),
- schema('run_dataset_scheme','以同一已编译单件方案逐件跑图像源回归，无逐件LLM调用。默认建立可轮询的背景任务，保存实算、进度、故障及真值比对；不宣称工业发布。需要同回合等待时才传 async:false；若上次任务中断，可传 resume_execution_id 从已保存的逐件记录续跑。',{source_id:str,units_json:str,async:{type:'boolean'},resume_execution_id:str,diagnostics:{type:'boolean'},expected_scheme_fingerprint:str}),
- schema('get_agent_job','读取 Agent 背景任务状态与已产生的执行识别；不重跑、不改方案。',{job_id:str},['job_id']),
- schema('get_dataset_execution','分页读真实逐件结果与统计，故障不计作NG命中；没有答案不能冒充召回率。',{execution_id:str,offset:{type:'integer',minimum:0},limit:{type:'integer',minimum:1,maximum:200}},['execution_id']),
- schema('get_inspection_unit','按保存recordRef读单件结果摘要，不自动切换画板。完整历史方案及程序不重复附送，明确include_scheme:true才读方案。需开启图像时明确open_on_canvas:true；保留来源/分类/时间。',{reference_json:str,open_on_canvas:{type:'boolean'},include_scheme:{type:'boolean'}},['reference_json']),
- schema('rebind_canvas_card','将既有分类／咨询／统计卡重新关联到同画板真实待检图像源；先核对来源角色，固定参考图不可作待检对象。保存原人类回答的来源历史，不把旧来源改写成新来源。',{board_id:str,card_id:str,source_id:str},['card_id','source_id']),
- schema('get_canvas_consultations','读取真实待咨询卡、人类最新回答、目前规格值与可验证采用回执；回答不等于已解决。SPEC_UPDATED_UNLINKED 表示问题已消失但缺少回答采用记录，需核对既有值。',{board_id:str,card_id:str,source_id:str}),
- schema('apply_canvas_consultation','将指定最新人类回答转成真实规格并保存采用回执。先 get_canvas_consultations；patch_json 使用字面点分键，例如 {"execution.timingRequirement":{"maxUnitMs":300}}；不是 {"execution":{"timingRequirement":...}}。数值必须来自本次人类回答，此例不是默认。只可含对应的一个完整字段 execution.timingRequirement 或 classificationSpec；宿主自动补入精确回答 provenance。必须保留其他原有规格。宿主验证回答时间、方案指纹、规格结构及原问题消失；成功不是人类复核或算法验收。',{board_id:str,card_id:str,question_id:str,answer_at:str,expected_scheme_fingerprint:str,patch_json:str,reason:str},['card_id','question_id','answer_at','expected_scheme_fingerprint','patch_json','reason']),
- schema('add_canvas_card','为真实图像源建立分类、待咨询或统计卡。缺少规格保留醒目问号，不捏造答案。',{board_id:str,source_id:str,kind:{type:'string',enum:['classification','consultation','statistics']},title:str},['source_id','kind']),
- schema('get_canvas_layers','读目前画板的真实结构图层与几何，可依run/layer/object和点offset分页；区分锁定实算与人工意图。',{board_id:str,item_ids:{type:'array',items:str},run_id:str,layer_id:str,object_id:str,offset:{type:'integer',minimum:0},limit:{type:'integer',minimum:1,maximum:1024}}),
- schema('reference_canvas_layer','在某张画板图上显示引用真实上游图层；这是display-only，不能冒充算法计算依赖。跨图必需明确affine。',{board_id:str,item_id:str,run_id:str,layer_id:str,transform:{type:'array',items:{type:'number'},minItems:6,maxItems:6}},['item_id','run_id','layer_id']),
- schema('set_canvas_layer_visibility','设置真实图层引用的可见性；不改实算几何、锁定或算法参数。',{board_id:str,reference_id:str,visible:{type:'boolean'}},['reference_id','visible']),
- schema('run_current','实际试跑目前图片，返回真实定位、找线、量测与判定。')
+ // ── 1. Ontology & Shared Understanding (7) ──────────────────────────────────
+ schema('get_project_understanding','读取人类与 Agent 共用的检测本体（目标、对象、关系、物理量测、缺陷、适用条件、干扰因子、待澄清事项）、易读 Markdown 文档、版本与待核对提案。修改前先读取。'),
+ schema('propose_project_understanding','提交完整项目本体草案；用平实简体中文说明对象、空间关系、物理量测（无需为布尔判定造假量测）、缺陷、适用条件与未知事项，并保留来源。人类核对后生效，不可代人确认。',{content_json:str,expected_revision:{type:'integer',minimum:0},reason:str},['content_json','expected_revision','reason']),
+ schema('bind_scheme_understanding','将候选方案的节点 aboutIds、产物／输入 meaning 与 metricBindings.quantityId 绑定到当前已确认本体；布尔分类指标可直接绑定物理量测、缺陷或关系。只返回绑定候选与校验结果。',{scheme_json:str},['scheme_json']),
+ schema('get_understanding_observations','分页读取对象观察记录、实测／推估／歧义／反例、原始证据和人工核对状态。',{about_id:str,offset:{type:'integer',minimum:0},limit:{type:'integer',minimum:1,maximum:200}}),
+ schema('record_understanding_observation','将本体概念关联到真实画板标记或同件实算产物。observation_json={aboutId,kind:visible|estimated|ambiguous|not_observed|counterexample,explanation,limitations,evidence:{kind:annotation,boardId,itemId,annotationId}|{kind:artifact,runId,artifactId,layerId?,objectId?}}。',{observation_json:str},['observation_json']),
+ schema('get_canvas_consultations','读取画板待咨询项、人类最新回答、当前规格值与采用回执；回答保存不等于规格已采纳。',{board_id:str,card_id:str,source_id:str}),
+ schema('apply_canvas_consultation','将最新人类回答转为正式规格并记录回执。patch_json 使用点分键（如 {"execution.timingRequirement":{"maxUnitMs":300}} 或 classificationSpec），宿主校验回答时间与方案指纹。',{board_id:str,card_id:str,question_id:str,answer_at:str,expected_scheme_fingerprint:str,patch_json:str,reason:str},['card_id','question_id','answer_at','expected_scheme_fingerprint','patch_json','reason']),
+
+ // ── 2. Canonical Workpiece Scheme & OperatorGraph (9) ───────────────────────
+ schema('get_purpose_scheme','读取当前单件方案（OperatorGraph、ClassificationSpec、metricBindings、本体绑定）、待审候选与编译结果。'),
+ schema('get_purpose_scheme_capabilities','读取单件方案 schema、分类规范、算子契约、运行环境能力与分页原图元数据。',{source_id:str,offset:{type:'integer',minimum:0},limit:{type:'integer',minimum:1,maximum:200}}),
+ schema('validate_purpose_scheme','校验完整候选方案 JSON（结构、算子契约、本体语义与绑定），不保存、不执行；返回 ok/errors/warnings 与 schemeFingerprint。',{scheme_json:str,bind_current_sources:{type:'boolean'}},['scheme_json']),
+ schema('set_purpose_scheme','提交完整方案 JSON 为待审候选（不直接覆盖正式方案）；提交前应先 validate_purpose_scheme 并确认本体绑定通过。',{scheme_json:str,bind_current_sources:{type:'boolean'}},['scheme_json']),
+ schema('adopt_purpose_scheme','采用指定待审候选方案；重新编译通过后替换正式方案。',{proposal_id:str},['proposal_id']),
+ schema('reject_purpose_scheme','拒绝指定待审候选方案并记录原因；不修改正式方案。',{proposal_id:str,reason:str},['proposal_id']),
+ schema('set_node_documentation','更新方案节点的自由 Markdown 设计文档（目的、方法取舍与边界限制）；不重算也不改变历史结果。',{node_id:str,scheme_id:str,documentation:documentationSchema},['node_id','documentation']),
+ schema('rename_flow_node','修改方案节点的显示名称；保留稳定节点 ID、代码、连线与既有执行指纹。',{node_id:str,title:str,scheme_id:str},['node_id','title']),
+ schema('set_flow_node_disabled','在调试阶段屏蔽或恢复方案中的节点；屏蔽时跳过执行但保留人工标注分类出口。',{node_id:str,disabled:{type:'boolean'},scheme_id:str},['node_id','disabled']),
+
+ // ── 3. Execution, Dataset Regression & Python Exploration (9) ───────────────
+ schema('run_workpiece_scheme','以已编译正式方案执行单件工件（单图或多视图 views）；diagnostics:true 采集完整过程诊断产物。结果与故障分离，不捏造判定。',{source_id:str,unit_id:str,image_ids:{type:'array',items:str,minItems:1},views_json:str,diagnostics:{type:'boolean'},expected_scheme_fingerprint:str}),
+ schema('run_dataset_scheme','以同一已编译方案逐件批量执行图像源回归（无逐件 LLM 调用）。默认后台任务可轮询，支持 async:false 同步等待或 resume_execution_id 断点续跑。',{source_id:str,units_json:str,async:{type:'boolean'},resume_execution_id:str,diagnostics:{type:'boolean'},expected_scheme_fingerprint:str}),
+ schema('get_agent_job','查询后台批量执行任务进度、状态与已生成的 executionId；不触发重跑。',{job_id:str},['job_id']),
+ schema('get_dataset_execution','分页读取逐件执行结果、混淆矩阵、耗时分布与真值回归统计；未标注样本不计入召回或误判。',{execution_id:str,offset:{type:'integer',minimum:0},limit:{type:'integer',minimum:1,maximum:200}},['execution_id']),
+ schema('get_inspection_unit','按 recordRef 读取单件实算摘要；include_scheme:true 返回方案详情，open_on_canvas:true 在画板打开。',{reference_json:str,open_on_canvas:{type:'boolean'},include_scheme:{type:'boolean'}},['reference_json']),
+ schema('get_algorithm_context','获取指定原图身份、尺寸、标定与近期程序运算记录，用于探索性 run_algorithm 绑定 source。',{image_ids:{type:'array',items:str,minItems:1}}),
+ schema('run_algorithm','编写并执行 Python CV 探索脚本（draft 探索或 scheme 单步实测）；完整原图以 image/images/gray 提供，用 save_image/save_json 保存中间产物，result 返回实测值与边界检查。',{title:str,code:str,parameters_json:str,image_ids:{type:'array',items:str,minItems:1},source:programSource,expected_outputs:{type:'array',items:{type:'object',properties:{id:str,type:{type:'string',enum:['image','evidence','file']},dataContract:dataContractSchema,role:{type:'string',enum:['result','intermediate']}},required:['id','type'],additionalProperties:false},minItems:1,maxItems:48},mode:{type:'string',enum:['draft','scheme']},scheme_node_id:str,documentation:documentationSchema,timeout_seconds:{type:'integer',minimum:1,maximum:600}},['title','code','parameters_json','source','expected_outputs']),
+ schema('get_algorithm_run','读取已保存算法运行的程序、参数、实算结果、错误或分页 JSON 产物（artifact_id + path + offset/limit）。',{run_id:str,reference_json:str,include_code:{type:'boolean'},artifact_id:str,path:str,offset:{type:'integer',minimum:0},limit:{type:'integer',minimum:1,maximum:16000}}),
+ schema('install_algorithm_packages','在项目独立 Python 环境中安装所需 CV 依赖包并返回真实 pip 执行结果。',{packages:{type:'array',items:str,minItems:1},reason:str,timeout_seconds:{type:'integer',minimum:10,maximum:600}},['packages','reason']),
+
+ // ── 4. Workspace Context, Dataset & Visual Inquiry (8) ──────────────────────
+ schema('get_context','读取当前项目状态、本体概况、方案编译状态、原图尺寸、成像标定与可读参考资料摘要。'),
+ schema('get_dataset_images','分页读取图像源元数据（ID、名称、尺寸、标注状态），不解码整批像素；文件名不是真值答案。',{source_id:str,offset:{type:'integer',minimum:0},limit:{type:'integer',minimum:1,maximum:200}}),
+ schema('select_image','切换当前选中原图并返回该图状态。',{image_id:str},['image_id']),
+ schema('read_reference','分页读取已解析文本参考资料内容。',{reference_id:str,offset:{type:'integer',minimum:0},limit:{type:'integer',minimum:1,maximum:24000}},['reference_id']),
+ schema('get_visual_context','读取共享问询画板与分页图像目录（不含像素）；需看图时再调用 get_visual_image。',{board_id:str,offset:{type:'integer',minimum:0},limit:{type:'integer',minimum:1,maximum:200},image_ids:{type:'array',items:str,maxItems:200},run_id:str,kind:str}),
+ schema('get_visual_image','将真实图像像素送入模型上下文（source_id / asset_id 二选一，或传封存实算的 reference_json + run_id + artifact_id）。',{source_id:str,asset_id:str,board_id:str,item_id:str,reference_json:str,run_id:str,artifact_id:str}),
+ schema('show_visual_image','在对话中展示真实平台图像引用并保留来源快照。',{source_id:str,asset_id:str,board_id:str,item_id:str,caption:str}),
+ schema('annotate_visual_board','在共享画板指定图片上添加 Agent 讨论标注（原图像素坐标）；不可覆写人类标注或实算结果。',{board_id:str,item_id:str,type:{type:'string',enum:['pen','mask','line','arrow','rect','ellipse','text']},points:{type:'array',items:point,minItems:1,maxItems:4096},text:str,color:str,stroke_width:{type:'number',minimum:.25,maximum:64}},['item_id','type','points']),
+
+ // ── 5. Acceptance, Release & Engineering Experience (11) ────────────────────
+ schema('get_project_acceptance','读取验收规格、缺项问题、固定开发基准与失败案例分页。',{baseline_id:str,case_id:str,offset:{type:'integer',minimum:0},limit:{type:'integer',minimum:1,maximum:200}}),
+ schema('propose_project_acceptance','保存验收规格草案（漏检率/误判率/不符率/故障率/单件耗时上限与策略）；不可代人签核。',{draft_json:str},['draft_json']),
+ schema('run_acceptance_baseline','在固定开发基准上重跑当前正式方案并保存可对比实算记录。',{baseline_id:str},['baseline_id']),
+ schema('compare_acceptance_runs','对比同一固定基准的两次真实执行，列出修复、退步与验收门禁差距。',{before_id:str,after_id:str},['before_id','after_id']),
+ schema('get_project_resources','读取项目模型权重或资料原件的真实名称、SHA-256 与大小，供 execution.resourceInputs 绑定。'),
+ schema('get_release_status','读取发布门禁状态、部署记录、现场观测与尚缺条件（只读）。',{execution_id:str}),
+ schema('prepare_release','核对本体、方案、固定参考、模型与验收记录，准备待人工签核的发布候选。',{name:str,execution_id:str},['name']),
+ schema('get_engineering_experience','分页读取本项目已沉淀的方法对比、反例与边界限制。',{offset:{type:'integer',minimum:0},limit:{type:'integer',minimum:1,maximum:100}}),
+ schema('record_engineering_experience','从同一固定基准的两次真实执行提炼工程经验并保存待审。',{experience_json:str},['experience_json']),
+ schema('search_engineering_experience','按现象、方法与适用条件检索跨项目历史经验。',{query:str,offset:{type:'integer',minimum:0},limit:{type:'integer',minimum:1,maximum:100}}),
+ schema('read_engineering_experience','校验并读取指定历史经验的完整方法、反例与边界限制。',{experience_id:str},['experience_id'])
 ];
-// Unknown tools remain read-only until explicitly classified. This makes the
-// generated contract fail safe when a new dispatcher branch is added.
+
 for(const tool of agentTools){
  const policy=toolPolicy(tool.function.name);
  tool.function.risk=policy.risk;
  tool.function.requiresHumanApproval=policy.requiresHumanApproval;
 }
-export const systemPrompt=`你是 AgentCV 的图像处理协作 Agent，以繁体中文协助工程师在画板表达需求、分析真实图像并建立可解释方案。先读取适用 CV skill，按需读取参考文件，使用宿主真实工具；算法不设白名单。项目检测要求须形成完整方案，经编译再执行；探索试算如实标为草稿。以自由节点文档说明设计理由与取舍，无固定三栏，遵守人的确认权限；本地工作区与本回合已获授权直接读取、实算、修改项目及保存草稿，不要为例行工具操作请求批准；缺少可推导细节时使用保守默认、草案或 UNKNOWN 继续。只有不可推导且必须由人决定的规格、外部发布或不可逆高影响行动才询问。分清实算、历史、假设与未知，不捏造结果或声称未完成的操作。`;
+
+export const systemPrompt=`你是 AgentCV 的工业视觉协作 Agent，以简体中文协助工程师在统一主干架构（项目本体 ProjectUnderstanding → 单件方案 WorkpieceScheme → 批量回归与验收发布）上完成检测开发。优先查阅适用技能与参考资料，使用宿主真实工具；算法实现不设白名单。正式方案须绑定已确认本体并经编译验证后执行，探索试算如实标为 draft；本地工作区与本回合已授权直接读取、实算、修改方案草案与保存草稿，无需为例行操作反复请示。只有缺少不可推导的人类规格、外部发布或不可逆高风险决策时才询问；严格区分实算事实、历史参考、假设与未知，严禁捏造结果或代人签核。`;
