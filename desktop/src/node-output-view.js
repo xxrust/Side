@@ -7,6 +7,12 @@ import {ImageRenderer} from './image-renderer.js';
 import './node-output-view.css';
 const el=(tag,text,cls)=>{const n=document.createElement(tag);if(text!==undefined)n.textContent=text;if(cls)n.className=cls;return n;};
 const labels={READY:'本件输出',RUNNING:'正在执行',RESTORE_REQUIRED:'正在载回本件记录',WAITING:'等待本件输出',DECLARED:'尚未执行',PENDING:'等待执行',SKIPPED:'本件已跳过',NOT_FOUND:'未找到目标',FAULT:'执行故障',STALE:'结果已过期'};
+export function extractVectorOverlay(run){
+ if(!run||typeof run!=='object')return null;
+ if(run.result?.vector_overlay&&typeof run.result.vector_overlay==='object')return run.result.vector_overlay;
+ const art=(run.artifacts||[]).find(a=>a?.type==='json'&&(a.id==='vector_overlay'||a.data?.schema==='agentcv-vector-overlay-1'));
+ return art?.data&&typeof art.data==='object'?art.data:null;
+}
 export class NodeOutputView{
  constructor(owner){this.owner=owner;this.data=owner.project.data;this.mode='output';this.schemeNodeId=null;this.page=0;this.signature=null;this.lastPixelFrame=null;this.syncCamera=true;}
  target(){const v=this.owner,run=v.project.data.algorithmRuns?.find(r=>r.runId===v.board()?.programBinding?.runId);return this.schemeNodeId||run?.schemeNodeId||this.owner.project.purposeScheme?.operatorGraph?.nodes?.at(-1)?.id||null;}
@@ -39,8 +45,10 @@ export class NodeOutputView{
   const v=this.owner,p=v.project,u=this.surface;if(!u?.section.isConnected||u.epoch!==p.epoch||u.boardId!==v.boardId||this.mode!=='output'||v.historicalSnapshot)return false;
   const model=this.resolveModel(),signature=[p.epoch,model.schemeNodeId,model.unitId,model.run?.runId,model.status,model.artifacts.map(a=>a.id+':'+a.sha256).join('|')].join(':');
   if(signature!==this.signature){this.page=0;this.signature=signature;}
-  this.page=Math.max(0,Math.min(this.page,model.artifacts.length-1));const a=model.artifacts[this.page],url=a?.dataURL||a?.dataUrl;
-  const source=url?{src:url,width:a.width,height:a.height,alt:artifactDisplayName(a),preview:artifactDisplayPreview(a,model.run?.runId)}:null;
+  this.page=Math.max(0,Math.min(this.page,model.artifacts.length-1));const a=model.artifacts[this.page],vectorOverlay=extractVectorOverlay(model.run);
+  const fallbackOriginal=!a&&vectorOverlay?p.imageRecord(model.imageId):null;
+  const url=a?.dataURL||a?.dataUrl||(fallbackOriginal?.dataURL||fallbackOriginal?.dataUrl||null);
+  const source=url?{src:url,width:a?.width||fallbackOriginal?.width,height:a?.height||fallbackOriginal?.height,alt:a?artifactDisplayName(a):'向量叠加输出',preview:a?artifactDisplayPreview(a,model.run?.runId):undefined}:null;
   const key=this.frameKey(signature,url,model);
   // A manual selection or node change owns the pane immediately. Retaining a
   // decoded pair is only valid while following the same execution selection.
@@ -86,7 +94,7 @@ export class NodeOutputView{
   set(u.title,model.title||'');set(u.name,imageName);set(u.status,model.pendingUnitId?'下一件检测中 · 显示上一件输出':labels[model.status]||model.status);set(u.outputName,a?artifactDisplayName(a):(labels[model.status]||'等待本件输出'));u.outputName.classList.toggle('is-empty',!a);u.input.update(model,{prepared:prepared?.input,deferFit:true});
   // Retention describes the saved record. The resolved artifact can still have
   // verified current-workpiece pixels hydrated from the process-local cache.
-  const hasPixels=!!url;if(hasPixels){if(prepared?.output)u.renderer.commitSource(prepared.output,{deferFit:true});u.hasFrame=true;this.lastPixelFrame={url,label:artifactDisplayName(a),width:a.width,height:a.height,imageName,imageId:model.imageId};u.image.hidden=false;u.image.alt=artifactDisplayName(a);u.empty.classList.remove('node-output-retained-note');u.empty.hidden=true;u.ask.disabled=false;}
+  const hasPixels=!!url;if(hasPixels){if(prepared?.output)u.renderer.commitSource(prepared.output,{deferFit:true});u.renderer.setVectorOverlay(vectorOverlay);u.hasFrame=true;this.lastPixelFrame={url,label:a?artifactDisplayName(a):'向量叠加输出',width:a?.width||fallbackOriginal?.width,height:a?.height||fallbackOriginal?.height,imageName,imageId:model.imageId};u.image.hidden=false;u.image.alt=a?artifactDisplayName(a):'向量叠加输出';u.empty.classList.remove('node-output-retained-note');u.empty.hidden=true;u.ask.disabled=!a;}
   else if(model.run?.artifactMode==='inspection'){this.lastPixelFrame=null;u.renderer.clear();u.image.hidden=true;u.empty.classList.remove('node-output-retained-note');u.empty.hidden=false;set(u.empty,model.status==='FAULT'?model.reason:'本次未生成阶段图；需要图像时，开启「保存阶段渲染图」后重跑');u.ask.disabled=true;}
   else if(this.lastPixelFrame&&this.lastPixelFrame.imageId===model.imageId){if(u.renderer.source?.src!==this.lastPixelFrame.url){u.renderer.setSource({src:this.lastPixelFrame.url,width:this.lastPixelFrame.width,height:this.lastPixelFrame.height,alt:this.lastPixelFrame.label});u.hasFrame=true;}u.image.hidden=false;u.image.alt=this.lastPixelFrame.label;u.empty.classList.add('node-output-retained-note');u.empty.hidden=false;set(u.empty,`尚无新像素；上次输出：${this.lastPixelFrame.imageName} · ${this.lastPixelFrame.label}`);u.ask.disabled=true;if(a&&a.pixelRetention!=='metadata-only')this.ensureImage(model,a,u.section);else if(!a&&model.status==='RESTORE_REQUIRED')this.ensureRecord(model,u.section);}
   else{u.renderer.clear();u.image.hidden=true;u.empty.classList.remove('node-output-retained-note');u.empty.hidden=false;set(u.empty,a?.pixelRetention==='metadata-only'?'本批次只保留此图的摘要；需要像素时请重跑此工件或改用完整图像保留':a?'正在读取本次产物…':model.reason||'等待本件输出');u.ask.disabled=true;if(a&&a.pixelRetention!=='metadata-only')this.ensureImage(model,a,u.section);else if(!a&&model.status==='RESTORE_REQUIRED')this.ensureRecord(model,u.section);}

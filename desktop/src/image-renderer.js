@@ -19,7 +19,13 @@ export class ImageRenderer{
   this.view={scale:1,x:0,y:0,fitted:true};
   this.root=el('section',undefined,'image-renderer');this.root.setAttribute('aria-label',label);
   this.viewport=el('div',undefined,'image-renderer-viewport');this.viewport.tabIndex=0;this.viewport.setAttribute('role','img');this.viewport.setAttribute('aria-label',label);
-  this.image=el('img');this.image.crossOrigin='anonymous';this.image.draggable=false;this.image.alt=label;this.viewport.append(this.image);this.root.append(this.viewport);
+  this.image=el('img');this.image.crossOrigin='anonymous';this.image.draggable=false;this.image.alt=label;
+  this.overlaySvg=document.createElementNS('http://www.w3.org/2000/svg','svg');
+  this.overlaySvg.setAttribute('class','image-renderer-vector-overlay');
+  this.overlaySvg.setAttribute('aria-hidden','true');
+  Object.assign(this.overlaySvg.style,{position:'absolute',pointerEvents:'none',overflow:'visible',display:'none'});
+  this.vectorOverlay=null;
+  this.viewport.append(this.image,this.overlaySvg);this.root.append(this.viewport);
   this.controls=el('nav',undefined,'image-renderer-controls');this.controls.setAttribute('aria-label','图像检视工具');
   const button=(icon,text,fn)=>{const b=iconButton(el('button'),icon,text);b.type='button';b.onclick=()=>{fn();this.onUserCameraChange?.(this.view,this.size());};this.controls.append(b);return b;};
   this.zoomOut=button('zoom-out','缩小',()=>this.zoomBy(.8));this.zoomLabel=el('output','—','image-renderer-zoom');this.controls.append(this.zoomLabel);
@@ -146,7 +152,75 @@ export class ImageRenderer{
   this.paint(); // Polling the same frame must preserve zoom and pan.
   return this;
  }
- clear(){this.pendingCommit=null;this.preparingSource=null;this.restoreMaximize();this.source=null;this.image.removeAttribute('src');this.resetRGB();this.drag=null;this.view={scale:1,x:0,y:0,fitted:true};this.paint();}
+ clear(){this.pendingCommit=null;this.preparingSource=null;this.restoreMaximize();this.source=null;this.image.removeAttribute('src');this.setVectorOverlay(null);this.resetRGB();this.drag=null;this.view={scale:1,x:0,y:0,fitted:true};this.paint();}
+ setVectorOverlay(overlay){
+  this.vectorOverlay=overlay&&typeof overlay==='object'?overlay:null;
+  this.renderVectorOverlay();
+  return this;
+ }
+ renderVectorOverlay(){
+  const svg=this.overlaySvg,ov=this.vectorOverlay;
+  if(!svg)return;
+  svg.replaceChildren();
+  if(!ov){svg.style.display='none';return;}
+  const NS='http://www.w3.org/2000/svg';
+  const node=(tag,attrs)=>{const n=document.createElementNS(NS,tag);for(const [k,v] of Object.entries(attrs))if(v!==undefined&&v!==null)n.setAttribute(k,String(v));return n;};
+  const label=(x,y,text,color='#0f172a',bg='rgba(255,255,255,0.88)')=>{
+   if(!text)return;
+   const t=node('text',{x,y,fill:color,'font-size':'13','font-family':'ui-monospace,SFMono-Regular,Menlo,monospace','font-weight':'600','paint-order':'stroke',stroke:bg,'stroke-width':'3.5','stroke-linejoin':'round'});
+   t.textContent=String(text);svg.append(t);
+  };
+  let count=0;
+  for(const r of Array.isArray(ov.rects)?ov.rects:[]){
+   if(![r?.x,r?.y,r?.width,r?.height].every(Number.isFinite))continue;
+   const stroke=r.color||'#16a34a';
+   svg.append(node('rect',{x:r.x,y:r.y,width:r.width,height:r.height,fill:r.fill||'none',stroke,'stroke-width':r.strokeWidth||2,'vector-effect':'non-scaling-stroke'}));
+   if(r.label)label(r.x+4,r.y-6,r.label,stroke);
+   count++;
+  }
+  for(const poly of Array.isArray(ov.polygons)?ov.polygons:[]){
+   const pts=(Array.isArray(poly?.points)?poly.points:[]).map(p=>Array.isArray(p)?[p[0],p[1]]:[p?.x,p?.y]).filter(([x,y])=>Number.isFinite(x)&&Number.isFinite(y));
+   if(pts.length<2)continue;
+   const stroke=poly.color||'#2563eb',tag=poly.closed===false?'polyline':'polygon';
+   svg.append(node(tag,{points:pts.map(([x,y])=>`${x},${y}`).join(' '),fill:poly.fill||'none',stroke,'stroke-width':poly.strokeWidth||2,'vector-effect':'non-scaling-stroke'}));
+   if(poly.label)label(pts[0][0]+4,pts[0][1]-6,poly.label,stroke);
+   count++;
+  }
+  for(const ln of Array.isArray(ov.lines)?ov.lines:[]){
+   if(![ln?.x1,ln?.y1,ln?.x2,ln?.y2].every(Number.isFinite))continue;
+   const stroke=ln.color||'#dc2626';
+   svg.append(node('line',{x1:ln.x1,y1:ln.y1,x2:ln.x2,y2:ln.y2,stroke,'stroke-width':ln.strokeWidth||2,'stroke-dasharray':ln.dashed?'6 4':undefined,'vector-effect':'non-scaling-stroke'}));
+   if(ln.label)label((ln.x1+ln.x2)/2+4,(ln.y1+ln.y2)/2-6,ln.label,stroke);
+   count++;
+  }
+  for(const c of Array.isArray(ov.circles)?ov.circles:[]){
+   if(![c?.cx,c?.cy,c?.r].every(Number.isFinite))continue;
+   const stroke=c.color||'#d97706';
+   svg.append(node('circle',{cx:c.cx,cy:c.cy,r:c.r,fill:c.fill||'none',stroke,'stroke-width':c.strokeWidth||2,'vector-effect':'non-scaling-stroke'}));
+   if(c.label)label(c.cx+c.r+4,c.cy,c.label,stroke);
+   count++;
+  }
+  for(const pt of Array.isArray(ov.points)?ov.points:[]){
+   if(![pt?.x,pt?.y].every(Number.isFinite))continue;
+   const color=pt.color||'#dc2626';
+   svg.append(node('circle',{cx:pt.x,cy:pt.y,r:pt.r||3,fill:color,stroke:'#ffffff','stroke-width':1,'vector-effect':'non-scaling-stroke'}));
+   if(pt.label)label(pt.x+6,pt.y-4,pt.label,color);
+   count++;
+  }
+  for(const lb of Array.isArray(ov.labels)?ov.labels:[]){
+   if(![lb?.x,lb?.y].every(Number.isFinite)||!lb?.text)continue;
+   label(lb.x,lb.y,lb.text,lb.color||'#0f172a',lb.bg||'rgba(255,255,255,0.88)');
+   count++;
+  }
+  svg.style.display=count?'block':'none';
+  this.syncOverlayTransform();
+ }
+ syncOverlayTransform(){
+  if(!this.overlaySvg||this.overlaySvg.style.display==='none')return;
+  const s=this.size();
+  this.overlaySvg.setAttribute('viewBox',`0 0 ${s.width} ${s.height}`);
+  Object.assign(this.overlaySvg.style,{width:`${s.width*this.view.scale}px`,height:`${s.height*this.view.scale}px`,left:`${this.view.x}px`,top:`${this.view.y}px`});
+ }
  resetRGB(){this.rgb.textContent='RGB —';delete this.rgb.dataset.coords;}
  sampleRGB(event){
   const image=this.image,context=this.sampleContext;
@@ -207,6 +281,7 @@ export class ImageRenderer{
  }
  paint(){
   const s=this.size();Object.assign(this.image.style,{width:`${s.width*this.view.scale}px`,height:`${s.height*this.view.scale}px`,left:`${this.view.x}px`,top:`${this.view.y}px`});
+  this.syncOverlayTransform();
   const zoomText=this.source?`${Math.round(this.view.scale*1000)/10}%`:'—';
   if(this.zoomLabel.textContent!==zoomText)this.zoomLabel.textContent=zoomText;
   for(const button of [this.zoomOut,this.zoomIn,this.fitButton,this.actualButton,this.maxButton])button.disabled=!this.source;
