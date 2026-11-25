@@ -36,8 +36,6 @@ fn acquire_instance_lock(path: &Path) -> Result<(), std::io::Error> {
 }
 mod workspace;
 mod git_workspace;
-mod git_lfs_storage;
-mod history_transfer;
 mod cv_runtime;
 mod background_command;
 mod native_cv;
@@ -446,6 +444,7 @@ fn main() {
             workspace::save_workspace,
             workspace::open_workspace,
             workspace::open_workspace_with_path,
+            workspace::compact_workspace,
             git_workspace::create_solution_version,
             git_workspace::list_solution_versions,
             git_workspace::read_solution_version,

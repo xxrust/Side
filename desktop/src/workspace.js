@@ -7,7 +7,7 @@ import {understandingObservationMethods} from './semantic-observations.js';
 import {normalizeImageAcquisition,validateAcquisitionManifest} from './acquisition-manifest.js';
 import {sealAlgorithmExecutionFacts,sealProjectExecutionFacts} from './execution-facts.js';
 import {immutableJson,isImmutableJson} from './json-snapshot.js';
-import {serializeProject} from './project-serialization.js';
+import {serializeProject,compactProjectForSave} from './project-serialization.js';
 import {projectAcceptanceMethods,validateAcceptanceWorkspace} from './project-acceptance.js';
 import {validateProjectScheme} from './scheme-validation.js';
 import {workpieceExpectedMethods} from './workpiece-expected-label.js';
@@ -260,7 +260,7 @@ export class Workspace extends Project{
     });
     return {manifestId:validated.manifestId,evidenceDomain:validated.evidenceDomain,matched,unmatched};
   }
-  serialize(){return serializeProject({...this.data,schema:'agentcv-workspace-0.9',saved_at:now()},2)}
+  serialize(){const compact=compactProjectForSave(this.data,{currentSchemeFingerprint:this.purposeScheme?schemeFingerprint(this.purposeScheme):null});return serializeProject({...compact,schema:'agentcv-workspace-0.9',saved_at:now()},2)}
 }
 
 Object.assign(Workspace.prototype,pipelineMethods,inquiryMethods,programFlowInquiryMethods,canvasConsultationMethods,workpieceExpectedMethods,projectAcceptanceMethods,projectUnderstandingMethods,understandingObservationMethods,engineeringExperienceMethods);

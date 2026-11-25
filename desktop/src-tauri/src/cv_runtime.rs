@@ -1277,7 +1277,8 @@ pub(crate) fn headless_service()->Result<(),String>{
    "save_workspace"=>{let root=PathBuf::from(message["root"].as_str().ok_or("缺少工程目录")?);if !root.is_absolute(){return Err("需要工程绝对路径".into());}fs::create_dir_all(&root).map_err(|e|e.to_string())?;crate::workspace::write_workspace(&root,&serde_json::to_string(&message["project"]).map_err(|e|e.to_string())?)?;Ok(json!({"root":root}))},
    "read_workspace"=>{let root=PathBuf::from(message["root"].as_str().ok_or("缺少工程目录")?);serde_json::from_str(&crate::workspace::read_workspace_lazy(&root)?).map_err(|e|e.to_string())},
    "open_document"=>crate::project_documents::read_document(std::path::Path::new(message["path"].as_str().ok_or("缺少项目路径")?)),
-   "export_project"=>crate::history_transfer::export_project(std::path::Path::new(message["source"].as_str().ok_or("缺少来源项目")?),std::path::Path::new(message["destination"].as_str().ok_or("缺少目标项目")?)).and_then(|r|serde_json::to_value(r).map_err(|e|e.to_string())),
+   "export_project"=>crate::git_workspace::export_project(std::path::Path::new(message["source"].as_str().ok_or("缺少来源项目")?),std::path::Path::new(message["destination"].as_str().ok_or("缺少目标项目")?)).and_then(|r|serde_json::to_value(r).map_err(|e|e.to_string())),
+   "compact_workspace"=>crate::workspace::compact_workspace_dir(std::path::Path::new(message["root"].as_str().ok_or("缺少工程目录")?)),
    _=>Err("未知本机执行操作".into())
   })();
   // Diagnostic transport uses the exact desktop response encoder when asked.

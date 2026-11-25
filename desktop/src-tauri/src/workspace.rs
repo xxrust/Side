@@ -434,7 +434,12 @@ pub(crate) fn manifest_asset_locations(root:&Path,keys:&[String])->Result<std::c
 }
 pub(crate) fn read_workspace_asset_bytes(root: &Path, asset: &Value) -> Result<Vec<u8>, String> {
     if !root.is_absolute() { return Err("来源项目必须是绝对路径".into()); }
-    if !manifest_owns_asset(root, asset)? && !crate::inspection_files::owns_staged_asset(root,asset)? { return Err("此资产不在来源项目清单，禁止任意读取文件".into()); }
+    if !manifest_owns_asset(root, asset)?
+        && !crate::inspection_files::owns_staged_asset(root, asset)?
+        && !crate::git_workspace::revisions_own_asset(root, asset)?
+    {
+        return Err("此资产不在来源项目清单，禁止任意读取文件".into());
+    }
     if let Some(physical)=crate::inspection_files::asset_pack::container(asset)? {
         // The logical authorization includes the locator. The physical file
         // must independently belong to this workspace; nested packs are banned.
@@ -474,13 +479,8 @@ fn copy_workspace_asset(reference: &Value, destination: &Path) -> Result<Value, 
 }
 // The normal desktop open path leaves original image assets as references.
 // Legacy complete hydration remains available for portable export/history.
-pub(crate) fn read_workspace_lazy(root: &Path) -> Result<String, String> {
-    if root.join("release-integrity.json").exists(){crate::release_package::verify(root)?;}
+pub(crate) fn read_workspace_lazy_manifest(root: &Path, mut manifest: Value) -> Result<String, String> {
     let canonical = root.canonicalize().map_err(|_| "来源项目目录不存在")?;
-    let target = canonical.join("manifest.agentcv.json");
-    if std::fs::symlink_metadata(&target).map_err(|_| "找不到项目清单")?.file_type().is_symlink() { return Err("项目清单不能是符号链接".into()); }
-    if std::fs::metadata(&target).map_err(|_| "无法读取项目清单")?.len() > 220 * 1024 * 1024 { return Err("项目清单过大".into()); }
-    let mut manifest: Value = serde_json::from_slice(&std::fs::read(target).map_err(|_| "无法读取项目")?).map_err(|_| "项目清单损坏")?;
     if manifest.get("schema").and_then(Value::as_str) != Some("agentcv-workspace-1") { return Err("不支持的项目版本".into()); }
     let project = manifest.get_mut("project").ok_or("项目缺少project")?;
     if let Some(images) = project.get_mut("images").and_then(Value::as_array_mut) {
@@ -504,6 +504,15 @@ pub(crate) fn read_workspace_lazy(root: &Path) -> Result<String, String> {
     }
     hydrate(project, &canonical, &mut 0, &mut 0)?;
     serde_json::to_string(project).map_err(|_| "无法还原项目metadata".into())
+}
+pub(crate) fn read_workspace_lazy(root: &Path) -> Result<String, String> {
+    if root.join("release-integrity.json").exists(){crate::release_package::verify(root)?;}
+    let canonical = root.canonicalize().map_err(|_| "来源项目目录不存在")?;
+    let target = canonical.join("manifest.agentcv.json");
+    if std::fs::symlink_metadata(&target).map_err(|_| "找不到项目清单")?.file_type().is_symlink() { return Err("项目清单不能是符号链接".into()); }
+    if std::fs::metadata(&target).map_err(|_| "无法读取项目清单")?.len() > 220 * 1024 * 1024 { return Err("项目清单过大".into()); }
+    let manifest: Value = serde_json::from_slice(&std::fs::read(target).map_err(|_| "无法读取项目")?).map_err(|_| "项目清单损坏")?;
+    read_workspace_lazy_manifest(&canonical, manifest)
 }
 fn hydrate(v: &mut Value, root: &Path, total: &mut usize, count: &mut usize) -> Result<(), String> {
     if crate::inspection_files::is_workspace_record(v) {
@@ -567,7 +576,208 @@ fn hydrate(v: &mut Value, root: &Path, total: &mut usize, count: &mut usize) -> 
     }
     Ok(())
 }
-pub(crate) fn write_workspace(root: &Path, content: &str) -> Result<(), String> {
+fn collect_physical_asset_paths(value: &Value, out: &mut std::collections::BTreeSet<String>) {
+    match value {
+        Value::Array(items) => {
+            for item in items {
+                collect_physical_asset_paths(item, out);
+            }
+        }
+        Value::Object(map) => {
+            if let Some(rel) = map.get("$asset").and_then(Value::as_str) {
+                if let Some(container_rel) = map
+                    .get("packedIn")
+                    .and_then(|p| p.get("container"))
+                    .and_then(|c| c.get("$asset"))
+                    .and_then(Value::as_str)
+                {
+                    out.insert(container_rel.to_owned());
+                } else {
+                    out.insert(rel.to_owned());
+                }
+            } else {
+                for item in map.values() {
+                    collect_physical_asset_paths(item, out);
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+fn is_cas_filename(name: &str) -> bool {
+    let Some((sha, ext)) = name.split_once('.') else {
+        return false;
+    };
+    sha.len() == 64
+        && sha
+            .bytes()
+            .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
+        && !ext.is_empty()
+        && ext.len() <= 10
+        && ext
+            .bytes()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
+}
+
+fn gc_workspace_assets(root: &Path, manifest: &Value) -> Result<usize, String> {
+    let assets_dir = root.join("assets");
+    if !assets_dir.is_dir() {
+        return Ok(0);
+    }
+    let mut live = std::collections::BTreeSet::new();
+    collect_physical_asset_paths(manifest, &mut live);
+    crate::git_workspace::collect_revision_assets(root, &mut live)?;
+    let mut removed = 0usize;
+    for entry in std::fs::read_dir(&assets_dir).map_err(|_| "无法扫描资产目录")? {
+        let Ok(entry) = entry else { continue };
+        let Ok(ft) = entry.file_type() else { continue };
+        if !ft.is_file() || ft.is_symlink() {
+            continue;
+        }
+        let name = entry.file_name();
+        let Some(name_str) = name.to_str() else { continue };
+        if !is_cas_filename(name_str) {
+            continue;
+        }
+        let rel = format!("assets/{name_str}");
+        if !live.contains(&rel) && std::fs::remove_file(entry.path()).is_ok() {
+            removed += 1;
+        }
+    }
+    crate::inspection_files::clear_journal(root);
+    Ok(removed)
+}
+
+pub(crate) fn render_ontology_markdown(project: &Value) -> Option<String> {
+    let understanding = project.get("understanding")?;
+    let current = understanding.get("current")?;
+    let content = current.get("content")?.as_object()?;
+    let goal = content.get("goal").and_then(Value::as_str).unwrap_or("");
+    let revision = current
+        .get("revision")
+        .and_then(Value::as_u64)
+        .or_else(|| understanding.get("revision").and_then(Value::as_u64))
+        .unwrap_or(1);
+    let mut names = std::collections::HashMap::<String, String>::new();
+    for section in [
+        "objects",
+        "relations",
+        "quantities",
+        "defects",
+        "conditions",
+        "nuisanceFactors",
+        "questions",
+    ] {
+        if let Some(items) = content.get(section).and_then(Value::as_array) {
+            for item in items {
+                if let (Some(id), Some(name)) = (
+                    item.get("id").and_then(Value::as_str),
+                    item.get("name").and_then(Value::as_str),
+                ) {
+                    names.insert(id.to_owned(), name.to_owned());
+                }
+            }
+        }
+    }
+    let resolve = |id: &str| names.get(id).cloned().unwrap_or_else(|| id.to_owned());
+    let state_label = |s: &str| -> String {
+        match s {
+            "known" => "已确认".into(),
+            "assumed" => "假设".into(),
+            "unresolved" => "待确认".into(),
+            "refuted" => "已否定".into(),
+            other => other.into(),
+        }
+    };
+    let mut out = String::new();
+    out.push_str("# 项目本体规格说明\n\n");
+    out.push_str(&format!("> 修订版本：v{revision}（由 AgentCV 保存时自动同步，供人类与 Agent 共同阅读）\n\n"));
+    if !goal.is_empty() {
+        out.push_str("## 检测目标\n\n");
+        out.push_str(goal);
+        out.push_str("\n\n");
+    }
+    let sections = [
+        ("objects", "核心物理对象"),
+        ("relations", "空间与工艺关系"),
+        ("quantities", "关键物理量测"),
+        ("defects", "缺陷与判定规则"),
+        ("conditions", "适用条件与验收范围"),
+        ("nuisanceFactors", "干扰因子（非缺陷波动）"),
+        ("questions", "待澄清事项"),
+    ];
+    for (key, title) in sections {
+        let Some(items) = content.get(key).and_then(Value::as_array) else {
+            continue;
+        };
+        if items.is_empty() {
+            continue;
+        }
+        out.push_str(&format!("## {title}\n\n"));
+        for item in items {
+            let name = item.get("name").and_then(Value::as_str).unwrap_or("未命名");
+            let id = item.get("id").and_then(Value::as_str).unwrap_or("");
+            let state = item.get("state").and_then(Value::as_str).unwrap_or("");
+            let desc = item.get("description").and_then(Value::as_str).unwrap_or("");
+            out.push_str(&format!("### {name} (`{id}` · {})\n\n", state_label(state)));
+            if !desc.is_empty() {
+                out.push_str(desc);
+                out.push_str("\n\n");
+            }
+            if key == "objects" {
+                if let Some(parent) = item.get("parentId").and_then(Value::as_str) {
+                    out.push_str(&format!("- 所属对象：{}\n", resolve(parent)));
+                }
+            } else if key == "relations" {
+                if let (Some(sub), Some(pred), Some(obj)) = (
+                    item.get("subjectId").and_then(Value::as_str),
+                    item.get("predicate").and_then(Value::as_str),
+                    item.get("objectId").and_then(Value::as_str),
+                ) {
+                    out.push_str(&format!("- 关系：{} —[{}]-> {}\n", resolve(sub), pred, resolve(obj)));
+                }
+            } else if key == "quantities" {
+                if let Some(unit) = item.get("unit").and_then(Value::as_str) {
+                    out.push_str(&format!("- 单位：`{unit}`\n"));
+                }
+                if let Some(subs) = item.get("subjectIds").and_then(Value::as_array) {
+                    let list: Vec<_> = subs.iter().filter_map(Value::as_str).map(resolve).collect();
+                    if !list.is_empty() {
+                        out.push_str(&format!("- 量测对象：{}\n", list.join("、")));
+                    }
+                }
+            } else if key == "defects" {
+                if let Some(qids) = item.get("quantityIds").and_then(Value::as_array) {
+                    let list: Vec<_> = qids.iter().filter_map(Value::as_str).map(resolve).collect();
+                    if !list.is_empty() {
+                        out.push_str(&format!("- 依据量测：{}\n", list.join("、")));
+                    }
+                }
+            }
+            out.push('\n');
+        }
+    }
+    Some(out)
+}
+
+fn dir_bytes(path: &Path) -> u64 {
+    let mut total = 0u64;
+    let Ok(entries) = std::fs::read_dir(path) else {
+        return 0;
+    };
+    for entry in entries.flatten() {
+        let Ok(meta) = entry.metadata() else { continue };
+        if meta.is_file() {
+            total = total.saturating_add(meta.len());
+        } else if meta.is_dir() {
+            total = total.saturating_add(dir_bytes(&entry.path()));
+        }
+    }
+    total
+}
+
+fn write_workspace_inner(root: &Path, content: &str, run_gc: bool) -> Result<(), String> {
     if content.len() > 220 * 1024 * 1024 {
         return Err("项目内容过大".into());
     }
@@ -586,10 +796,80 @@ pub(crate) fn write_workspace(root: &Path, content: &str) -> Result<(), String> 
     let mut inspection_assets = std::collections::BTreeMap::new();
     crate::inspection_files::relocate_records(&mut project, root, &mut inspection_assets)?;
     externalize(&mut project, root, &mut 0, &mut 0)?;
+    let ontology_md = render_ontology_markdown(&project);
     let mut manifest = json!({"schema":"agentcv-workspace-1","project":project});
     if !inspection_assets.is_empty() { manifest["inspectionAssets"] = json!(inspection_assets.into_values().collect::<Vec<_>>()); }
-    let bytes = serde_json::to_vec_pretty(&manifest).map_err(|_| "无法序列化项目")?;
-    atomic_write(&root.join("manifest.agentcv.json"), &bytes)
+    let bytes = serde_json::to_vec(&manifest).map_err(|_| "无法序列化项目")?;
+    atomic_write(&root.join("manifest.agentcv.json"), &bytes)?;
+    if let Some(md) = ontology_md {
+        let _ = atomic_write(&root.join("ontology.md"), md.as_bytes());
+    }
+    if run_gc {
+        let _ = gc_workspace_assets(root, &manifest);
+    }
+    Ok(())
+}
+
+pub(crate) fn write_workspace(root: &Path, content: &str) -> Result<(), String> {
+    write_workspace_inner(root, content, true)
+}
+
+pub(crate) fn write_workspace_no_gc(root: &Path, content: &str) -> Result<(), String> {
+    write_workspace_inner(root, content, false)
+}
+
+pub(crate) fn compact_workspace_dir(root: &Path) -> Result<Value, String> {
+    let canonical = root.canonicalize().map_err(|_| "项目目录不存在")?;
+    let manifest_path = canonical.join("manifest.agentcv.json");
+    if !manifest_path.is_file() {
+        return Err("找不到 manifest.agentcv.json".into());
+    }
+    let before_bytes = dir_bytes(&canonical);
+    let manifest: Value = serde_json::from_slice(
+        &std::fs::read(&manifest_path).map_err(|_| "无法读取项目清单")?,
+    )
+    .map_err(|_| "项目清单损坏")?;
+    if manifest.get("schema").and_then(Value::as_str) != Some("agentcv-workspace-1") {
+        return Err("不支持的项目版本".into());
+    }
+    let mut removed_legacy = Vec::new();
+    for legacy in [
+        ".agentcv-history.git",
+        ".agentcv-history-views",
+        ".agentcv-history-pending",
+    ] {
+        let p = canonical.join(legacy);
+        if p.exists()
+            && !std::fs::symlink_metadata(&p)
+                .map(|m| m.file_type().is_symlink())
+                .unwrap_or(true)
+            && std::fs::remove_dir_all(&p).is_ok()
+        {
+            removed_legacy.push(legacy);
+        }
+    }
+    let removed_assets = gc_workspace_assets(&canonical, &manifest)?;
+    if let Some(project) = manifest.get("project") {
+        if let Some(md) = render_ontology_markdown(project) {
+            let _ = atomic_write(&canonical.join("ontology.md"), md.as_bytes());
+        }
+    }
+    let after_bytes = dir_bytes(&canonical);
+    Ok(json!({
+        "root": canonical.to_string_lossy(),
+        "beforeBytes": before_bytes,
+        "afterBytes": after_bytes,
+        "savedBytes": before_bytes.saturating_sub(after_bytes),
+        "removedAssets": removed_assets,
+        "removedLegacyHistory": removed_legacy,
+    }))
+}
+
+#[tauri::command]
+pub async fn compact_workspace(path: String) -> Result<Value, String> {
+    tauri::async_runtime::spawn_blocking(move || compact_workspace_dir(Path::new(&path)))
+        .await
+        .map_err(|_| "项目压缩服务中止")?
 }
 pub(crate) fn read_workspace(root: &Path) -> Result<String, String> {
     if root.join("release-integrity.json").exists(){crate::release_package::verify(root)?;}
@@ -867,5 +1147,44 @@ mod tests {
         assert!(write_workspace(&root, "{}").is_err());
         std::fs::remove_dir_all(root).unwrap();
         std::fs::remove_dir_all(outside).unwrap();
+    }
+    #[test]
+    fn write_workspace_gc_removes_orphan_assets_and_syncs_ontology_md() {
+        let root = dir();
+        let first = json!({
+            "schema": "agentcv-workspace-0.9",
+            "images": [{"id": "im1", "dataURL": "data:image/png;base64,aGVsbG8="}],
+            "understanding": {
+                "revision": 1,
+                "current": {
+                    "revision": 1,
+                    "content": {
+                        "goal": "检测盖板焊接质量",
+                        "objects": [{"id": "lid", "name": "金属盖板", "state": "known", "description": "顶部圆形金属盖"}],
+                        "quantities": [{"id": "ring", "name": "焊环亮比", "unit": "ratio", "state": "known", "subjectIds": ["lid"], "description": "焊环亮度占比"}]
+                    }
+                }
+            }
+        });
+        write_workspace(&root, &first.to_string()).unwrap();
+        assert_eq!(std::fs::read_dir(root.join("assets")).unwrap().count(), 1);
+        let md = std::fs::read_to_string(root.join("ontology.md")).unwrap();
+        assert!(md.contains("检测盖板焊接质量") && md.contains("金属盖板") && md.contains("焊环亮比"));
+
+        // Overwrite with a different asset; the first asset must be GC'd automatically.
+        let second = json!({
+            "schema": "agentcv-workspace-0.9",
+            "images": [{"id": "im2", "dataURL": "data:image/png;base64,d29ybGQ="}]
+        });
+        write_workspace(&root, &second.to_string()).unwrap();
+        assert_eq!(std::fs::read_dir(root.join("assets")).unwrap().count(), 1);
+
+        // Legacy history directories are removed by compact_workspace_dir.
+        std::fs::create_dir_all(root.join(".agentcv-history.git")).unwrap();
+        std::fs::write(root.join(".agentcv-history.git/dummy"), b"12345").unwrap();
+        let receipt = compact_workspace_dir(&root).unwrap();
+        assert!(!root.join(".agentcv-history.git").exists());
+        assert_eq!(receipt["removedLegacyHistory"], json!([".agentcv-history.git"]));
+        std::fs::remove_dir_all(root).unwrap();
     }
 }

@@ -814,6 +814,19 @@ pub(crate) fn owns_staged_asset(directory: &Path, asset: &Value) -> Result<bool,
     let key = journal_key(asset);
     with_journal_index(directory, |index| index.entries.contains_key(&key))
 }
+pub(crate) fn clear_journal(directory: &Path) {
+    let canonical = directory.canonicalize().unwrap_or_else(|_| directory.to_path_buf());
+    if let Some(lock) = JOURNAL_INDEXES.get() {
+        if let Ok(mut indexes) = lock.lock() {
+            indexes.remove(directory);
+            indexes.remove(&canonical);
+        }
+    }
+    let path = directory.join(JOURNAL);
+    if path.is_file() {
+        let _ = fs::remove_file(path);
+    }
+}
 fn register_assets(directory: &Path, assets: &[Value]) -> Result<(), String> {
     let path = directory.join(JOURNAL);
     if fs::symlink_metadata(&path)
@@ -1951,7 +1964,7 @@ mod portability_tests {
         ))
         .unwrap();
         let exported = temp.join("complete-export");
-        crate::history_transfer::export_project(&copied, &exported).unwrap();
+        crate::git_workspace::export_project(&copied, &exported).unwrap();
         fs::remove_dir_all(&copied).unwrap();
         let historic = tauri::async_runtime::block_on(crate::git_workspace::read_solution_version(
             exported.to_string_lossy().into(),
@@ -2092,7 +2105,7 @@ mod portability_tests {
         let manifest_path=copied.join("manifest.agentcv.json");let original_manifest=fs::read(&manifest_path).unwrap();let mut manifest:Value=serde_json::from_slice(&original_manifest).unwrap();
         let logical=manifest["inspectionAssets"].as_array_mut().unwrap().iter_mut().find(|a|a.get("packedIn").is_some()).unwrap();
         logical["packedIn"]["offset"]=json!(logical["packedIn"]["offset"].as_u64().unwrap()+1);fs::write(&manifest_path,serde_json::to_vec(&manifest).unwrap()).unwrap();
-        assert!(crate::git_workspace::validate_snapshot_files(&copied).is_err());assert!(crate::history_transfer::export_project(&copied,&temp.join("must-not-export")).is_err());
+        assert!(crate::git_workspace::validate_snapshot_files(&copied).is_err());assert!(crate::git_workspace::export_project(&copied,&temp.join("must-not-export")).is_err());
         fs::write(&manifest_path,&original_manifest).unwrap();
         // Imported/manifests-only ownership must also preserve cross-unit reuse.
         let reuse=save_workspace_unit(&copied,request,&temp).unwrap();assert_eq!(reuse["timing"]["native"]["assetWrites"]["newAssets"],0);
@@ -2102,8 +2115,8 @@ mod portability_tests {
         let mut next=current;next["datasetExecutions"]=json!([]);next["name"]=json!("later version");
         crate::workspace::write_workspace(&copied,&next.to_string()).unwrap();
         tauri::async_runtime::block_on(crate::git_workspace::create_solution_version(copied.to_string_lossy().into(),next.to_string(),"Later version".into(),None,None)).unwrap();
-        let exported=temp.join("exported");crate::history_transfer::export_project(&copied,&exported).unwrap();fs::remove_dir_all(&copied).unwrap();
-        let imported=temp.join("imported");crate::history_transfer::import_project(&exported,&imported).unwrap();fs::remove_dir_all(&exported).unwrap();
+        let exported=temp.join("exported");crate::git_workspace::export_project(&copied,&exported).unwrap();fs::remove_dir_all(&copied).unwrap();
+        let imported=temp.join("imported");crate::git_workspace::import_project(&exported,&imported).unwrap();fs::remove_dir_all(&exported).unwrap();
         let historic=tauri::async_runtime::block_on(crate::git_workspace::read_solution_version(imported.to_string_lossy().into(),commit)).unwrap();
         let historic:Value=serde_json::from_str(&historic).unwrap();let reference=record_from(&historic);verify_packed_record(&reference,&expected);
         assert_eq!(fs::read(Path::new(reference["root"].as_str().unwrap()).join(reference["$asset"].as_str().unwrap())).unwrap(),original_record);
