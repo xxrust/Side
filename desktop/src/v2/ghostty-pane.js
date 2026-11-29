@@ -12,7 +12,7 @@
  *                       into hover-preview + click-jump links.
  */
 
-import {init as initGhostty, Terminal as GhosttyTerminal, FitAddon} from 'ghostty-web';
+import {Ghostty, init as initGhostty, Terminal as GhosttyTerminal, FitAddon} from 'ghostty-web';
 import {invoke, isTauri} from '@tauri-apps/api/core';
 import {listen} from '@tauri-apps/api/event';
 import {parseTerminalTokens, parsePromptReferences} from './visual-ref-protocol.js';
@@ -40,6 +40,21 @@ const GHOSTTY_INDUSTRIAL_THEME = Object.freeze({
   brightCyan: '#7dd3fc',
   brightWhite: '#f8fafc',
 });
+
+// The bundled Ghostty WASM handles DSR itself, but lacks DA1 and OSC 10/11 replies.
+const TERMINAL_QUERY = /\x1b(?:\[0?c|\](1[01]);\?(?:\x07|\x1b\\))/g;
+const PARTIAL_TERMINAL_QUERY = /\x1b(?:\[0?|\](?:1(?:[01](?:;(?:\?\x1b?)?)?)?)?)?$/;
+const TERMINAL_QUERY_RESPONSE = /\x1b(?:\[\?[\d;]+c|\](1[01]);[^\x07\x1b]*(?:\x07|\x1b\\))/g;
+const TERMINAL_QUERY_REPLIES = {
+  da1: '\x1b[?62;22c',
+  10: '\x1b]10;rgb:e2e2/e8e8/f0f0\x1b\\',
+  11: '\x1b]11;rgb:0d0d/0f0f/1313\x1b\\',
+};
+const queryDecoder = new TextDecoder('latin1');
+
+function tomlString(value) {
+  return JSON.stringify(value).replace(/\x7f/g, '\\u007f');
+}
 
 function utf8ToBase64(str) {
   const bytes = new TextEncoder().encode(str);
@@ -104,7 +119,13 @@ export class GhosttyPane {
     this.restartBtn.title = '重启终端会话';
     this.restartBtn.onclick = () => this.respawn();
 
-    rightHead.append(this.popoutBtn, this.flipBtn, this.restartBtn);
+    this.projectBtn = el('button', 'v2-ghostty-btn', 'cd 项目');
+    this.projectBtn.type = 'button';
+    this.projectBtn.title = '在当前项目目录中重启终端会话';
+    this.projectBtn.hidden = true;
+    this.projectBtn.onclick = () => this.respawn();
+
+    rightHead.append(this.projectBtn, this.popoutBtn, this.flipBtn, this.restartBtn);
     this.header.append(leftHead, rightHead);
 
     // Real Ghostty WASM canvas host
@@ -118,8 +139,9 @@ export class GhosttyPane {
 
     this.term = null;
     this.fitAddon = null;
-    this.sessionId = `ghostty-${Date.now()}`;
-    this.ptyRunning = false;
+    this.pty = null;
+    this.ptyStarting = false;
+    this.disposed = false;
     this.localLine = '';
     this.localHistory = [];
     this.localHistoryIdx = -1;
@@ -142,7 +164,8 @@ export class GhosttyPane {
     this.store.addEventListener('chip-added', () => this._renderDock());
     this.store.addEventListener('presentation-applied', () => this._renderDock());
     this.store.addEventListener('project-loaded', e => {
-      if (!this.ptyRunning && this.term) {
+      this._updateProjectButton();
+      if (!isTauri() && this.term) {
         const title = e.detail?.title || this.store.projectTitle;
         const count = e.detail?.imageCount ?? 0;
         this.term.writeln(`\r\n\x1b[38;5;244m[stage]\x1b[0m 已载入 \x1b[1m${title}\x1b[0m（${count} 张图像）`);
@@ -152,25 +175,52 @@ export class GhosttyPane {
   }
 
   async mount() {
-    await initGhostty();
-    this.term = new GhosttyTerminal({
-      fontFamily: '"JetBrains Mono", "SF Mono", Menlo, Monaco, "PingFang SC", monospace',
-      fontSize: 13,
-      cursorBlink: true,
-      cursorStyle: 'bar',
-      scrollback: 6000,
-      theme: GHOSTTY_INDUSTRIAL_THEME,
-    });
+    try {
+      const ghostty = await Ghostty.load('/ghostty-vt.wasm').catch(async () => {
+        await initGhostty();
+        return undefined;
+      });
+      if (this.disposed) return;
+      this.term = new GhosttyTerminal({
+        ghostty,
+        fontFamily: '"JetBrains Mono", "SF Mono", Menlo, Monaco, "PingFang SC", monospace',
+        fontSize: 13,
+        cursorBlink: true,
+        cursorStyle: 'bar',
+        scrollback: 6000,
+        theme: GHOSTTY_INDUSTRIAL_THEME,
+      });
+      this.term.open(this.termHost);
+    } catch (err) {
+      this.term?.dispose();
+      this.term = null;
+      if (!this.disposed) {
+        this.termHost.textContent = `[ghostty] 终端初始化失败：${err?.message || err}`;
+      }
+      return;
+    }
     this.fitAddon = new FitAddon();
     this.term.loadAddon(this.fitAddon);
-    this.term.open(this.termHost);
 
-    // Let global workbench shortcuts (⌘K, ⌘G, ⌘O, ⌘J, ⌘1-5, ⌘B, ⌘S) bubble cleanly to app-v2
-    this.term.attachCustomKeyEventHandler?.(ev => {
-      if ((ev.metaKey || ev.ctrlKey) && ['k', 'g', 'o', 'j', 'b', 's', '1', '2', '3', '4', '5'].includes(ev.key.toLowerCase())) {
+    // Ghostty's selection handler focuses the host. Keep the IME target on its textarea.
+    this.termHost.tabIndex = -1;
+    this.termHost.addEventListener('focus', () => this.focus());
+    this.termHost.addEventListener('mousedown', e => {
+      if (e.button !== 0) return;
+      if (e.target === this.termHost) e.preventDefault();
+      this.focus();
+    }, {capture: true});
+    this.termHost.addEventListener('click', () => this.focus());
+
+    // Command shortcuts bubble to the workbench. On macOS, Control belongs to the PTY.
+    const isMac = /mac/i.test(navigator.platform || navigator.userAgent);
+    this.term.attachCustomKeyEventHandler(ev => {
+      if (!['k', 'g', 'o', 'j', 'b', 's', '1', '2', '3', '4', '5'].includes(ev.key.toLowerCase())) return false;
+      if (isMac && ev.ctrlKey && !ev.metaKey) {
+        ev.stopPropagation();
         return false;
       }
-      return true;
+      return ev.metaKey || ev.ctrlKey;
     });
 
     // Bidirectional Ghostty -> Vision Stage clickable token provider
@@ -185,21 +235,26 @@ export class GhosttyPane {
     this.resizeObserver.observe(this.termHost);
 
     this.term.onResize(({cols, rows}) => {
-      if (this.ptyRunning && isTauri()) {
-        invoke('ghostty_pty_resize', {sessionId: this.sessionId, cols, rows}).catch(() => {});
+      const pty = this.pty;
+      if (pty && !pty.exited) {
+        pty.ready.then(() => {
+          if (this.pty === pty && !pty.exited) {
+            return invoke('ghostty_pty_resize', {sessionId: pty.id, cols, rows});
+          }
+        }).catch(() => {});
       }
     });
 
     this.term.onData(data => {
-      if (this.ptyRunning && isTauri()) {
-        invoke('ghostty_pty_write', {sessionId: this.sessionId, dataBase64: utf8ToBase64(data)}).catch(() => {});
+      if (isTauri()) {
+        if (this.pty?.queryReplies != null) this.pty.queryReplies += data;
+        this._writePty(data);
       } else {
         this._handleLocalInput(data);
       }
     });
 
     if (isTauri()) {
-      await this._listenPtyEvents();
       await this.spawnPty();
     } else {
       this._bootLocalShellBanner();
@@ -210,8 +265,26 @@ export class GhosttyPane {
     if (!this.term?.registerLinkProvider) return;
     this.term.registerLinkProvider({
       provideLinks: (lineNumber, callback) => {
-        const lineObj = this.term.buffer?.active?.getLine?.(lineNumber - 1);
-        const text = lineObj?.translateToString?.(true) || '';
+        const line = this.term.buffer.active.getLine(lineNumber);
+        if (!line) {
+          callback(undefined);
+          return;
+        }
+        // Ghostty-web uses zero-based cell coordinates, including wide CJK cells.
+        let text = '';
+        const startCols = [];
+        const endCols = [];
+        for (let col = 0; col < line.length; col++) {
+          const cell = line.getCell(col);
+          const width = cell.getWidth();
+          if (width === 0) continue;
+          const chars = cell.getChars() || ' ';
+          text += chars;
+          for (let i = 0; i < chars.length; i++) {
+            startCols.push(col);
+            endCols.push(col + width - 1);
+          }
+        }
         const found = parseTerminalTokens(text);
         if (!found.length) {
           callback(undefined);
@@ -219,19 +292,16 @@ export class GhosttyPane {
         }
         const links = found.map(tok => ({
           range: {
-            start: {x: tok.start + 1, y: lineNumber},
-            end: {x: tok.end, y: lineNumber},
+            start: {x: startCols[tok.start], y: lineNumber},
+            end: {x: endCols[tok.end - 1], y: lineNumber},
           },
           text: tok.raw,
           activate: ev => {
             const openNew = Boolean(ev?.metaKey || ev?.ctrlKey);
             this.store.handleTerminalLinkJump(tok.raw, {openNew});
           },
-          hover: () => {
-            this.onHoverToken?.(tok);
-          },
-          leave: () => {
-            this.onHoverToken?.(null);
+          hover: active => {
+            this.onHoverToken?.(active ? tok : null);
           },
         }));
         callback(links);
@@ -240,37 +310,99 @@ export class GhosttyPane {
   }
 
   async _listenPtyEvents() {
-    const u1 = await listen('ghostty-pty-data', ev => {
+    if (this.unlisteners.length) return;
+    const unlistenData = await listen('ghostty-pty-data', ev => {
       const {sessionId, data} = ev.payload || {};
-      if (sessionId !== this.sessionId || !data || !this.term) return;
-      this.term.write(base64ToUint8(data));
+      const pty = this.pty;
+      if (!pty || sessionId !== pty.id || pty.exited || !data) return;
+      const bytes = base64ToUint8(data);
+      const output = pty.queryTail + queryDecoder.decode(bytes);
+      // Retain only an incomplete query, since PTY reads may split escape sequences.
+      pty.queryTail = output.match(PARTIAL_TERMINAL_QUERY)?.[0] || '';
+      const queries = [...output.matchAll(TERMINAL_QUERY)];
+      if (!queries.length) {
+        this.term.write(bytes);
+        return;
+      }
+      // Ghostty emits native replies synchronously during write().
+      pty.queryReplies = '';
+      const answered = new Map();
+      try {
+        this.term.write(bytes);
+        for (const [, color] of pty.queryReplies.matchAll(TERMINAL_QUERY_RESPONSE)) {
+          const key = color || 'da1';
+          answered.set(key, (answered.get(key) || 0) + 1);
+        }
+      } finally {
+        pty.queryReplies = null;
+      }
+      for (const [, color] of queries) {
+        const key = color || 'da1';
+        const count = answered.get(key) || 0;
+        if (count) answered.set(key, count - 1);
+        else this._writePty(TERMINAL_QUERY_REPLIES[key]);
+      }
     });
-    const u2 = await listen('ghostty-pty-exit', ev => {
-      const {sessionId} = ev.payload || {};
-      if (sessionId !== this.sessionId) return;
-      this.ptyRunning = false;
-      this.term?.writeln('\r\n\x1b[38;5;244m[ghostty]\x1b[0m 进程已退出，点击 ↻ 重启或切换引擎。');
+    try {
+      const unlistenExit = await listen('ghostty-pty-exit', ev => {
+        const {sessionId} = ev.payload || {};
+        if (!this.pty || sessionId !== this.pty.id) return;
+        this.pty.exited = true;
+        this.term.writeln('\r\n\x1b[38;5;244m[ghostty]\x1b[0m 进程已退出，点击 ↻ 重启或切换引擎。');
+      });
+      if (this.disposed) {
+        unlistenData();
+        unlistenExit();
+      } else {
+        this.unlisteners.push(unlistenData, unlistenExit);
+      }
+    } catch (err) {
+      unlistenData();
+      throw err;
+    }
+  }
+
+  _writePty(data) {
+    const pty = this.pty;
+    if (!pty || pty.exited) return;
+    pty.writes = pty.writes.then(() => {
+      if (this.pty !== pty || pty.exited) return;
+      return invoke('ghostty_pty_write', {sessionId: pty.id, dataBase64: utf8ToBase64(data)});
+    }).catch(err => {
+      if (this.pty === pty && !pty.exited) this._ptyError('写入失败', err);
     });
-    this.unlisteners.push(u1, u2);
+  }
+
+  _ptyError(action, err) {
+    this.term?.writeln(`\r\n\x1b[31m[pty]\x1b[0m ${action}：${err?.message || err}`);
+  }
+
+  _updateProjectButton() {
+    const projectPath = this.store.projectPath;
+    this.projectBtn.hidden = !isTauri() || !this.term || this.ptyStarting ||
+      !projectPath || projectPath === '/' || projectPath === this.pty?.projectPath;
   }
 
   _buildSpawnSpec() {
     const cli = this.store.cliInfo || {};
     const bridge = this.store.bridgeInfo || {};
     const profile = this.profileSelect.value || 'codex';
-    const cwd = this.store.projectPath || undefined;
+    const cwd = this.store.projectPath === '/' ? undefined : this.store.projectPath || undefined;
     const env = {};
     if (bridge.url) env.AGENTCV_BRIDGE_URL = bridge.url;
     if (bridge.token) env.AGENTCV_BRIDGE_TOKEN = bridge.token;
     if (bridge.mcpScript) env.AGENTCV_MCP_SCRIPT = bridge.mcpScript;
     if (bridge.cliScript) env.AGENTCV_CLI_SCRIPT = bridge.cliScript;
+    if (cwd) env.AGENTCV_PROJECT_PATH = cwd;
 
     if (profile === 'codex' && cli.codex) {
-      const args = [];
+      const args = ['--no-alt-screen'];
+      if (cwd) args.push('-C', cwd);
       if (bridge.mcpScript && cli.node) {
         args.push(
-          '-c', `mcp_servers.agentcv.command="${cli.node}"`,
-          '-c', `mcp_servers.agentcv.args=["${bridge.mcpScript}"]`,
+          '-c', `mcp_servers.agentcv.command=${tomlString(cli.node)}`,
+          '-c', `mcp_servers.agentcv.args=[${tomlString(bridge.mcpScript)}]`,
+          '-c', 'mcp_servers.agentcv.env_vars=["AGENTCV_BRIDGE_URL","AGENTCV_BRIDGE_TOKEN"]',
         );
       }
       return {command: cli.codex, args, cwd, env};
@@ -281,19 +413,29 @@ export class GhosttyPane {
     if (profile === 'claude' && cli.claude) {
       return {command: cli.claude, args: [], cwd, env};
     }
-    return {command: cli.shell || '/bin/zsh', args: ['-l'], cwd, env};
+    return {command: cli.shell || '/bin/zsh', args: ['-l'], cwd, env, missingCli: profile === 'shell' ? null : profile};
   }
 
   async spawnPty() {
-    if (!isTauri() || !this.term) return;
-    const spec = this._buildSpawnSpec();
+    if (!isTauri() || !this.term || this.ptyStarting || this.disposed) return;
+    this.ptyStarting = true;
+    this._updateProjectButton();
+    let pty;
     try {
-      await invoke('ghostty_pty_kill', {sessionId: this.sessionId}).catch(() => {});
-      this.sessionId = `ghostty-${Date.now()}`;
+      await this._listenPtyEvents();
+      if (this.disposed) return;
+      const spec = this._buildSpawnSpec();
+      if (this.pty) {
+        await invoke('ghostty_pty_kill', {sessionId: this.pty.id});
+        this.pty = null;
+      }
+      if (this.disposed) return;
       this.term.clear?.();
       this.term.writeln(`\x1b[38;5;38magentcv\x1b[0m \x1b[38;5;244m▸ ghostty-vt · ${this.profileSelect.value} · mcp ${this.store.bridgeInfo ? 'online' : 'offline'}\x1b[0m`);
-      await invoke('ghostty_pty_spawn', {
-        sessionId: this.sessionId,
+      if (spec.missingCli) this._ptyError('找不到所选引擎', `${spec.missingCli}，启动 ${spec.command}`);
+      const id = `ghostty-${crypto.getRandomValues(new Uint32Array(2)).join('-')}`;
+      const ready = invoke('ghostty_pty_spawn', {
+        sessionId: id,
         command: spec.command,
         args: spec.args,
         cwd: spec.cwd || null,
@@ -301,16 +443,21 @@ export class GhosttyPane {
         rows: this.term.rows || 28,
         env: spec.env,
       });
-      this.ptyRunning = true;
+      pty = {id, ready, writes: ready.catch(() => {}), projectPath: spec.cwd, queryTail: '', exited: false};
+      this.pty = pty;
+      await ready;
     } catch (err) {
-      this.ptyRunning = false;
-      this.term.writeln(`\x1b[31m[pty]\x1b[0m ${err?.message || err}`);
-      this._bootLocalShellBanner();
+      if (pty && this.pty === pty) this.pty = null;
+      if (!this.disposed) this._ptyError('启动失败', err);
+    } finally {
+      this.ptyStarting = false;
+      this._updateProjectButton();
     }
   }
 
   async respawn() {
     if (isTauri()) {
+      this.focus();
       await this.spawnPty();
     } else {
       this.term?.clear?.();
@@ -324,8 +471,8 @@ export class GhosttyPane {
       return;
     }
     const spec = this._buildSpawnSpec();
-    const quotedArgs = (spec.args || []).map(a => `'${String(a).replace(/'/g, "'\\''")}'`).join(' ');
-    const commandLine = `exec '${spec.command}' ${quotedArgs}`.trim();
+    const quotedArgs = [spec.command, ...spec.args].map(a => `'${a.replace(/'/g, "'\\''")}'`);
+    const commandLine = `exec ${quotedArgs.join(' ')}`;
     try {
       await invoke('ghostty_open_external', {
         cwd: spec.cwd || null,
@@ -344,10 +491,10 @@ export class GhosttyPane {
   injectToken(token) {
     if (!token) return;
     const text = `${token} `;
-    if (this.ptyRunning && isTauri()) {
+    if (isTauri()) {
       // Bracketed paste into real PTY so readline / codex inserts cleanly without firing Enter
       const bracketed = `\x1b[200~${text}\x1b[201~`;
-      invoke('ghostty_pty_write', {sessionId: this.sessionId, dataBase64: utf8ToBase64(bracketed)}).catch(() => {});
+      this._writePty(bracketed);
     } else if (this.term) {
       this.localLine += text;
       this.term.write(`\x1b[38;5;220m${token}\x1b[0m `);
@@ -356,7 +503,7 @@ export class GhosttyPane {
   }
 
   focus() {
-    this.term?.focus?.();
+    this.term?.textarea?.focus({preventScroll: true});
   }
 
   containsFocus() {
@@ -461,11 +608,15 @@ export class GhosttyPane {
   }
 
   destroy() {
+    this.disposed = true;
     this.resizeObserver?.disconnect();
     for (const u of this.unlisteners) u?.();
-    if (this.ptyRunning && isTauri()) {
-      invoke('ghostty_pty_kill', {sessionId: this.sessionId}).catch(() => {});
+    const pty = this.pty;
+    this.pty = null;
+    if (pty) {
+      pty.ready.then(() => invoke('ghostty_pty_kill', {sessionId: pty.id})).catch(() => {});
     }
     this.term?.dispose?.();
+    this.term = null;
   }
 }

@@ -39,6 +39,7 @@ export const V2_MCP_TOOLS = [
     name: 'get_project_context',
     description: '获取当前 AgentCV 项目摘要、活动图像、人类标注列表 (#1, #2...)、方案状态与未决异常。',
     inputSchema: {type: 'object', properties: {}},
+    annotations: {readOnlyHint: true, openWorldHint: false},
   },
   {
     name: 'resolve_visual_ref',
@@ -50,6 +51,7 @@ export const V2_MCP_TOOLS = [
         image_id: {type: 'string', description: '可选图像 ID 或文件名，省略时使用当前活动图'},
       },
     },
+    annotations: {readOnlyHint: true, openWorldHint: false},
   },
   {
     name: 'annotate_overlay',
@@ -99,6 +101,7 @@ export const V2_MCP_TOOLS = [
     name: 'get_ontology',
     description: '读取项目本体规格（对象、关系、物理量测、缺陷分类、验收条件与未决异常）。',
     inputSchema: {type: 'object', properties: {}},
+    annotations: {readOnlyHint: true, openWorldHint: false},
   },
   {
     name: 'run_inspection',
@@ -807,7 +810,7 @@ export class SessionStore extends EventTarget {
         return this.handleTerminalLinkJump(argStr);
       case 'compact':
         if (isTauri() && this.projectPath) {
-          const r = await invoke('compact_workspace', {directory: this.projectPath});
+          const r = await invoke('compact_workspace', {path: this.projectPath});
           return {ok: true, result: r, text: `工作区压缩完成：${JSON.stringify(r)}`};
         }
         return {ok: false, text: '当前无已保存的 .agentcv 工作区路径'};

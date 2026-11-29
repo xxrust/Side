@@ -96,6 +96,30 @@ fn augmented_path(extra_dir: Option<&Path>) -> String {
         .unwrap_or_else(|_| std::env::var("PATH").unwrap_or_default())
 }
 
+#[cfg(unix)]
+fn pty_workdir(cwd: Option<&str>) -> Result<PathBuf, String> {
+    if let Some(cwd) = cwd.filter(|cwd| !cwd.is_empty()) {
+        if let Ok(resolved) = Path::new(cwd).canonicalize() {
+            let dir = if resolved.is_dir() {
+                Some(resolved)
+            } else {
+                resolved.parent().map(Path::to_path_buf)
+            };
+            if let Some(dir) = dir.filter(|d| d.is_dir() && d.parent().is_some()) {
+                return Ok(dir);
+            }
+        }
+    }
+
+    // Finder launches the app from /. home_dir also resolves the account home
+    // on macOS when HOME is absent.
+    std::env::home_dir()
+        .filter(|dir| dir.is_absolute())
+        .and_then(|dir| dir.canonicalize().ok())
+        .filter(|dir| dir.is_dir() && dir.parent().is_some())
+        .ok_or_else(|| "无法确定终端的用户主目录".into())
+}
+
 #[tauri::command]
 pub fn ghostty_detect_clis() -> Value {
     let shell = std::env::var("SHELL")
@@ -137,12 +161,7 @@ pub fn ghostty_pty_spawn(
         find_executable(&command).ok_or_else(|| format!("找不到可执行程序：{command}"))?
     };
 
-    let workdir = cwd
-        .as_deref()
-        .map(PathBuf::from)
-        .filter(|p| p.is_dir())
-        .or_else(|| std::env::current_dir().ok())
-        .unwrap_or_else(|| PathBuf::from(std::env::var("HOME").unwrap_or_else(|_| "/".into())));
+    let workdir = pty_workdir(cwd.as_deref())?;
 
     let cols = cols.clamp(20, 400);
     let rows = rows.clamp(6, 200);
@@ -243,14 +262,20 @@ pub fn ghostty_pty_spawn(
     };
 
     let pid = child.id();
-    let reader_fd = unsafe { libc::dup(master_fd) };
-    if reader_fd < 0 {
-        unsafe { libc::close(master_fd); }
-        return Err("无法建立 PTY 读取通道".into());
-    }
     let writer_file = unsafe { std::fs::File::from_raw_fd(master_fd) };
-    let mut reader_file = unsafe { std::fs::File::from_raw_fd(reader_fd) };
+    let reader_file = writer_file.try_clone();
+    let entry = PtyEntry {
+        master_fd,
+        writer: Arc::new(Mutex::new(writer_file)),
+        child,
+    };
+    let mut reader_file = reader_file.map_err(|err| format!("无法建立 PTY 读取通道：{err}"))?;
+    {
+        let mut lock = state.sessions.lock().map_err(|_| "PTY 注册表锁定失败")?;
+        lock.insert(session_id.clone(), entry);
+    }
 
+    // Register the writer before the first output can trigger a terminal reply.
     let sid = session_id.clone();
     std::thread::spawn(move || {
         let mut buf = [0u8; 8192];
@@ -267,16 +292,6 @@ pub fn ghostty_pty_spawn(
         }
         let _ = app.emit("ghostty-pty-exit", json!({"sessionId": sid}));
     });
-
-    let mut lock = state.sessions.lock().map_err(|_| "PTY 注册表锁定失败")?;
-    lock.insert(
-        session_id.clone(),
-        PtyEntry {
-            master_fd,
-            writer: Arc::new(Mutex::new(writer_file)),
-            child,
-        },
-    );
 
     Ok(json!({
         "sessionId": session_id,
@@ -402,11 +417,7 @@ pub fn ghostty_open_external(
         if !Path::new("/Applications/Ghostty.app").exists() {
             return Err("未在 /Applications/Ghostty.app 检测到 Ghostty".into());
         }
-        let workdir = cwd
-            .as_deref()
-            .filter(|s| Path::new(s).is_dir())
-            .map(PathBuf::from)
-            .unwrap_or_else(|| PathBuf::from(std::env::var("HOME").unwrap_or_else(|_| "/".into())));
+        let workdir = pty_workdir(cwd.as_deref())?;
 
         let script_path = std::env::temp_dir().join(format!(
             "agentcv-ghostty-{}.sh",
@@ -415,7 +426,8 @@ pub fn ghostty_open_external(
                 .map(|d| d.as_millis())
                 .unwrap_or(0)
         ));
-        let mut lines = vec!["#!/bin/zsh".to_string(), format!("cd {:?}", workdir.to_string_lossy())];
+        let quoted_workdir = workdir.to_string_lossy().replace('\'', "'\\''");
+        let mut lines = vec!["#!/bin/zsh".to_string(), format!("cd -- '{quoted_workdir}' || exit 1")];
         if let Some(map) = env {
             for (k, v) in map {
                 if k.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {

@@ -228,7 +228,10 @@ async function boot() {
 
   window.addEventListener('keydown', e => {
     if (store.activity.composition || e.isComposing) return;
-    const meta = e.metaKey || e.ctrlKey;
+    const isMac = /mac/i.test(navigator.platform || navigator.userAgent);
+    const inGhostty = ghosttyPane.containsFocus();
+    // Preserve Unix/readline Ctrl+K/B/J/G/O inside real Ghostty PTY on macOS; use ⌘ for workbench accelerators.
+    const meta = (isMac && inGhostty) ? e.metaKey : (e.metaKey || e.ctrlKey);
     const key = e.key.toLowerCase();
 
     if (meta && key === 'k') {
