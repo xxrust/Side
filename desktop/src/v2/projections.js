@@ -5,6 +5,7 @@ import {buildCurrentSchemeFlow} from '../current-scheme-flow.js';
 import {understandingState, understandingEntries} from '../project-understanding.js';
 import {readDatasetExecution} from '../workpiece-runner.js';
 import {formatQuoteToken} from './visual-ref-protocol.js';
+import {layoutFlowchart, mountFlowchart} from './tui-flowchart.js';
 
 function el(tag, cls, text) {
   const node = document.createElement(tag);
@@ -72,38 +73,10 @@ function graphData(project) {
   return {nodes, edges};
 }
 
-function graphLayers(nodes, edges) {
-  const byId = new Map(nodes.map(node => [node.id, {node, incoming: [], outgoing: [], pending: 0}]));
-  for (const edge of edges) {
-    const from = byId.get(edge.from);
-    const to = byId.get(edge.to);
-    if (!from || !to) continue;
-    from.outgoing.push(edge);
-    to.incoming.push(edge);
-    to.pending++;
-  }
-  const layers = [];
-  let layer = [...byId.values()].filter(item => !item.pending);
-  while (layer.length) {
-    layers.push(layer);
-    const next = [];
-    for (const item of layer) {
-      for (const edge of item.outgoing) {
-        const target = byId.get(edge.to);
-        if (--target.pending === 0) next.push(target);
-      }
-    }
-    layer = next;
-  }
-  const blocked = [...byId.values()].filter(item => item.pending);
-  if (blocked.length) layers.push(blocked);
-  return {layers, byId};
-}
-
-function graphMark(status) {
-  if (['SUCCEEDED', 'VALID', 'NOT_FOUND', 'COMPLETED'].includes(status)) return ['✓', 'ok'];
-  if (['FAULT', 'FAILED', 'TIMEOUT'].includes(status)) return ['✗', 'error'];
-  if (status === 'RUNNING') return ['●', 'warn'];
+function graphMark(node) {
+  if (node.judgement === 'NG' || ['FAULT', 'FAILED', 'TIMEOUT'].includes(node.status)) return ['✗', 'error'];
+  if (['SUCCEEDED', 'VALID', 'NOT_FOUND', 'COMPLETED'].includes(node.status)) return ['✓', 'ok'];
+  if (node.status === 'RUNNING') return ['●', 'warn'];
   return ['○', 'muted'];
 }
 
@@ -200,6 +173,8 @@ export class ProjectionHost {
       this._closeNodePreview();
     } else if (key === 'escape') {
       this._returnToStage();
+    } else if (this.view === 'graph' && ['j', 'k', 'arrowdown', 'arrowup', 'arrowleft', 'arrowright'].includes(key) && this.active >= 0) {
+      this._select(this.flowchart.move(this.active, key));
     } else if (['j', 'k', 'arrowdown', 'arrowup'].includes(key) && this.rows.length) {
       this._select(this.active + (key === 'j' || key === 'arrowdown' ? 1 : -1), true);
     } else if (key === 'enter' && event.target?.tagName === 'BUTTON') {
@@ -275,92 +250,79 @@ export class ProjectionHost {
     const faults = execution?.counts?.execution?.FAULT ?? Number(['FAULT', 'FAILED', 'TIMEOUT'].includes(status.execution.status));
     const title = scheme?.presentation?.title || scheme?.title || this.store.projectTitle;
     this.titleEl.textContent = `GRAPH · ${title || '—'} · fp:${fp?.slice(0, 12) || '—'} · ${count} · ${faults} FAULT`;
-    this._keys([
+    const actions = [
+      ['f', '适屏', () => this.flowchart?.fit()],
+      ['0', '1:1', () => this.flowchart?.actualSize()],
       ['Enter', '检视', () => this.rows[this.active]?.enter?.()],
       ['q', '引用到终端', () => this._quote(this.rows[this.active]?.quote)],
-    ]);
+    ];
+    const hints = [['j/k/方向键', '选节点'], ['滚轮/拖曳', '缩放平移']];
+    this.flowchart = null;
+    for (const [key, label, run] of actions) {
+      this.actions.set(key.toLowerCase(), run);
+      hints.push([key, label, () => { this.focus(); run(); }]);
+    }
+    keyHints(this.footer, [...hints, ['Esc', '返回', () => this._returnToStage()]]);
 
     const {nodes, edges, executionId, unitId} = graphData(project);
     if (!nodes.length) {
       this.body.append(el('div', 'v2-tui-empty', '尚无方案算子图'));
       return;
     }
-    const declared = new Map(scheme.operatorGraph.nodes.map(node => [node.id, node]));
-    const {layers, byId} = graphLayers(nodes, edges);
+    const declared = new Map((scheme?.operatorGraph?.nodes || []).map(node => [node.id, node]));
+    const layout = layoutFlowchart(nodes, edges);
+    const byId = new Map(nodes.map(node => [node.id, node]));
     const unit = project.data.datasetExecutions?.find(entry => entry.id === executionId)?.units?.find(row => row.unitId === unitId);
     const sourceIds = nodes.filter(node => node.kind === 'source').flatMap(node => node.imageIds || []);
     const inputCount = nodes.filter(node => node.kind === 'source').length;
-    const graph = el('div', 'v2-tui-graph');
-    this.body.append(graph);
-    let step = 0;
-    for (const layer of layers) {
-      const operators = layer.filter(({node}) => node.schemeNodeId || node.kind === 'decision');
-      if (operators.length) step++;
-      for (const [index, item] of operators.entries()) {
-        const suffix = operators.length === 1 ? '' : index < 26 ? String.fromCharCode(97 + index) : `.${index + 1}`;
-        item.number = `${String(step).padStart(2, '0')}${suffix}`;
-      }
-    }
-    const ordered = layers.flat();
-    const displayOrder = [...ordered.filter(({node}) => node.kind !== 'system-exit'), ...ordered.filter(({node}) => node.kind === 'system-exit')];
-    for (const item of displayOrder) {
-      const {node, incoming, outgoing} = item;
-      const connections = new Map();
-      for (const edge of incoming) {
-        const source = byId.get(edge.from);
-        const label = edge.label || (edge.kind === 'contains' ? '子步骤' : '依赖');
-        const from = source.number || (source.node.kind === 'source' && inputCount === 1 ? 'INPUT' : source.node.title);
-        const line = connections.get(edge.from) || {from, labels: new Set(), executed: false, siblings: new Set()};
-        line.labels.add(label);
-        line.executed ||= edge.executed === true;
-        for (const link of source.outgoing) {
-          if (byId.get(link.to).node.kind !== 'system-exit') line.siblings.add(link.to);
-        }
-        connections.set(edge.from, line);
-      }
-      const branch = node.kind !== 'system-exit' && [...connections.values()].some(line => line.siblings.size > 1);
-      const group = el('div', branch ? 'v2-tui-node v2-tui-branch' : 'v2-tui-node');
-      graph.append(group);
-      for (const {from, labels, executed, siblings} of connections.values()) {
-        const pointer = siblings.size > 1 && node.kind !== 'system-exit'
-          ? ([...siblings].at(-1) === node.id ? '└─▶' : '├─▶')
-          : (connections.size > 1 || node.kind === 'system-exit' ? '└─▶' : '│ ▼');
-        const line = cell(`${pointer} ${from} · ${[...labels].join(' / ')}`, 'v2-tui-edge');
-        if (executed) line.dataset.tone = 'ok';
-        group.append(line);
-      }
-
-      const nodeId = node.schemeNodeId || node.id;
-      const definition = declared.get(nodeId) || node;
+    const bindings = edge => {
+      const source = byId.get(edge.from), target = byId.get(edge.to);
+      if (!source || !target) return [];
+      const inputs = declared.get(target.schemeNodeId)?.inputs;
+      const ports = Object.entries(inputs || {}).filter(([, input]) => source.schemeNodeId && input?.nodeId === source.schemeNodeId);
+      if (edge.metric) return [`${edge.metric} ← ${source.schemeNodeId}.${edge.path}`];
+      if (ports.length) return ports.map(([slot, input]) => `${target.schemeNodeId}.${slot} ← ${source.schemeNodeId}.${input.artifactId}`);
+      return [edge.label || `${target.schemeNodeId || target.id} ← ${source.schemeNodeId || source.id}`];
+    };
+    this.rows = layout.items.map(({node, number}, index) => {
+      const id = node.schemeNodeId || node.id;
+      const definition = declared.get(id) || node;
       const outputs = definition.expected_outputs || definition.expectedOutputs || definition.outputs;
-      const label = item.number ? `${item.number} ${node.title}` : node.kind === 'source' && node.title !== 'INPUT' ? `INPUT · ${node.title}` : node.title;
-      const hit = node.kind === 'category' && node.executed ? ` [HIT${node.judgement ? ` · ${node.judgement}` : ''}]` : '';
-      const duration = Number.isFinite(node.durationMs) ? `${node.timingPrevious ? '~' : ''}${node.durationMs.toFixed(1)}ms` : '';
-      const card = this._row(group, {
-        id: nodeId,
-        alias: node.id,
-        className: 'v2-tui-node-card',
-        cells: [mark(...graphMark(node.status)), cell(`${label}${hit}`), cell(duration, 'v2-tui-muted')],
-        enter: () => this._inspectNode(node, label, unit, sourceIds),
-        quote: formatQuoteToken({kind: 'node', id: nodeId}),
+      const [glyph, tone] = graphMark(node);
+      const duration = Number.isFinite(node.durationMs) ? `${node.timingPrevious ? '~' : ''}${node.durationMs.toFixed(1)} ms` : '';
+      const hit = node.kind === 'category' && node.executed ? `HIT${node.judgement ? ` · ${node.judgement}` : ''}` : '';
+      const status = node.status || 'DECLARED';
+      let title = node.title || id;
+      if (node.kind === 'source') {
+        const image = project.data.images?.find(record => node.imageIds?.includes(record.id));
+        const name = image?.name || (!unitId && inputCount === 1 ? this.store.activeImage()?.name : null);
+        title = name ? `待检原图 · ${name}` : title.replace(/^(待检图|INPUT)/u, '待检原图');
+      }
+      const inspectLabel = number ? `${number} ${title}` : title;
+      const label = [node.kind === 'source' ? `INPUT · ${inspectLabel}` : inspectLabel, status, duration, hit].filter(Boolean).join(' · ');
+      return {
+        id, alias: node.id, label, title, glyph, tone, duration, hit,
+        select: () => { this.focus(); this._select(index); },
+        enter: () => this._inspectNode(node, inspectLabel, unit, sourceIds),
+        quote: formatQuoteToken({kind: 'node', id}),
         detail: () => {
+          const ports = (direction, slots, key) => {
+            const names = slotNames(slots);
+            const links = [...new Set(edges.filter(edge => edge[key] === node.id).flatMap(bindings))];
+            return `${direction}  ${[names === '—' ? '' : names, ...links].filter(Boolean).join(' · ') || '—'}`;
+          };
+          const portLine = el('div', 'v2-flow-svg-ports');
+          portLine.append(cell(ports('IN', definition.inputs, 'to')), cell(ports('OUT', outputs, 'from')));
           this.detail.hidden = false;
           this.detail.replaceChildren(
-            cell(`${nodeId}  │  ${definition.kind || node.kind}  │  ${node.status || 'DECLARED'}${duration ? `  │  ${duration}` : ''}`),
-            cell(`IN   ${definition.inputs ? slotNames(definition.inputs) : incoming.map(edge => byId.get(edge.from).node.schemeNodeId || edge.from).join(' · ') || '—'}`),
-            cell(`OUT  ${outputs ? slotNames(outputs) : outgoing.map(edge => byId.get(edge.to).node.schemeNodeId || edge.to).join(' · ') || '—'}`),
+            cell([id, definition.kind || node.kind, status, duration].filter(Boolean).join('  │  ')),
+            portLine,
             cell(definition.documentation?.summary || node.documentation?.summary || definition.description || node.reason || node.details?.[0]?.join(' · ') || '—'),
           );
         },
-      });
-      card.setAttribute('aria-label', `${label}${hit} ${node.status || 'DECLARED'} ${duration}`);
-      for (const [position, corners] of [['top', ['┌', '┐']], ['bottom', ['└', '┘']]]) {
-        const cap = el('div', `v2-tui-box-cap v2-tui-box-${position}`);
-        cap.setAttribute('aria-hidden', 'true');
-        cap.append(...corners.map(corner => el('span', '', corner)));
-        card.append(cap);
-      }
-    }
+      };
+    });
+    this.flowchart = mountFlowchart(this.body, layout, this.rows);
   }
 
   async _inspectNode(node, label, unit, sourceIds) {

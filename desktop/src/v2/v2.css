@@ -497,6 +497,31 @@ button, select, input {
   border-top: 1px solid var(--border);
 }
 
+.v2-ghostty-dock .v2-ghostty-slash-strip {
+  display: flex;
+  flex: 1 0 100%;
+  min-width: 0;
+  gap: 4px;
+  overflow-x: auto;
+  scrollbar-width: thin;
+}
+
+.v2-ghostty-dock .v2-ghostty-slash-strip button {
+  flex: none;
+  padding: 0 4px;
+  border: 0;
+  background: transparent;
+  color: var(--text-secondary);
+  font: 11px/16px var(--font-mono);
+  cursor: pointer;
+}
+
+.v2-ghostty-dock .v2-ghostty-slash-strip button:hover,
+.v2-ghostty-dock .v2-ghostty-slash-strip button:focus-visible {
+  color: var(--cyan);
+  background: var(--bg-hover);
+}
+
 .v2-jump-chip {
   background: rgba(56, 189, 248, 0.12);
   border: 1px solid rgba(56, 189, 248, 0.5);
@@ -617,50 +642,79 @@ button.v2-tui-hint:focus-visible,
 .v2-projection [data-tone='warn'] { color: var(--amber); }
 .v2-projection [data-tone='muted'] { color: var(--text-secondary); }
 
-.v2-tui-graph,
 .v2-tui-ledger { padding: 10px 12px; }
-.v2-tui-graph { max-width: 96ch; }
-.v2-tui-node { margin-bottom: 5px; }
-.v2-tui-branch { margin-inline-start: 3ch; }
-.v2-tui-edge {
+
+.v2-flow-svg {
   display: block;
+  width: 100%;
+  height: 100%;
   overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  color: var(--text-secondary);
-  padding-inline-start: 1ch;
+  background: #0d0f13;
+  font-family: var(--font-mono);
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
 }
 
-.v2-tui-node-card {
-  position: relative;
-  grid-template-columns: 1ch 2ch minmax(0, 1fr) auto;
-  align-items: center;
-  padding: 5px 1ch;
-  --v2-tui-box-line: var(--v2-tui-line);
-  border-inline: 1px solid var(--v2-tui-box-line);
+.v2-flow-svg.is-panning,
+.v2-flow-svg.is-panning .v2-flow-svg-node { cursor: grabbing; }
+.v2-flow-svg [data-flow='ok'] { --flow-accent: #34d399; }
+.v2-flow-svg [data-flow='error'] { --flow-accent: #f87171; }
+.v2-flow-svg [data-flow='warn'] { --flow-accent: #fbbf24; }
+.v2-flow-svg [data-flow='fault'] { --flow-accent: #475569; }
+
+.v2-flow-svg-wire {
+  fill: none;
+  stroke: var(--flow-accent, #334155);
+  stroke-width: 1;
+  stroke-dasharray: 4 4;
 }
 
-.v2-tui-box-cap {
-  position: absolute;
-  inset-inline: -0.5ch;
-  display: flex;
-  align-items: center;
-  color: var(--v2-tui-box-line);
-  line-height: 1;
+.v2-flow-svg-wire:is([data-flow='ok'], [data-flow='error']) {
+  stroke-width: 2;
+  stroke-dasharray: none;
+}
+
+.v2-flow-svg-arrow { fill: var(--flow-accent, #334155); }
+
+.v2-flow-svg-label {
+  fill: #9ba9bb;
+  stroke: #0d0f13;
+  stroke-width: 5;
+  stroke-linejoin: round;
+  paint-order: stroke;
+  font-size: 11px;
   pointer-events: none;
 }
 
-.v2-tui-box-cap::before {
-  content: '';
-  order: 1;
-  flex: 1;
-  border-top: 1px solid currentColor;
+.v2-flow-svg-label:is([data-flow='ok'], [data-flow='error']) { fill: var(--flow-accent); }
+.v2-flow-svg-node { cursor: pointer; }
+.v2-flow-svg-node text { text-anchor: middle; pointer-events: none; }
+.v2-flow-svg-card { fill: #11161f; stroke: var(--flow-accent, #2d3748); }
+.v2-flow-svg-node[data-flow='fault'] .v2-flow-svg-card { stroke-dasharray: 3 3; }
+.v2-flow-svg-node:hover .v2-flow-svg-card { fill: #182130; }
+.v2-flow-svg-node[aria-current='true'] .v2-flow-svg-card { stroke: #38bdf8; stroke-width: 2; }
+.v2-flow-svg-title { fill: #e0e7f0; font-size: 13px; }
+.v2-flow-svg-meta { fill: var(--flow-accent, #9ba9bb); font-size: 11px; }
+.v2-flow-svg-node .v2-flow-svg-ordinal { fill: #9ba9bb; font-size: 10px; text-anchor: start; }
+.v2-flow-svg-hit { fill: #0d0f13; stroke: var(--flow-accent); stroke-width: 0.75; }
+
+.v2-flow-svg-ports {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
 }
 
-.v2-tui-box-cap > :last-child { order: 2; }
-.v2-tui-box-top { top: -0.5em; }
-.v2-tui-box-bottom { bottom: -0.5em; }
-.v2-tui-node-card[aria-current='true'] { --v2-tui-box-line: var(--cyan); }
+.v2-flow-svg-ports > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.v2-flow-svg-ports > :last-child {
+  border-left: 1px solid var(--v2-tui-line);
+  padding-left: 12px;
+}
 
 .v2-tui-detail {
   flex: none;

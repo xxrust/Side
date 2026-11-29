@@ -52,6 +52,36 @@ const TERMINAL_QUERY_REPLIES = {
 };
 const queryDecoder = new TextDecoder('latin1');
 
+const COMPANION_COMMANDS = new Map([
+  ['/open', [' [路径]', '打开 .agentcv 项目']],
+  ['/new', [' [名称]', '新建空白项目']],
+  ['/save', ['', '保存当前工作区']],
+  ['/run', ['', '单件试算']],
+  ['/batch', ['', '全图集回归实算']],
+  ['/graph', ['', '打开方案流程图 (⌘G)']],
+  ['/ontology', ['', '打开项目本体 (⌘O)']],
+  ['/matrix', ['', '打开样本矩阵 (⌘4)']],
+  ['/history', ['', '打开验收账本 (⌘5)']],
+  ['/gc', ['', '清理孤儿资产并压缩工作区']],
+  ['/define', ['', '切换到定义语境']],
+  ['/implement', ['', '切换到实现语境']],
+  ['/verify', ['', '切换到验证语境']],
+  ['/pin', ['', '锁定视口']],
+  ['/unpin', ['', '解锁视口']],
+  ['/focus', [' <token>', '跳转到图像、ROI 或对照']],
+  ['/cv-help', ['', '显示 AgentCV 命令速查']],
+]);
+
+const PROMPT_CONTROL = /[\x00-\x1f\x7f]/;
+const BRACKETED_PASTE = /^\x1b\[200~([\s\S]*)\x1b\[201~$/;
+
+function companionCommand(line) {
+  if (!line?.startsWith('/') || PROMPT_CONTROL.test(line)) return null;
+  const [name, arg] = line.trimEnd().split(/\s+/, 2);
+  const command = COMPANION_COMMANDS.get(name.toLowerCase());
+  return command && (!arg || command[0]) ? name.toLowerCase() : null;
+}
+
 function tomlString(value) {
   return JSON.stringify(value).replace(/\x7f/g, '\\u007f');
 }
@@ -131,7 +161,7 @@ export class GhosttyPane {
     // Real Ghostty WASM canvas host
     this.termHost = el('div', 'v2-ghostty-host');
 
-    // Zero-height bottom dock (ONLY appears when an Anti-Hijack jump chip or approval awaits)
+    // Slash suggestions and pending visual result chips.
     this.dock = el('div', 'v2-ghostty-dock');
     this.dock.hidden = true;
 
@@ -140,6 +170,8 @@ export class GhosttyPane {
     this.term = null;
     this.fitAddon = null;
     this.pty = null;
+    this.ptyDraftLine = '';
+    this.showSlashHelp = false;
     this.ptyStarting = false;
     this.disposed = false;
     this.localLine = '';
@@ -245,19 +277,105 @@ export class GhosttyPane {
       }
     });
 
-    this.term.onData(data => {
-      if (isTauri()) {
-        if (this.pty?.queryReplies != null) this.pty.queryReplies += data;
-        this._writePty(data);
-      } else {
-        this._handleLocalInput(data);
-      }
-    });
+    this._bindTerminalInput();
 
     if (isTauri()) {
       await this.spawnPty();
     } else {
       this._bootLocalShellBanner();
+    }
+  }
+
+  _bindTerminalInput() {
+    const textarea = this.term.textarea;
+    let inputCommit;
+    let compositionEnd;
+    let duplicateComposition;
+    const resetCommits = () => {
+      inputCommit = compositionEnd = duplicateComposition = undefined;
+    };
+    // Ghostty cancels beforeinput on its host. Let the nested textarea accept IME text.
+    textarea.addEventListener('beforeinput', ev => ev.stopPropagation());
+    for (const type of ['keydown', 'compositionstart', 'paste']) {
+      textarea.addEventListener(type, resetCommits);
+    }
+    textarea.addEventListener('compositionend', ev => {
+      duplicateComposition = ev.data === inputCommit ? ev.data : undefined;
+      compositionEnd = ev.data;
+      inputCommit = undefined;
+      textarea.value = '';
+    });
+    textarea.addEventListener('input', ev => {
+      if (ev.isComposing) return;
+      const text = textarea.value;
+      textarea.value = '';
+      const commit = ev.data ?? text;
+      const duplicate = commit === compositionEnd;
+      compositionEnd = undefined;
+      if (!text || duplicate) return;
+      inputCommit = commit;
+      this._handleTerminalInput(text);
+    });
+    this.term.onData(data => {
+      // Ghostty emits the compositionend data synchronously as the event bubbles.
+      const duplicate = data === duplicateComposition;
+      duplicateComposition = undefined;
+      if (duplicate) return;
+      const pty = this.pty;
+      if (pty?.queryReplies != null) {
+        pty.queryReplies += data;
+        this._writePty(data);
+        return;
+      }
+      this._handleTerminalInput(data);
+    });
+  }
+
+  _handleTerminalInput(data) {
+    if (!data) return;
+    if (this.showSlashHelp) {
+      this.showSlashHelp = false;
+      this._renderDock();
+    }
+    if (!isTauri()) return this._handleLocalInput(data);
+    if (!this.pty || this.pty.exited) return;
+    if ((data === '\r' || data === '\n') && companionCommand(this.ptyDraftLine)) {
+      return this._submitPtySlash(this.ptyDraftLine);
+    }
+
+    const previous = this.ptyDraftLine;
+    const paste = data.match(BRACKETED_PASTE);
+    const text = paste ? paste[1] : data;
+    if (data === '\r' || data === '\n' || data === '\x03' || data === '\x15') {
+      this.ptyDraftLine = '';
+    } else if (data === '\x7f' || data === '\b') {
+      if (previous != null) this.ptyDraftLine = [...previous].slice(0, -1).join('');
+    } else if (PROMPT_CONTROL.test(text)) {
+      // Cursor movement, history, completion or multiline paste can make the prompt unknown.
+      this.ptyDraftLine = null;
+    } else if (previous != null) {
+      this.ptyDraftLine += text;
+    }
+    this._writePty(data);
+    if (previous?.startsWith('/') || this.ptyDraftLine?.startsWith('/')) this._renderDock();
+  }
+
+  _resetPtyDraft(showHelp = false) {
+    this.ptyDraftLine = '';
+    this.showSlashHelp = showHelp;
+    this._renderDock();
+  }
+
+  async _submitPtySlash(line) {
+    const help = companionCommand(line) === '/cv-help';
+    this._writePty('\x15');
+    this._resetPtyDraft(help);
+    if (help) return;
+    try {
+      const result = await this.store.executeSlashCommand(line);
+      this.store.emitChange('toast', {level: result?.ok === false ? 'error' : 'info', text: result?.text || line});
+    } catch (err) {
+      this.store.emitChange('toast', {level: 'error', text: String(err?.message || err)});
     }
   }
 
@@ -320,15 +438,12 @@ export class GhosttyPane {
       // Retain only an incomplete query, since PTY reads may split escape sequences.
       pty.queryTail = output.match(PARTIAL_TERMINAL_QUERY)?.[0] || '';
       const queries = [...output.matchAll(TERMINAL_QUERY)];
-      if (!queries.length) {
-        this.term.write(bytes);
-        return;
-      }
       // Ghostty emits native replies synchronously during write().
       pty.queryReplies = '';
       const answered = new Map();
       try {
         this.term.write(bytes);
+        if (!queries.length) return;
         for (const [, color] of pty.queryReplies.matchAll(TERMINAL_QUERY_RESPONSE)) {
           const key = color || 'da1';
           answered.set(key, (answered.get(key) || 0) + 1);
@@ -348,6 +463,7 @@ export class GhosttyPane {
         const {sessionId} = ev.payload || {};
         if (!this.pty || sessionId !== this.pty.id) return;
         this.pty.exited = true;
+        this._resetPtyDraft();
         this.term.writeln('\r\n\x1b[38;5;244m[ghostty]\x1b[0m 进程已退出，点击 ↻ 重启或切换引擎。');
       });
       if (this.disposed) {
@@ -430,6 +546,7 @@ export class GhosttyPane {
         this.pty = null;
       }
       if (this.disposed) return;
+      this._resetPtyDraft();
       this.term.clear?.();
       this.term.writeln(`\x1b[38;5;38magentcv\x1b[0m \x1b[38;5;244m▸ ghostty-vt · ${this.profileSelect.value} · mcp ${this.store.bridgeInfo ? 'online' : 'offline'}\x1b[0m`);
       if (spec.missingCli) this._ptyError('找不到所选引擎', `${spec.missingCli}，启动 ${spec.command}`);
@@ -461,6 +578,8 @@ export class GhosttyPane {
       await this.spawnPty();
     } else {
       this.term?.clear?.();
+      this.localLine = '';
+      this._resetPtyDraft();
       this._bootLocalShellBanner();
     }
   }
@@ -494,10 +613,11 @@ export class GhosttyPane {
     if (isTauri()) {
       // Bracketed paste into real PTY so readline / codex inserts cleanly without firing Enter
       const bracketed = `\x1b[200~${text}\x1b[201~`;
-      this._writePty(bracketed);
+      this._handleTerminalInput(bracketed);
     } else if (this.term) {
       this.localLine += text;
       this.term.write(`\x1b[38;5;220m${token}\x1b[0m `);
+      this._renderDock();
     }
     this.focus();
   }
@@ -518,11 +638,11 @@ export class GhosttyPane {
     this._writeLocalPrompt();
   }
 
-  _writeLocalPrompt() {
+  _writeLocalPrompt(start = '\r\n') {
     if (!this.term) return;
     const name = this.store.projectTitle || 'agentcv';
     const dir = this.store.directive ? ` \x1b[36m/${this.store.directive}\x1b[0m` : '';
-    this.term.write(`\r\n\x1b[32m${name}\x1b[0m${dir} \x1b[38;5;244m❯\x1b[0m `);
+    this.term.write(`${start}\x1b[32m${name}\x1b[0m${dir} \x1b[38;5;244m❯\x1b[0m `);
   }
 
   async _handleLocalInput(data) {
@@ -534,10 +654,11 @@ export class GhosttyPane {
       }
       return;
     }
-    if (data === '\r') {
+    if (data === '\r' || data === '\n') {
       const line = this.localLine.trim();
       this.term.write('\r\n');
       this.localLine = '';
+      this._renderDock();
       if (line) {
         this.localHistory.push(line);
         this.localHistoryIdx = this.localHistory.length;
@@ -548,24 +669,37 @@ export class GhosttyPane {
     }
     if (data === '\x7f' || data === '\b') {
       if (this.localLine.length) {
-        this.localLine = this.localLine.slice(0, -1);
+        this.localLine = [...this.localLine].slice(0, -1).join('');
         this.term.write('\b \b');
+        this._renderDock();
       }
       return;
     }
-    if (data === '\x03') {
+    if (data === '\x03' || data === '\x15') {
       this.localLine = '';
-      this.term.write('^C');
-      this._writeLocalPrompt();
+      this._renderDock();
+      if (data === '\x03') {
+        this.term.write('^C');
+        this._writeLocalPrompt();
+      } else {
+        this._writeLocalPrompt('\r\x1b[2K');
+      }
       return;
     }
     if (data >= ' ' || data.charCodeAt(0) > 127) {
       this.localLine += data;
       this.term.write(data);
+      if (this.localLine.startsWith('/')) this._renderDock();
     }
   }
 
   async _execLocalLine(line) {
+    if (companionCommand(line) === '/cv-help') {
+      for (const [name, [args, description]] of COMPANION_COMMANDS) {
+        this.term.writeln(`  ${name}${args}  ${description}`);
+      }
+      return;
+    }
     if (line.startsWith('/')) {
       try {
         const res = await this.store.executeSlashCommand(line);
@@ -595,9 +729,39 @@ export class GhosttyPane {
 
   _renderDock() {
     const chips = this.store.pendingChips || [];
-    this.dock.hidden = !chips.length;
-    if (!chips.length) return;
+    const draft = isTauri() ? this.ptyDraftLine : this.localLine;
+    const prefix = draft?.startsWith('/') ? draft.split(/\s+/, 1)[0].toLowerCase() : null;
+    const matches = [...COMPANION_COMMANDS].filter(([name]) => this.showSlashHelp ||
+      (prefix && (draft.length === prefix.length ? name.startsWith(prefix) : name === prefix)));
+    this.dock.hidden = !chips.length && !matches.length;
     this.dock.replaceChildren();
+    if (matches.length) {
+      const strip = el('div', 'v2-ghostty-slash-strip');
+      strip.setAttribute('role', 'group');
+      strip.setAttribute('aria-label', 'AgentCV 命令');
+      for (const [name, [args, description]] of matches) {
+        const btn = el('button', '', name);
+        btn.type = 'button';
+        btn.title = `${name}${args} · ${description}`;
+        btn.onmousedown = ev => ev.preventDefault();
+        btn.onclick = () => {
+          this.focus();
+          const line = companionCommand(draft) === name ? draft : name;
+          if (isTauri()) {
+            if (this.pty && !this.pty.exited) this._submitPtySlash(line);
+          } else {
+            if (line !== this.localLine) {
+              this._writeLocalPrompt('\r\x1b[2K');
+              this.term.write(line);
+            }
+            this.localLine = line;
+            this._handleLocalInput('\r');
+          }
+        };
+        strip.append(btn);
+      }
+      this.dock.append(strip);
+    }
     for (const chip of chips) {
       const btn = el('button', 'v2-jump-chip', `↗ [${chip.imageName} · ${chip.turnId} · +${chip.outputCount}]`);
       btn.type = 'button';

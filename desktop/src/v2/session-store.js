@@ -808,6 +808,7 @@ export class SessionStore extends EventTarget {
         return {ok: true, text: '已解除视口 Pin 锁定'};
       case 'focus':
         return this.handleTerminalLinkJump(argStr);
+      case 'gc':
       case 'compact':
         if (isTauri() && this.projectPath) {
           const r = await invoke('compact_workspace', {path: this.projectPath});
