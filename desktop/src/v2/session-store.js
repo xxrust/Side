@@ -598,8 +598,8 @@ export class SessionStore extends EventTarget {
    */
   async openProjectByPath(path) {
     if (!isTauri()) throw new Error('浏览器预览模式不支持读取本地绝对路径，请拖入 .agentcv 文件夹或 JSON 文件');
-    const loaded = await invoke('open_workspace_with_path', {path});
-    return this._applyLoadedProject(loaded, path);
+    const loaded = await invoke('open_project_document', {path});
+    return this._applyLoadedProject(loaded, loaded?.path || path);
   }
 
   async openProjectDialog() {
@@ -613,10 +613,16 @@ export class SessionStore extends EventTarget {
   }
 
   async _applyLoadedProject(loaded, pathHint = null) {
-    const data = loaded?.project || loaded?.data || loaded;
+    let data = loaded?.project || loaded?.data || loaded;
+    if (typeof loaded?.content === 'string') {
+      data = JSON.parse(loaded.content);
+    }
     if (!data || typeof data !== 'object') throw new Error('无效的 .agentcv 项目结构');
-    if (loaded?.root || pathHint) {
-      this.projectPath = loaded.root || pathHint;
+    if (loaded?.root || loaded?.path || pathHint) {
+      this.projectPath = loaded?.root || loaded?.path || pathHint;
+    }
+    if (this.projectPath && !data.workspaceRoot) {
+      data.workspaceRoot = this.projectPath;
     }
     await this.project.load(data, decode);
     if (this.projectPath && typeof this.project.setWorkspaceRoot === 'function') {
@@ -694,14 +700,15 @@ export class SessionStore extends EventTarget {
       return {ok: true, text: '浏览器预览态已标记保存'};
     }
     const compacted = compactProjectForSave(this.project.data);
-    const saved = await invoke('save_workspace', {
-      directory: this.projectPath,
-      project: compacted,
+    const savedPath = await invoke('save_project_document', {
+      content: JSON.stringify(compacted),
+      path: this.projectPath || null,
     });
-    if (saved?.root) this.projectPath = saved.root;
+    if (!savedPath) return {ok: false, text: '已取消保存'};
+    this.projectPath = savedPath;
     this.project.dirty = false;
-    this.emitChange('saved', saved);
-    return {ok: true, path: this.projectPath, text: `项目已保存至 ${this.projectPath || '工作区'}`};
+    this.emitChange('saved', {path: savedPath});
+    return {ok: true, path: savedPath, text: `项目已保存至 ${savedPath}`};
   }
 
   async runInspection(scope = 'current') {

@@ -6,6 +6,7 @@
  */
 
 import {invoke, isTauri} from '@tauri-apps/api/core';
+import {listen} from '@tauri-apps/api/event';
 import {projectSchemeStatus} from '../purpose-project-status.js';
 import {SessionStore} from './session-store.js';
 import {VisionStage} from './vision-stage.js';
@@ -297,16 +298,33 @@ async function boot() {
   await store.initBridge();
   await ghosttyPane.mount();
 
-  // Restore last opened desktop project if available
+  // Restore last opened desktop project & wire macOS Finder open + Cmd+Q clean exit
   if (isTauri()) {
+    listen('app-exit-requested', async () => {
+      try {
+        await invoke('complete_app_exit');
+      } catch { /* wait if saving */ }
+    }).catch(() => {});
+
+    listen('project-open-requested', async () => {
+      try {
+        const path = await invoke('take_project_open').catch(() => null);
+        if (typeof path === 'string' && path) await store.openProjectByPath(path);
+      } catch (err) {
+        store.emitChange('toast', {level: 'error', text: `打开项目失败：${err?.message || err}`});
+      }
+    }).catch(() => {});
+
     try {
-      const pending = await invoke('take_project_open').catch(() => null);
-      if (pending?.project) {
-        await store._applyLoadedProject(pending, pending.path || null);
+      const pendingPath = await invoke('take_project_open').catch(() => null);
+      if (typeof pendingPath === 'string' && pendingPath) {
+        await store.openProjectByPath(pendingPath);
       } else {
-        const sess = await invoke('read_app_session').catch(() => null);
-        if (sess?.projectPath) {
-          await store.openProjectByPath(sess.projectPath).catch(() => {});
+        const sessRaw = await invoke('read_app_session').catch(() => null);
+        const sess = typeof sessRaw === 'string' ? JSON.parse(sessRaw) : (typeof sessRaw?.content === 'string' ? JSON.parse(sessRaw.content) : sessRaw);
+        const savedPath = sess?.location?.path || sess?.projectPath || null;
+        if (savedPath) {
+          await store.openProjectByPath(savedPath).catch(() => {});
         }
       }
     } catch { /* stay on clean reticle */ }
