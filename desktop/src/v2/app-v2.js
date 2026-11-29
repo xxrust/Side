@@ -269,7 +269,8 @@ async function boot() {
         toggleTerminalVisibility(false);
         ghosttyPane.focus();
       } else if (ghosttyPane.containsFocus()) {
-        stage.root.focus();
+        if (store.projection === 'stage') stage.root.focus();
+        else projections.focus();
       } else {
         ghosttyPane.focus();
       }
@@ -282,13 +283,16 @@ async function boot() {
       return;
     }
 
-    if (key === 'escape') {
-      if (palette.isOpen()) { palette.close(); e.preventDefault(); return; }
-      if (store.projection !== 'stage') { store.setProjection('stage'); stage.root.focus(); e.preventDefault(); return; }
+    if (e.defaultPrevented) return;
+    if (palette.isOpen()) {
+      if (key === 'escape') { palette.close(); e.preventDefault(); }
+      return;
     }
 
+    if ((!inGhostty || key === 'escape') && projections.handleKeydown(e)) return;
+
     // Route single-key CAD shortcuts ONLY when STAGE owns focus (never while typing in Ghostty or Command Palette!)
-    if (!palette.isOpen() && store.projection === 'stage' && !ghosttyPane.containsFocus()) {
+    if (store.projection === 'stage' && !inGhostty) {
       stage.handleStageKeydown(e);
     }
   });

@@ -1,376 +1,577 @@
-/**
- * AgentCV v2 On-Demand Full-Stage Projections (0% default chrome).
- *
- * - ⌘G / ⌘2: Flowchart DAG (dynamically imports `program-flow-map.js` + `elkjs` ONLY when opened!)
- * - ⌘O / ⌘3: Swiss-style Ontology Spec (exceptions first, clickable @roi exemplars)
- * - ⌘4: Dataset Matrix & Statistics (sortable per-workpiece accuracy & regression table)
- * - ⌘5: Acceptance & Revision History
- * - ⌘K: Command Palette (replaces all legacy top-bar CRUD buttons and dialogs)
- */
-
+import {invoke, isTauri} from '@tauri-apps/api/core';
+import {createInspectionRecords} from '../inspection-records.js';
 import {projectSchemeStatus} from '../purpose-project-status.js';
 import {buildCurrentSchemeFlow} from '../current-scheme-flow.js';
 import {understandingState, understandingEntries} from '../project-understanding.js';
+import {readDatasetExecution} from '../workpiece-runner.js';
 import {formatQuoteToken} from './visual-ref-protocol.js';
 
 function el(tag, cls, text) {
-  const n = document.createElement(tag);
-  if (cls) n.className = cls;
-  if (text !== undefined) n.textContent = text;
-  return n;
+  const node = document.createElement(tag);
+  if (cls) node.className = cls;
+  if (text !== undefined) node.textContent = text;
+  return node;
+}
+
+function cell(text, cls = '') {
+  const node = el('span', cls, text);
+  node.title = text;
+  return node;
+}
+
+function cursor() {
+  const node = el('span', 'v2-tui-cursor', '▸');
+  node.setAttribute('aria-hidden', 'true');
+  return node;
+}
+
+function keyHints(footer, actions) {
+  footer.replaceChildren();
+  for (const [keys, label, action] of actions) {
+    const hint = el(action ? 'button' : 'span', 'v2-tui-hint');
+    if (action) {
+      hint.type = 'button';
+      hint.onclick = action;
+    }
+    hint.append(el('kbd', '', keys), document.createTextNode(` ${label}`));
+    footer.append(hint);
+  }
+}
+
+function graphData(project) {
+  const scheme = project.purposeScheme;
+  const declared = scheme?.operatorGraph?.nodes || [];
+  const canonical = buildCurrentSchemeFlow(project).flow;
+  if (canonical?.nodes.some(node => node.boundary)) return canonical;
+
+  const runsByNode = new Map();
+  for (const runId of canonical?.schemeRunIds || []) {
+    const run = project.data.algorithmRuns?.find(record => record.runId === runId);
+    const observed = canonical.nodes.find(node => node.runId === runId && node.kind === 'run');
+    if (run && observed) runsByNode.set(run.schemeNodeId, {...observed, run});
+  }
+  const nodes = declared.map(node => ({
+    ...runsByNode.get(node.id),
+    id: node.id,
+    schemeNodeId: node.id,
+    title: scheme.presentation?.nodeTitles?.[node.id] || node.title || node.id,
+    kind: node.kind || 'procedure',
+    status: node.disabled ? 'DISABLED' : runsByNode.get(node.id)?.status || 'DECLARED',
+  }));
+  const edges = (scheme?.operatorGraph?.edges || []).map(edge => ({
+    ...edge,
+    executed: canonical?.edges.some(item => item.schemeFrom === edge.from && item.schemeTo === edge.to),
+  }));
+  if (nodes.length) {
+    const inputId = 'scheme::input';
+    for (const node of nodes) {
+      if (!edges.some(edge => edge.to === node.id)) edges.push({from: inputId, to: node.id});
+    }
+    nodes.unshift({id: inputId, kind: 'source', title: 'INPUT'});
+  }
+  return {nodes, edges};
+}
+
+function graphLayers(nodes, edges) {
+  const byId = new Map(nodes.map(node => [node.id, {node, incoming: [], outgoing: [], pending: 0}]));
+  for (const edge of edges) {
+    const from = byId.get(edge.from);
+    const to = byId.get(edge.to);
+    if (!from || !to) continue;
+    from.outgoing.push(edge);
+    to.incoming.push(edge);
+    to.pending++;
+  }
+  const layers = [];
+  let layer = [...byId.values()].filter(item => !item.pending);
+  while (layer.length) {
+    layers.push(layer);
+    const next = [];
+    for (const item of layer) {
+      for (const edge of item.outgoing) {
+        const target = byId.get(edge.to);
+        if (--target.pending === 0) next.push(target);
+      }
+    }
+    layer = next;
+  }
+  const blocked = [...byId.values()].filter(item => item.pending);
+  if (blocked.length) layers.push(blocked);
+  return {layers, byId};
+}
+
+function graphMark(status) {
+  if (['SUCCEEDED', 'VALID', 'NOT_FOUND', 'COMPLETED'].includes(status)) return ['✓', 'ok'];
+  if (['FAULT', 'FAILED', 'TIMEOUT'].includes(status)) return ['✗', 'error'];
+  if (status === 'RUNNING') return ['●', 'warn'];
+  return ['○', 'muted'];
+}
+
+function ontologyMark(entry) {
+  if (['conflict', 'refuted'].includes(entry.state)) return ['!', 'error'];
+  if (entry.kind === 'questions' || ['assumed', 'unresolved', 'unverified', 'unsettled'].includes(entry.state)) return ['?', 'warn'];
+  return ['●', 'ok'];
+}
+
+function mark(glyph, tone) {
+  const node = el('span', 'v2-tui-mark', glyph);
+  node.dataset.tone = tone;
+  return node;
+}
+
+function slotNames(value) {
+  const names = Array.isArray(value) ? value.map(slot => slot.id || slot.name || slot) : Object.keys(value || {});
+  return names.join(' · ') || '—';
 }
 
 export class ProjectionHost {
   constructor({store, onQuoteToken}) {
     this.store = store;
     this.onQuoteToken = onQuoteToken;
-
     this.root = el('section', 'v2-projection');
     this.root.hidden = true;
+    this.root.tabIndex = 0;
     this.root.setAttribute('aria-label', '按需全屏视图');
+    this.titleEl = el('header', 'v2-projection-status');
+    this.body = el('div', 'v2-projection-body');
+    this.detail = el('aside', 'v2-tui-detail');
+    this.footer = el('footer', 'v2-tui-footer');
+    this.root.append(this.titleEl, this.body, this.detail, this.footer);
 
-    this.header = el('header', 'v2-proj-head');
-    this.titleEl = el('strong', 'v2-proj-title');
-    this.actionsEl = el('div', 'v2-proj-actions');
-    const closeBtn = el('button', 'v2-proj-close', 'Esc 返回画布');
-    closeBtn.type = 'button';
-    closeBtn.onclick = () => this.store.setProjection('stage');
-    this.header.append(this.titleEl, this.actionsEl, closeBtn);
-
-    this.body = el('div', 'v2-proj-body');
-    this.root.append(this.header, this.body);
-
-    this.flowMap = null;
-    this.selectedNodeId = null;
-
-    this.store.addEventListener('projection-changed', () => this.render());
-    this.store.addEventListener('project-loaded', () => { if (!this.root.hidden) this.render(); });
-    this.store.addEventListener('run-completed', () => { if (!this.root.hidden) this.render(); });
+    this.view = 'stage';
+    this.selection = new Map();
+    this.matrixFilter = 'all';
+    this.store.addEventListener('projection-changed', event => {
+      this._closeNodePreview();
+      this.render(event.detail?.filter);
+      this.focus();
+    });
+    this.store.addEventListener('project-loaded', () => {
+      this.selection.clear();
+      this.matrixFilter = 'all';
+      this._closeNodePreview();
+      this.render();
+    });
+    this.store.addEventListener('image-selected', () => {
+      this._closeNodePreview();
+      if (this.view === 'graph') this.render();
+    });
+    this.store.addEventListener('run-completed', () => this.render());
+    this.store.addEventListener('saved', () => { if (this.view === 'history') this.render(); });
+    this.store.addEventListener('presentation-applied', () => {
+      if (this.store.projection === 'stage') {
+        this._closeNodePreview();
+        this.render();
+      }
+    });
   }
 
-  async render() {
+  focus() {
+    if (!this.root.hidden) this.root.focus({preventScroll: true});
+  }
+
+  render(requestedId) {
     const view = this.store.projection;
+    if (view !== this.view) this.body.scrollTop = 0;
+    this.view = view;
     this.root.hidden = view === 'stage';
-    if (this.root.hidden) {
-      this.flowMap?.destroy?.();
-      this.flowMap = null;
-      return;
-    }
+    if (this.root.hidden) return;
 
-    this.actionsEl.replaceChildren();
+    this.rows = [];
+    this.active = -1;
+    this.actions = new Map();
+    this.detail.hidden = true;
     this.body.replaceChildren();
-
-    if (view === 'graph') await this._renderGraph();
+    if (view === 'graph') this._renderGraph();
     else if (view === 'ontology') this._renderOntology();
     else if (view === 'matrix') this._renderMatrix();
     else if (view === 'history') this._renderHistory();
+
+    const id = requestedId || this.selection.get(view);
+    const index = this.rows.findIndex(row => row.id === id || row.alias === id);
+    this._select(Math.max(0, index), true);
   }
 
-  async _renderGraph() {
-    this.titleEl.textContent = '方案流程图 · ⌘G';
-    const scheme = this.store.project.purposeScheme;
-    const nodes = scheme?.operatorGraph?.nodes || [];
-    const edges = scheme?.operatorGraph?.edges || [];
+  handleKeydown(event) {
+    if (event.defaultPrevented || event.isComposing || event.metaKey || event.ctrlKey || event.altKey) return false;
+    const key = event.key.toLowerCase();
+    if (this.root.hidden) {
+      if (key !== 'escape' || !this.nodePreview) return false;
+      this._closeNodePreview();
+    } else if (key === 'escape') {
+      this._returnToStage();
+    } else if (['j', 'k', 'arrowdown', 'arrowup'].includes(key) && this.rows.length) {
+      this._select(this.active + (key === 'j' || key === 'arrowdown' ? 1 : -1), true);
+    } else if (key === 'enter' && event.target?.tagName === 'BUTTON') {
+      return false;
+    } else if (this.actions.has(key)) {
+      if (!event.repeat) this.actions.get(key)();
+    } else {
+      return false;
+    }
+    event.preventDefault();
+    return true;
+  }
 
-    const quoteBtn = el('button', 'v2-proj-btn', 'Q 引用选中节点到终端');
-    quoteBtn.type = 'button';
-    quoteBtn.onclick = () => {
-      const target = this.selectedNodeId || nodes[0]?.id;
-      if (!target) return;
-      this.onQuoteToken?.(formatQuoteToken({kind: 'node', id: target}));
-      this.store.setProjection('stage');
-    };
-    this.actionsEl.append(quoteBtn);
+  _keys(actions) {
+    const hints = [];
+    if (this.view !== 'history') hints.push(['j/k ↑/↓', '移动']);
+    for (const [key, label, run] of actions) {
+      this.actions.set(key.toLowerCase(), run);
+      hints.push([key, label, () => { this.focus(); run(); }]);
+    }
+    hints.push(['Esc', '返回', () => this._returnToStage()]);
+    keyHints(this.footer, hints);
+  }
 
+  _returnToStage() {
+    this.store.setProjection('stage');
+    this.root.previousElementSibling?.focus({preventScroll: true});
+  }
+
+  _quote(token) {
+    if (!token) return;
+    this._returnToStage();
+    this.onQuoteToken?.(token);
+  }
+
+  _command(command) {
+    this.store.executeSlashCommand(command).then(result => {
+      if (result?.text) this.store.emitChange('toast', {level: result.ok === false ? 'warn' : 'info', text: result.text});
+    }).catch(error => this.store.emitChange('toast', {level: 'error', text: error.message}));
+  }
+
+  _row(parent, {id, alias, className = '', cells, enter, quote, detail}) {
+    const row = el('div', `v2-tui-row ${className}`.trim());
+    const index = this.rows.length;
+    this.rows.push({id, alias, element: row, enter, quote, detail});
+    row.append(cursor(), ...cells);
+    row.onclick = () => { this.focus(); this._select(index); };
+    row.ondblclick = () => enter?.();
+    parent.append(row);
+    return row;
+  }
+
+  _select(index, scroll) {
+    if (!this.rows.length) return;
+    index = Math.max(0, Math.min(index, this.rows.length - 1));
+    if (index === this.active) return;
+    this.rows[this.active]?.element.removeAttribute('aria-current');
+    const row = this.rows[index];
+    this.active = index;
+    this.selection.set(this.view, row.id);
+    row.element.setAttribute('aria-current', 'true');
+    row.detail?.();
+    if (scroll) row.element.scrollIntoView({block: 'nearest', inline: 'nearest'});
+  }
+
+  _renderGraph() {
+    const {project} = this.store;
+    const scheme = project.purposeScheme;
+    const status = projectSchemeStatus(project, {limit: 1});
+    const execution = status.dataset?.execution;
+    const fp = status.schemeFingerprint;
+    const count = execution ? `${execution.processed}/${execution.total}` : `${status.execution.completedNodeCount}/${status.execution.nodeCount}`;
+    const faults = execution?.counts?.execution?.FAULT ?? Number(['FAULT', 'FAILED', 'TIMEOUT'].includes(status.execution.status));
+    const title = scheme?.presentation?.title || scheme?.title || this.store.projectTitle;
+    this.titleEl.textContent = `GRAPH · ${title || '—'} · fp:${fp?.slice(0, 12) || '—'} · ${count} · ${faults} FAULT`;
+    this._keys([
+      ['Enter', '检视', () => this.rows[this.active]?.enter?.()],
+      ['q', '引用到终端', () => this._quote(this.rows[this.active]?.quote)],
+    ]);
+
+    const {nodes, edges, executionId, unitId} = graphData(project);
     if (!nodes.length) {
-      this.body.append(el('div', 'v2-proj-empty', '当前项目尚无可执行算子图；可在右侧 Ghostty 终端让 Agent 建立检测方案。'));
+      this.body.append(el('div', 'v2-tui-empty', '尚无方案算子图'));
       return;
     }
-
-    const layoutWrap = el('div', 'v2-graph-wrap');
-    const mapHost = el('div', 'v2-graph-canvas');
-    const inspector = el('aside', 'v2-graph-inspector');
-    layoutWrap.append(mapHost, inspector);
-    this.body.append(layoutWrap);
-
-    const updateInspector = nodeId => {
-      this.selectedNodeId = nodeId;
-      const node = nodes.find(n => n.id === nodeId) || nodes[0];
-      inspector.replaceChildren();
-      if (!node) return;
-      inspector.append(
-        el('div', 'v2-spec-kicker', '选中算子节点'),
-        el('h3', 'v2-spec-h3', node.title || node.id),
-        el('p', 'v2-spec-mono', `ID: ${node.id} · 类型: ${node.kind || 'procedure'}`),
-      );
-      if (node.documentation?.summary || node.description) {
-        inspector.append(el('p', 'v2-spec-text', node.documentation?.summary || node.description));
+    const declared = new Map(scheme.operatorGraph.nodes.map(node => [node.id, node]));
+    const {layers, byId} = graphLayers(nodes, edges);
+    const unit = project.data.datasetExecutions?.find(entry => entry.id === executionId)?.units?.find(row => row.unitId === unitId);
+    const sourceIds = nodes.filter(node => node.kind === 'source').flatMap(node => node.imageIds || []);
+    const inputCount = nodes.filter(node => node.kind === 'source').length;
+    const graph = el('div', 'v2-tui-graph');
+    this.body.append(graph);
+    let step = 0;
+    for (const layer of layers) {
+      const operators = layer.filter(({node}) => node.schemeNodeId || node.kind === 'decision');
+      if (operators.length) step++;
+      for (const [index, item] of operators.entries()) {
+        const suffix = operators.length === 1 ? '' : index < 26 ? String.fromCharCode(97 + index) : `.${index + 1}`;
+        item.number = `${String(step).padStart(2, '0')}${suffix}`;
       }
-      const btnRow = el('div', 'v2-spec-row');
-      const inspectBtn = el('button', 'v2-proj-btn v2-proj-btn-primary', '回到画布检视输出');
-      inspectBtn.type = 'button';
-      inspectBtn.onclick = () => this.store.setProjection('stage');
-      const qBtn = el('button', 'v2-proj-btn', `引用 @node:${node.id}`);
-      qBtn.type = 'button';
-      qBtn.onclick = () => {
-        this.onQuoteToken?.(`@node:${node.id}`);
-        this.store.setProjection('stage');
-      };
-      btnRow.append(inspectBtn, qBtn);
-      inspector.append(btnRow);
-    };
-
-    updateInspector(this.store.projectionFilter || nodes[0]?.id);
-
-    // Lazy-load ProgramFlowMap + ELK ONLY when ⌘G is actually opened!
-    try {
-      const {ProgramFlowMap} = await import('../program-flow-map.js');
-      const canonical = buildCurrentSchemeFlow(this.store.project);
-      this.flowMap = new ProgramFlowMap({
-        onSelect: id => updateInspector(id),
-      });
-      mapHost.append(this.flowMap.element);
-      if (canonical?.available && canonical.flow) {
-        await this.flowMap.update({flow: canonical.flow, selectedId: this.selectedNodeId, runId: canonical.key});
-      } else {
-        await this.flowMap.update({
-          flow: {
-            nodes: nodes.map(n => ({id: n.id, title: n.title || n.id, kind: n.kind || 'procedure', status: 'DECLARED'})),
-            edges: edges.map((e, i) => ({id: e.id || `e-${i}`, from: e.from, to: e.to, kind: 'dependency'})),
-            roots: nodes.filter(n => !edges.some(e => e.to === n.id)).map(n => n.id),
-            diagnostics: [],
-          },
-          selectedId: this.selectedNodeId,
-          runId: `scheme-${Date.now()}`,
-        });
-      }
-    } catch (err) {
-      mapHost.append(el('div', 'v2-proj-empty', `流程图渲染回退：${err.message}`));
     }
+    const ordered = layers.flat();
+    const displayOrder = [...ordered.filter(({node}) => node.kind !== 'system-exit'), ...ordered.filter(({node}) => node.kind === 'system-exit')];
+    for (const item of displayOrder) {
+      const {node, incoming, outgoing} = item;
+      const connections = new Map();
+      for (const edge of incoming) {
+        const source = byId.get(edge.from);
+        const label = edge.label || (edge.kind === 'contains' ? '子步骤' : '依赖');
+        const from = source.number || (source.node.kind === 'source' && inputCount === 1 ? 'INPUT' : source.node.title);
+        const line = connections.get(edge.from) || {from, labels: new Set(), executed: false, siblings: new Set()};
+        line.labels.add(label);
+        line.executed ||= edge.executed === true;
+        for (const link of source.outgoing) {
+          if (byId.get(link.to).node.kind !== 'system-exit') line.siblings.add(link.to);
+        }
+        connections.set(edge.from, line);
+      }
+      const branch = node.kind !== 'system-exit' && [...connections.values()].some(line => line.siblings.size > 1);
+      const group = el('div', branch ? 'v2-tui-node v2-tui-branch' : 'v2-tui-node');
+      graph.append(group);
+      for (const {from, labels, executed, siblings} of connections.values()) {
+        const pointer = siblings.size > 1 && node.kind !== 'system-exit'
+          ? ([...siblings].at(-1) === node.id ? '└─▶' : '├─▶')
+          : (connections.size > 1 || node.kind === 'system-exit' ? '└─▶' : '│ ▼');
+        const line = cell(`${pointer} ${from} · ${[...labels].join(' / ')}`, 'v2-tui-edge');
+        if (executed) line.dataset.tone = 'ok';
+        group.append(line);
+      }
+
+      const nodeId = node.schemeNodeId || node.id;
+      const definition = declared.get(nodeId) || node;
+      const outputs = definition.expected_outputs || definition.expectedOutputs || definition.outputs;
+      const label = item.number ? `${item.number} ${node.title}` : node.kind === 'source' && node.title !== 'INPUT' ? `INPUT · ${node.title}` : node.title;
+      const hit = node.kind === 'category' && node.executed ? ` [HIT${node.judgement ? ` · ${node.judgement}` : ''}]` : '';
+      const duration = Number.isFinite(node.durationMs) ? `${node.timingPrevious ? '~' : ''}${node.durationMs.toFixed(1)}ms` : '';
+      const card = this._row(group, {
+        id: nodeId,
+        alias: node.id,
+        className: 'v2-tui-node-card',
+        cells: [mark(...graphMark(node.status)), cell(`${label}${hit}`), cell(duration, 'v2-tui-muted')],
+        enter: () => this._inspectNode(node, label, unit, sourceIds),
+        quote: formatQuoteToken({kind: 'node', id: nodeId}),
+        detail: () => {
+          this.detail.hidden = false;
+          this.detail.replaceChildren(
+            cell(`${nodeId}  │  ${definition.kind || node.kind}  │  ${node.status || 'DECLARED'}${duration ? `  │  ${duration}` : ''}`),
+            cell(`IN   ${definition.inputs ? slotNames(definition.inputs) : incoming.map(edge => byId.get(edge.from).node.schemeNodeId || edge.from).join(' · ') || '—'}`),
+            cell(`OUT  ${outputs ? slotNames(outputs) : outgoing.map(edge => byId.get(edge.to).node.schemeNodeId || edge.to).join(' · ') || '—'}`),
+            cell(definition.documentation?.summary || node.documentation?.summary || definition.description || node.reason || node.details?.[0]?.join(' · ') || '—'),
+          );
+        },
+      });
+      card.setAttribute('aria-label', `${label}${hit} ${node.status || 'DECLARED'} ${duration}`);
+      for (const [position, corners] of [['top', ['┌', '┐']], ['bottom', ['└', '┘']]]) {
+        const cap = el('div', `v2-tui-box-cap v2-tui-box-${position}`);
+        cap.setAttribute('aria-hidden', 'true');
+        cap.append(...corners.map(corner => el('span', '', corner)));
+        card.append(cap);
+      }
+    }
+  }
+
+  async _inspectNode(node, label, unit, sourceIds) {
+    const {project} = this.store;
+    let run = node.run || project.data.algorithmRuns?.find(record => record.runId === node.runId);
+    const images = node.imageIds || run?.workpieceUnit?.imageIds || run?.sourceBinding?.images?.map(image => image.imageId) || unit?.imageIds || sourceIds;
+    const activeId = this.store.activeImage()?.id;
+    const imageId = images.includes(activeId) ? activeId : images[0] || run?.sourceBinding?.imageId;
+    this._returnToStage();
+    if (imageId && imageId !== activeId) this.store.selectImage(imageId, {fromUser: true});
+
+    const preview = el('aside', 'v2-tui-node-preview');
+    preview.setAttribute('aria-label', '节点输出');
+    const status = el('div', 'v2-tui-node-preview-status');
+    const close = el('button', 'v2-tui-hint', 'Esc 关闭');
+    close.type = 'button';
+    close.onclick = () => this._closeNodePreview();
+    status.append(cell(`${label} · ${node.status || 'DECLARED'}`), close);
+    const content = el('div', 'v2-tui-node-preview-content');
+    preview.append(status, content);
+    this.root.after(preview);
+    this.nodePreview = preview;
+    const note = text => content.replaceChildren(cell(text, 'v2-tui-muted'));
+    const reference = unit?.recordRef;
+    const records = reference && node.schemeNodeId && isTauri() ? createInspectionRecords(invoke) : null;
+    try {
+      let artifacts = node.artifacts?.length ? node.artifacts : run?.artifacts || [];
+      if (!artifacts.length && records) {
+        note('正在读取工件记录…');
+        const saved = await records.read(reference);
+        if (this.nodePreview !== preview) return;
+        if (saved.record?.unitId !== unit.unitId) throw Error('已存档记录与当前工件不符');
+        run = saved.runs?.find(record => record.schemeNodeId === node.schemeNodeId && unit.runIds?.includes(record.runId));
+        artifacts = run?.artifacts || [];
+      }
+      const images = artifacts.filter(item => item.type === 'image' && (item.dataURL || item.dataUrl || (records && item.pixelRetention !== 'metadata-only')));
+      const artifact = images.find(item => ['result', 'final', 'output'].includes(item.role || item.outputRole)) || images[0];
+      if (!artifact) {
+        const fields = slotNames(node.outputs || run?.result);
+        note(fields !== '—' ? `OUT  ${fields}` : node.reason || node.details?.[0]?.join(' · ') || '本节点没有可显示的图像输出');
+        return;
+      }
+      let url = artifact.dataURL || artifact.dataUrl;
+      if (!url && run) {
+        note('正在读取节点输出…');
+        const loaded = await records.artifact({...reference, runId: run.runId, artifactId: artifact.id});
+        if (this.nodePreview !== preview) return;
+        url = loaded?.dataURL || loaded?.dataUrl;
+      }
+      if (!url) throw Error('节点图像像素不可用');
+      const image = el('img', '');
+      image.src = url;
+      image.alt = artifact.label || artifact.id;
+      content.replaceChildren(image, cell(image.alt, 'v2-tui-muted'));
+    } catch (error) {
+      if (this.nodePreview === preview) note(error.message);
+    }
+  }
+
+  _closeNodePreview() {
+    this.nodePreview?.remove();
+    this.nodePreview = null;
   }
 
   _renderOntology() {
     const ex = this.store.ontologyExceptions();
-    const state = understandingState(this.store.project || {});
-    const content = state.current?.content || {};
-    this.titleEl.textContent = `项目本体规格 · 第 ${ex.revision} 版 · ⌘O`;
-
-    const askBtn = el('button', 'v2-proj-btn', '在终端对齐未决项 (/define)');
-    askBtn.type = 'button';
-    askBtn.onclick = () => {
-      this.store.executeSlashCommand('/define');
-      this.onQuoteToken?.('请先调用 get_ontology 核对当前未决项与真实图像样本，补充完整后提交提案。');
-      this.store.setProjection('stage');
-    };
-    this.actionsEl.append(askBtn);
-
-    const doc = el('article', 'v2-swiss-doc');
-
-    // Exception summary banner (Management by Exception)
-    const banner = el('div', 'v2-swiss-banner');
-    banner.innerHTML = `
-      <div><small>冲突</small><strong>${ex.conflict}</strong></div>
-      <div><small>待决</small><strong>${ex.unsettled}</strong></div>
-      <div><small>未验</small><strong>${ex.unverified}</strong></div>
-      <div><small>绑定状态</small><strong>${ex.auditStatus}</strong></div>
-    `;
-    doc.append(banner);
-
-    // Goal
-    if (content.goal?.summary || content.purpose) {
-      const sec = el('section', 'v2-swiss-sec');
-      sec.append(el('h3', '', '01 检测目标'), el('p', '', content.goal?.summary || content.purpose));
-      doc.append(sec);
-    }
-
-    // Objects & relations
-    const objects = content.objects || [];
-    if (objects.length) {
-      const sec = el('section', 'v2-swiss-sec');
-      sec.append(el('h3', '', `02 对象与结构（${objects.length}）`));
-      const tbl = el('table', 'v2-table');
-      tbl.innerHTML = '<thead><tr><th>对象</th><th>说明</th><th>状态</th></tr></thead>';
-      const tb = el('tbody');
-      for (const o of objects) {
-        const tr = el('tr');
-        tr.append(el('td', 'v2-td-strong', o.name || o.id), el('td', '', o.description || o.meaning || '—'), el('td', 'v2-td-mono', o.state || 'settled'));
-        tb.append(tr);
+    const {current} = understandingState(this.store.project);
+    const content = current?.content;
+    const entries = understandingEntries(content);
+    const goal = content?.goal?.summary || content?.goal || content?.purpose;
+    this.titleEl.textContent = `ONTOLOGY  rev.${ex.revision}  ${ex.auditStatus}  │  CONFLICT ${ex.conflict} · UNSETTLED ${ex.unsettled} · UNVERIFIED ${ex.unverified}`;
+    this._keys([
+      ['Enter', '展开', () => this.rows[this.active]?.enter?.()],
+      ['q', '引用到终端', () => this._quote(this.rows[this.active]?.quote)],
+      ['d', '/define', () => {
+        this._command('/define');
+        this._quote('请先调用 get_ontology 核对当前未决项与真实图像样本，补充完整后提交提案。');
+      }],
+    ]);
+    const ledger = el('div', 'v2-tui-ledger');
+    this.body.append(ledger);
+    if (typeof goal === 'string' && goal) ledger.append(cell(goal, 'v2-tui-goal'));
+    const defects = content?.defects ?? (this.store.project.purposeScheme?.classificationSpec?.categories || []).map(item => ({...item, kind: 'defects'}));
+    const sections = [
+      ['§1 OBJECTS', entries.filter(item => ['objects', 'relations', 'conditions', 'nuisanceFactors'].includes(item.kind))],
+      ['§2 DEFECTS', defects.map(item => ({...item, kind: 'defects'}))],
+      ['§3 QUANTITIES', entries.filter(item => item.kind === 'quantities')],
+      ['§4 OPEN QUESTIONS', entries.filter(item => item.kind === 'questions' || item.state === 'unresolved')],
+    ];
+    for (const [heading, items] of sections) {
+      const section = el('section', 'v2-tui-ontology-section');
+      section.append(el('h3', 'v2-tui-rule', heading));
+      if (!items.length) section.append(el('div', 'v2-tui-muted', '—'));
+      for (const item of items) {
+        const name = item.name || item.label || item.id;
+        const description = item.description || item.summary || item.text || item.criterion || item.meaning || item.threshold || '—';
+        const summary = cell(description);
+        this._row(section, {
+          id: `${heading}:${item.id || name}`,
+          className: 'v2-tui-ontology-row',
+          cells: [mark(...ontologyMark(item)), cell(name), cell(item.unit || item.quality || item.severity || '—', 'v2-tui-muted'), summary],
+          enter: () => summary.classList.toggle('v2-tui-expanded'),
+          quote: `本体 · ${name}${item.id ? ` [${item.id}]` : ''}${description === '—' ? '' : ` · ${description}`}`,
+        });
       }
-      tbl.append(tb);
-      sec.append(tbl);
-      doc.append(sec);
+      ledger.append(section);
     }
-
-    // Defects / classification
-    const defects = content.defects || this.store.project.purposeScheme?.classificationSpec?.categories || [];
-    if (defects.length) {
-      const sec = el('section', 'v2-swiss-sec');
-      sec.append(el('h3', '', `03 缺陷分类与判定语义（${defects.length}）`));
-      const tbl = el('table', 'v2-table');
-      tbl.innerHTML = '<thead><tr><th>类别</th><th>品质</th><th>定义与依据</th></tr></thead>';
-      const tb = el('tbody');
-      for (const d of defects) {
-        const tr = el('tr');
-        tr.append(
-          el('td', 'v2-td-strong', d.label || d.name || d.id),
-          el('td', 'v2-td-mono', d.quality || d.severity || '—'),
-          el('td', '', d.description || d.criterion || d.meaning || '—'),
-        );
-        tb.append(tr);
-      }
-      tbl.append(tb);
-      sec.append(tbl);
-      doc.append(sec);
-    }
-
-    // Physical quantities
-    const quantities = content.quantities || [];
-    if (quantities.length) {
-      const sec = el('section', 'v2-swiss-sec');
-      sec.append(el('h3', '', `04 物理量测门槛（${quantities.length}）`));
-      const tbl = el('table', 'v2-table');
-      tbl.innerHTML = '<thead><tr><th>量测</th><th>单位</th><th>门槛 / 依据</th></tr></thead>';
-      const tb = el('tbody');
-      for (const q of quantities) {
-        const tr = el('tr');
-        tr.append(el('td', 'v2-td-strong', q.name || q.id), el('td', 'v2-td-mono', q.unit || 'px'), el('td', '', q.threshold || q.description || '—'));
-        tb.append(tr);
-      }
-      tbl.append(tb);
-      sec.append(tbl);
-      doc.append(sec);
-    }
-
-    // Unresolved / Questions
-    const entries = understandingEntries(content).filter(e => e.state === 'unresolved' || e.kind === 'questions');
-    if (entries.length) {
-      const sec = el('section', 'v2-swiss-sec');
-      sec.append(el('h3', '', `05 待决与未知（${entries.length}）`));
-      const tbl = el('table', 'v2-table');
-      tbl.innerHTML = '<thead><tr><th>事项</th><th>说明与待复核边界</th><th>状态</th></tr></thead>';
-      const tb = el('tbody');
-      for (const q of entries) {
-        const tr = el('tr');
-        tr.append(
-          el('td', 'v2-td-strong', q.name || q.label || q.id || '待决项'),
-          el('td', '', q.description || q.summary || q.text || '—'),
-          el('td', 'v2-td-mono v2-spec-warn', q.state || 'unresolved'),
-        );
-        tb.append(tr);
-      }
-      tbl.append(tb);
-      sec.append(tbl);
-      doc.append(sec);
-    }
-
-    if (!objects.length && !defects.length && !quantities.length) {
-      doc.append(el('div', 'v2-proj-empty', '当前项目尚未建立本体规格；可在右侧 Ghostty 终端使用 /define 与 Agent 共同整理。'));
-    }
-
-    this.body.append(doc);
   }
 
   _renderMatrix() {
-    const status = projectSchemeStatus(this.store.project, {offset: 0, limit: 200});
-    this.titleEl.textContent = '全图集实算矩阵与回归 · ⌘4';
-
-    const runBtn = el('button', 'v2-proj-btn v2-proj-btn-primary', '执行全图集回归 (/batch)');
-    runBtn.type = 'button';
-    runBtn.onclick = () => this.store.runInspection('dataset');
-    this.actionsEl.append(runBtn);
-
-    const wrap = el('div', 'v2-swiss-doc');
-    const reg = status.regression || {};
-    const exec = status.dataset?.execution || {};
-
-    const summary = el('div', 'v2-swiss-banner');
-    summary.innerHTML = `
-      <div><small>已处理</small><strong>${exec.processed ?? 0} / ${exec.total ?? (this.store.project.data.images || []).length}</strong></div>
-      <div><small>人工相符</small><strong>${reg.passed ?? 0}</strong></div>
-      <div><small>人工不符</small><strong>${reg.failed ?? 0}</strong></div>
-      <div><small>执行故障</small><strong>${exec.counts?.execution?.FAULT ?? 0}</strong></div>
-    `;
-    wrap.append(summary);
-
-    const rows = status.dataset?.rows || [];
-    if (!rows.length) {
-      wrap.append(el('div', 'v2-proj-empty', '尚无全图集实算记录；输入 /batch 或点击右上角执行回归。'));
-      this.body.append(wrap);
-      return;
+    const {project} = this.store;
+    const limit = 200;
+    const status = projectSchemeStatus(project, {limit});
+    const execution = status.dataset?.execution;
+    const rows = [...(status.dataset?.rows || [])];
+    for (let offset = limit; offset < (execution?.unitCount || 0); offset += limit) {
+      rows.push(...readDatasetExecution(project, execution.id, {offset, limit}).units);
     }
+    const images = new Map((project.data.images || []).map(image => [image.id, image]));
+    const categories = new Map((project.purposeScheme?.classificationSpec?.categories || []).map(category => [category.id, category.label || category.id]));
+    const records = rows.map((row, index) => {
+      const imageId = row.imageId || row.imageIds?.[0];
+      const image = images.get(imageId);
+      const name = image?.name || row.imageName || imageId || row.unitId || '—';
+      const categoryId = row.categoryId || row.result?.categoryId || row.classification?.categoryId || (typeof row.classification === 'string' ? row.classification : null);
+      const categoryIds = row.categoryIds || row.result?.categoryIds || row.classification?.categoryIds || (categoryId ? [categoryId] : []);
+      const regression = (typeof row.regression === 'string' ? row.regression : row.regression?.status) || 'UNLABELLED';
+      const outcome = row.execution === 'FAULT' || row.execution?.status === 'FAULT' || row.finalExit === 'FAULT' ? 'FAULT' : regression;
+      return {id: row.unitId || imageId || index, index, imageId, name, categoryIds, outcome};
+    });
+    const present = new Set(records.flatMap(record => record.categoryIds));
+    const filters = [['all', 'ALL'], ['mismatch', 'MISMATCH'], ['fault', 'FAULT'], ...[...present].map(id => [`category:${id}`, categories.get(id) || id])];
+    if (!filters.some(([id]) => id === this.matrixFilter)) this.matrixFilter = 'all';
+    const filterIndex = filters.findIndex(([id]) => id === this.matrixFilter);
+    const setFilter = id => {
+      this.matrixFilter = id;
+      this.body.scrollTop = 0;
+      this.render();
+      this.focus();
+    };
+    const faults = execution?.counts?.execution?.FAULT ?? records.filter(record => record.outcome === 'FAULT').length;
+    const processed = execution?.processed ?? rows.length;
+    const total = execution?.total ?? images.size;
+    this.titleEl.textContent = `MATRIX  ${processed}/${total}  │  MATCH ${status.regression?.passed ?? 0} · MISMATCH ${status.regression?.failed ?? 0} · FAULT ${faults}  │  FILTER: [${filters[filterIndex][1]}]${status.dataset?.status === 'STALE' ? '  │  STALE' : ''}`;
+    this._keys([
+      ['Enter', '跳转', () => this.rows[this.active]?.enter?.()],
+      ['q', '引用到终端', () => this._quote(this.rows[this.active]?.quote)],
+      ['f', '筛选', () => setFilter(filters[(filterIndex + 1) % filters.length][0])],
+      ['r', '全图集回归', () => this._command('/batch')],
+    ]);
 
-    const tbl = el('table', 'v2-table');
-    tbl.innerHTML = '<thead><tr><th>工件图像</th><th>实算分类</th><th>回归状态</th><th>操作</th></tr></thead>';
-    const tb = el('tbody');
-    const imgs = this.store.project.data.images || [];
-    const cats = this.store.project.purposeScheme?.classificationSpec?.categories || [];
-
-    for (const row of rows) {
-      const tr = el('tr');
-      const imgId = row.imageId || row.imageIds?.[0];
-      const img = imgs.find(i => i.id === imgId);
-      const name = img?.name || row.imageName || row.unitId || '—';
-      const catIds = row.categoryIds || row.result?.categoryIds || (row.classification ? [row.classification] : []);
-      const catText = catIds.map(id => cats.find(c => c.id === id)?.label || id).join('、') || '—';
-      const regState = typeof row.regression === 'string' ? row.regression : row.regression?.status || 'UNLABELLED';
-
-      const actCell = el('td');
-      const openBtn = el('button', 'v2-proj-btn', '检视');
-      openBtn.type = 'button';
-      openBtn.onclick = () => {
-        if (imgId) this.store.selectImage(imgId, {fromUser: true});
-        this.store.setProjection('stage');
-      };
-      const qBtn = el('button', 'v2-proj-btn', '引用');
-      qBtn.type = 'button';
-      qBtn.onclick = () => {
-        this.onQuoteToken?.(formatQuoteToken({kind: 'img', imageName: name, id: imgId}));
-        this.store.setProjection('stage');
-      };
-      actCell.append(openBtn, qBtn);
-
-      tr.append(
-        el('td', 'v2-td-strong', name),
-        el('td', '', catText),
-        el('td', `v2-td-mono v2-reg-${regState.toLowerCase()}`, regState),
-        actCell,
-      );
-      tb.append(tr);
+    const matrix = el('div', 'v2-tui-matrix');
+    const header = el('div', 'v2-tui-matrix-header');
+    const tabs = el('nav', 'v2-tui-filters');
+    tabs.setAttribute('aria-label', '矩阵筛选');
+    for (const [id, label] of filters) {
+      const tab = el('button', 'v2-tui-hint', id === this.matrixFilter ? `[${label}]` : label);
+      tab.type = 'button';
+      tab.setAttribute('aria-pressed', String(id === this.matrixFilter));
+      tab.onclick = () => setFilter(id);
+      tabs.append(tab);
     }
-    tbl.append(tb);
-    wrap.append(tbl);
-    this.body.append(wrap);
+    const columns = el('div', 'v2-tui-matrix-row v2-tui-matrix-columns');
+    columns.append(...['', '#', 'WORKPIECE', 'PREDICTION', 'STATUS'].map(label => cell(label)));
+    header.append(tabs, columns);
+    matrix.append(header);
+    for (const record of records) {
+      const {id, index, imageId, name, categoryIds, outcome} = record;
+      const filter = this.matrixFilter;
+      if (filter !== 'all' && filter !== outcome.toLowerCase() && !categoryIds.some(id => filter === `category:${id}`)) continue;
+      const tone = outcome === 'MATCH' ? 'ok' : ['FAULT', 'MISMATCH'].includes(outcome) ? 'error' : 'muted';
+      const result = cell(outcome);
+      result.dataset.tone = tone;
+      this._row(matrix, {
+        id,
+        className: 'v2-tui-matrix-row',
+        cells: [cell(String(index + 1), 'v2-tui-muted'), cell(name), cell(categoryIds.map(id => categories.get(id) || id).join('、') || '—'), result],
+        enter: imageId && (() => {
+          this.store.selectImage(imageId, {fromUser: true});
+          this._returnToStage();
+        }),
+        quote: imageId || name !== '—' ? formatQuoteToken({kind: 'img', imageName: name, id: imageId}) : null,
+      });
+    }
+    if (!this.rows.length) matrix.append(el('div', 'v2-tui-empty', records.length ? '此筛选无记录' : '尚无集算记录 · r 执行 /batch'));
+    this.body.append(matrix);
   }
 
   _renderHistory() {
-    const status = projectSchemeStatus(this.store.project);
-    this.titleEl.textContent = '验收状态与工作区维护 · ⌘5';
-
-    const compactBtn = el('button', 'v2-proj-btn', '清理孤儿资产并压缩 (/compact)');
-    compactBtn.type = 'button';
-    compactBtn.onclick = async () => {
-      const res = await this.store.executeSlashCommand('/compact');
-      this.store.emitChange('toast', {level: 'info', text: res.text});
-    };
-    this.actionsEl.append(compactBtn);
-
-    const wrap = el('div', 'v2-swiss-doc');
-    const grid = el('div', 'v2-swiss-banner');
-    grid.innerHTML = `
-      <div><small>交付状态</small><strong>${status.delivery?.label || status.label || '—'}</strong></div>
-      <div><small>方案指纹</small><strong>${(status.schemeFingerprint || '—').slice(0, 12)}</strong></div>
-      <div><small>编译状态</small><strong>${status.compilation?.status || '—'}</strong></div>
-      <div><small>发布</small><strong>${status.release?.label || '未发布'}</strong></div>
-    `;
-    wrap.append(grid);
-    wrap.append(el('p', 'v2-spec-text', `工作区路径：${this.store.projectPath || '尚未保存至磁盘（终端输入 /save）'}`));
-    this.body.append(wrap);
+    const status = projectSchemeStatus(this.store.project, {limit: 1});
+    this.titleEl.textContent = 'ACCEPTANCE  │  WORKSPACE';
+    this._keys([
+      ['s', '保存', () => this._command('/save')],
+      ['c', '压缩工作区', () => this._command('/compact')],
+      ['r', '全图集回归', () => this._command('/batch')],
+    ]);
+    const frame = el('dl', 'v2-tui-workspace');
+    for (const [label, value] of [
+      ['DELIVERY', status.delivery?.label || status.label || '—'],
+      ['SCHEME FP', status.schemeFingerprint || '—'],
+      ['COMPILATION', status.compilation?.status || '—'],
+      ['RELEASE', status.release?.label || '未发布'],
+      ['WORKSPACE', this.store.projectPath || '尚未保存'],
+      ['IMAGES', (this.store.project.data.images || []).length],
+    ]) {
+      frame.append(el('dt', '', label), el('dd', '', value));
+    }
+    this.body.append(frame);
   }
 }
 
-/**
- * ⌘K Command Palette — single keyboard-first launcher replacing all legacy top-bar CRUD buttons.
- */
 export class CommandPalette {
   constructor({store, onFocusTerminal, onOpenExternalGhostty, onToggleFilmstrip}) {
     this.store = store;
@@ -382,11 +583,28 @@ export class CommandPalette {
     this.backdrop.hidden = true;
 
     this.box = el('div', 'v2-palette');
+    this.box.setAttribute('role', 'dialog');
+    this.box.setAttribute('aria-label', '命令板');
+    this.box.setAttribute('aria-modal', 'true');
+    const prompt = el('label', 'v2-palette-prompt');
+    const prefix = el('span', '', '>');
+    prefix.setAttribute('aria-hidden', 'true');
     this.input = el('input', 'v2-palette-input');
-    this.input.type = 'text';
-    this.input.placeholder = '输入指令（/open, /new, /save, /run, /graph, /ontology）或图像名称…';
+    this.input.setAttribute('role', 'combobox');
+    this.input.setAttribute('aria-label', '指令或图像名称');
+    this.input.setAttribute('aria-controls', 'v2-palette-results');
+    this.input.setAttribute('aria-autocomplete', 'list');
+    this.input.setAttribute('aria-expanded', 'false');
+    this.input.autocomplete = 'off';
+    this.input.spellcheck = false;
+    this.input.placeholder = '指令或图像名称';
+    prompt.append(prefix, this.input);
     this.list = el('div', 'v2-palette-list');
-    this.box.append(this.input, this.list);
+    this.list.id = 'v2-palette-results';
+    this.list.setAttribute('role', 'listbox');
+    const footer = el('footer', 'v2-tui-footer');
+    keyHints(footer, [['↑/↓', '移动'], ['Enter', '执行', () => this._execute()], ['Esc', '返回', () => this.close()]]);
+    this.box.append(prompt, this.list, footer);
     this.backdrop.append(this.box);
 
     this.items = [];
@@ -394,30 +612,23 @@ export class CommandPalette {
 
     this.backdrop.onclick = e => { if (e.target === this.backdrop) this.close(); };
     this.input.oninput = () => this._refresh();
-    this.input.onkeydown = e => {
-      if (e.key === 'Escape') { e.preventDefault(); this.close(); return; }
-      if (e.key === 'ArrowDown') { e.preventDefault(); this.selectedIdx = (this.selectedIdx + 1) % Math.max(1, this.items.length); this._renderList(); return; }
-      if (e.key === 'ArrowUp') { e.preventDefault(); this.selectedIdx = (this.selectedIdx - 1 + Math.max(1, this.items.length)) % Math.max(1, this.items.length); this._renderList(); return; }
-      if (e.key === 'Enter') {
-        e.preventDefault();
-        const raw = this.input.value.trim();
-        if (raw.startsWith('/')) {
-          this.close();
-          this.store.executeSlashCommand(raw).then(r => this.store.emitChange('toast', {level: 'info', text: r?.text || '已执行'}));
-          return;
-        }
-        const hit = this.items[this.selectedIdx];
-        if (hit) {
-          this.close();
-          hit.run();
-        }
-      }
+    this.box.onkeydown = event => {
+      if (event.isComposing || this.store.activity.composition || event.metaKey || event.ctrlKey || event.altKey) return;
+      if (event.key === 'Escape') this.close();
+      else if (event.key === 'ArrowDown') this._select(this.selectedIdx + 1);
+      else if (event.key === 'ArrowUp') this._select(this.selectedIdx - 1);
+      else if (event.key === 'Enter' && event.target === this.input) this._execute();
+      else return;
+      event.preventDefault();
     };
   }
 
   open() {
+    if (this.isOpen()) return;
+    this.previousFocus = document.activeElement;
     this.backdrop.hidden = false;
     this.store.activity.pickerOpen = true;
+    this.input.setAttribute('aria-expanded', 'true');
     this.input.value = '';
     this.selectedIdx = 0;
     this._refresh();
@@ -427,6 +638,8 @@ export class CommandPalette {
   close() {
     this.backdrop.hidden = true;
     this.store.activity.pickerOpen = false;
+    this.input.setAttribute('aria-expanded', 'false');
+    this.previousFocus?.focus({preventScroll: true});
   }
 
   isOpen() {
@@ -468,17 +681,52 @@ export class CommandPalette {
     this.items = q ? all.filter(it => it.title.toLowerCase().includes(q) || it.hint.toLowerCase().includes(q)) : all.slice(0, 14);
     this.selectedIdx = 0;
     this._renderList();
+    this.list.scrollTop = 0;
   }
 
   _renderList() {
     this.list.replaceChildren();
-    this.items.forEach((it, idx) => {
-      const row = el('button', 'v2-palette-item');
-      row.type = 'button';
-      row.classList.toggle('is-selected', idx === this.selectedIdx);
-      row.append(el('span', '', it.title), el('kbd', '', it.hint));
-      row.onclick = () => { this.close(); it.run(); };
+    this.options = this.items.map((item, index) => {
+      const row = el('div', 'v2-palette-item');
+      row.id = `v2-palette-option-${index}`;
+      row.setAttribute('role', 'option');
+      row.setAttribute('aria-selected', 'false');
+      row.append(cursor(), cell(item.title), el('kbd', '', item.hint));
+      row.onclick = () => this._execute(item);
       this.list.append(row);
+      return row;
     });
+    if (!this.options.length) this.list.append(el('div', 'v2-tui-empty', '无匹配指令'));
+    this._select(0);
+  }
+
+  _select(index) {
+    const count = this.options.length;
+    if (!count) {
+      this.input.removeAttribute('aria-activedescendant');
+      return;
+    }
+    this.options[this.selectedIdx]?.setAttribute('aria-selected', 'false');
+    this.selectedIdx = (index + count) % count;
+    const row = this.options[this.selectedIdx];
+    row.setAttribute('aria-selected', 'true');
+    this.input.setAttribute('aria-activedescendant', row.id);
+    row.scrollIntoView({block: 'nearest'});
+  }
+
+  async _execute(clicked) {
+    const raw = this.input.value.trim();
+    const selected = clicked || this.items[this.selectedIdx];
+    const command = raw.toLowerCase().split(/\s+/, 1)[0];
+    const exact = raw.startsWith('/') && this._catalog().some(item => item.title.split(' ', 1)[0].toLowerCase() === command);
+    const runRaw = !clicked && raw.startsWith('/') && (exact || !selected || /\s/.test(raw));
+    if (!runRaw && !selected) return;
+    this.close();
+    try {
+      const result = await (runRaw ? this.store.executeSlashCommand(raw) : selected.run());
+      if (result?.text) this.store.emitChange('toast', {level: result.ok === false ? 'warn' : 'info', text: result.text});
+    } catch (error) {
+      this.store.emitChange('toast', {level: 'error', text: error.message});
+    }
   }
 }
