@@ -1,0 +1,1166 @@
+/**
+ * AgentCV v2 Precision Optical Vision Stage.
+ *
+ * - Default 1-Up full-bleed optical viewport (zero wasted empty output pane).
+ * - Non-destructive L0 -> L4 -> L3 -> L2 -> L1 canvas pipeline.
+ * - Direct L1 human drawing (R rect, P polygon, L line/measure, V select, Q quote to Ghostty).
+ * - L2 Agent turn-scoped overlays (100% active / 20% prev ghost / archived) + Adopt to L1.
+ * - L3 Algorithm vector_overlay (Emerald/Crimson) + L4 BLEND (45%) & CURTAIN (50% wipe).
+ * - SPLIT 2-Up comparison (only when 2 distinct subjects or unregistered warp) + PiP Loupe + Edge Locator.
+ * - Collapsible sample filmstrip (⌘B / CONTACT mode).
+ */
+
+import {formatQuoteToken} from './visual-ref-protocol.js';
+import {computeBounds} from './co-annotation-router.js';
+
+const COLOR = Object.freeze({
+  bg: '#090b0e',
+  l1Stroke: '#eab308',
+  l1Fill: 'rgba(234, 179, 8, 0.10)',
+  l2Stroke: '#38bdf8',
+  l2Fill: 'rgba(56, 189, 248, 0.09)',
+  l3Pass: '#34d399',
+  l3Fail: '#f87171',
+  l3Neutral: '#a78bfa',
+  crosshair: 'rgba(148, 163, 184, 0.28)',
+});
+
+function el(tag, cls, text) {
+  const n = document.createElement(tag);
+  if (cls) n.className = cls;
+  if (text !== undefined) n.textContent = text;
+  return n;
+}
+
+export class VisionStage {
+  constructor({store, onQuoteToken, onRequestFocusTerminal}) {
+    this.store = store;
+    this.onQuoteToken = onQuoteToken;
+    this.onRequestFocusTerminal = onRequestFocusTerminal;
+
+    this.root = el('section', 'v2-stage');
+    this.root.tabIndex = 0;
+    this.root.setAttribute('aria-label', '视觉仪器主画布');
+
+    this.canvasWrap = el('div', 'v2-canvas-wrap');
+    this.canvas = el('canvas', 'v2-canvas');
+    this.canvasWrap.append(this.canvas);
+
+    // Empty state reticle (zero CRUD buttons — CLI & drag-drop driven)
+    this.emptyState = el('div', 'v2-empty-stage');
+    this.emptyState.innerHTML = `
+      <div class="v2-reticle">
+        <div class="v2-reticle-mark"></div>
+        <p class="v2-reticle-title">拖入图像或 <code>.agentcv</code> 项目</p>
+        <p class="v2-reticle-sub">或在右侧 Ghostty 终端执行 <code>/open</code> · <code>/new</code> · <code>⌘K</code></p>
+      </div>
+    `;
+    this.canvasWrap.append(this.emptyState);
+
+    // Floating accessories (only mounted when active: Split badge, PiP Loupe, Offscreen Locator, Adopt pill)
+    this.overlayHud = el('div', 'v2-stage-hud');
+    this.canvasWrap.append(this.overlayHud);
+
+    // Collapsible sample filmstrip (hidden by default unless ⌘B or CONTACT mode)
+    this.filmstrip = el('div', 'v2-filmstrip');
+    this.filmstrip.hidden = true;
+    this.filmstripVisible = false;
+
+    // 24px optical telemetry hairline
+    this.telemetry = el('footer', 'v2-telemetry');
+    this.root.append(this.canvasWrap, this.filmstrip, this.telemetry);
+
+    this.ctx = this.canvas.getContext('2d');
+    this.camera = {x: 0, y: 0, scale: 1, fitted: true};
+    this.rightCamera = {x: 0, y: 0, scale: 1, fitted: true};
+    this.tool = 'select'; // 'select' | 'rect' | 'polygon' | 'line'
+    this.selectedMarkId = null;
+    this.selectedAgentShape = null;
+    this.hoverHighlight = null; // transient hover preview from Ghostty link
+    this.draft = null;
+    this.panDrag = null;
+    this.curtainDrag = false;
+    this.spaceDown = false;
+    this.cursorSource = null;
+    this.cursorSample = null;
+    this.primaryFrame = null;
+    this.rightFrame = null;
+    this.rasterBitmap = null;
+    this.pixelProbeCanvas = document.createElement('canvas');
+    this.pixelProbeCtx = this.pixelProbeCanvas.getContext('2d', {willReadFrequently: true});
+
+    this._buildTelemetry();
+    this._bindEvents();
+    this._bindStore();
+    this._resizeObserver = new ResizeObserver(() => this.resizeAndPaint());
+    this._resizeObserver.observe(this.canvasWrap);
+  }
+
+  _buildTelemetry() {
+    this.coordEl = el('span', 'v2-tel-mono', '—, — px');
+    this.pixelEl = el('span', 'v2-tel-mono v2-tel-dim', '—');
+    this.zoomEl = el('span', 'v2-tel-mono', '100%');
+
+    const leftGroup = el('div', 'v2-tel-group');
+    leftGroup.append(this.coordEl, this.pixelEl, this.zoomEl);
+
+    const toolGroup = el('div', 'v2-tel-group');
+    this.toolButtons = {};
+    for (const [id, label, key] of [['select', '选', 'V'], ['rect', '框', 'R'], ['polygon', '多边', 'P'], ['line', '测', 'L']]) {
+      const b = el('button', 'v2-tel-btn', `${key} ${label}`);
+      b.type = 'button';
+      b.dataset.tool = id;
+      b.onclick = () => this.setTool(id);
+      this.toolButtons[id] = b;
+      toolGroup.append(b);
+    }
+
+    const layerGroup = el('div', 'v2-tel-group');
+    this.layerButtons = {};
+    for (const [id, key, title] of [['L1', '1', '人类标注'], ['L2', '2', 'Agent 叠层'], ['L3', '3', '算法实算'], ['L4', '4', '派生栅格']]) {
+      const b = el('button', 'v2-tel-btn v2-layer-btn', `${id}`);
+      b.type = 'button';
+      b.title = `${title}（快捷键 ${key}）`;
+      b.dataset.layer = id;
+      b.onclick = () => this.toggleLayer(id);
+      this.layerButtons[id] = b;
+      layerGroup.append(b);
+    }
+
+    const rightGroup = el('div', 'v2-tel-group');
+    this.quoteBtn = el('button', 'v2-tel-btn v2-tel-accent', 'Q 引用到终端');
+    this.quoteBtn.type = 'button';
+    this.quoteBtn.hidden = true;
+    this.quoteBtn.onclick = () => this.quoteSelectedOrImage();
+
+    this.pinBtn = el('button', 'v2-tel-btn', 'Pin');
+    this.pinBtn.type = 'button';
+    this.pinBtn.title = '锁定当前视口基准图（跳转新图时自动开新标签）';
+    this.pinBtn.onclick = () => {
+      this.store.pinned = !this.store.pinned;
+      this.store.emitChange('pin-changed', {pinned: this.store.pinned});
+      this._syncTelemetryButtons();
+    };
+
+    const fitBtn = el('button', 'v2-tel-btn', 'F');
+    fitBtn.type = 'button';
+    fitBtn.title = '适屏 (F)';
+    fitBtn.onclick = () => this.fit();
+
+    const actualBtn = el('button', 'v2-tel-btn', '1:1');
+    actualBtn.type = 'button';
+    actualBtn.title = '原像素 1:1 (0)';
+    actualBtn.onclick = () => this.zoomActual();
+
+    const stripBtn = el('button', 'v2-tel-btn', '图集');
+    stripBtn.type = 'button';
+    stripBtn.title = '显隐样本胶片条 (⌘B)';
+    stripBtn.onclick = () => this.toggleFilmstrip();
+
+    rightGroup.append(this.quoteBtn, this.pinBtn, fitBtn, actualBtn, stripBtn);
+    this.telemetry.append(leftGroup, toolGroup, layerGroup, rightGroup);
+    this._syncTelemetryButtons();
+  }
+
+  _syncTelemetryButtons() {
+    for (const [id, b] of Object.entries(this.toolButtons)) {
+      b.classList.toggle('is-active', this.tool === id);
+    }
+    for (const [id, b] of Object.entries(this.layerButtons)) {
+      b.classList.toggle('is-active', Boolean(this.store.layerVisibility[id]));
+    }
+    this.pinBtn.classList.toggle('is-active', Boolean(this.store.pinned));
+    const img = this.store.activeImage();
+    this.quoteBtn.hidden = !img;
+    if (this.selectedMarkId && img) {
+      const m = this.store.getHumanMarks(img.id).find(x => x.id === this.selectedMarkId);
+      this.quoteBtn.textContent = m ? `Q 引用 #${m.number}` : 'Q 引用原图';
+    } else {
+      this.quoteBtn.textContent = 'Q 引用原图';
+    }
+  }
+
+  _bindStore() {
+    const refresh = () => {
+      this._syncMedia().then(() => {
+        this._renderFilmstrip();
+        this._syncTelemetryButtons();
+        this._renderHud();
+        this.paint();
+      });
+    };
+    this.store.addEventListener('project-loaded', () => {
+      this.camera.fitted = true;
+      this.selectedMarkId = null;
+      this.selectedAgentShape = null;
+      refresh();
+    });
+    this.store.addEventListener('image-selected', () => {
+      this.camera.fitted = true;
+      this.selectedMarkId = null;
+      this.selectedAgentShape = null;
+      refresh();
+    });
+    this.store.addEventListener('marks-changed', () => {
+      this._syncTelemetryButtons();
+      this._renderHud();
+      this.paint();
+    });
+    this.store.addEventListener('presentation-applied', e => {
+      const d = e.detail?.decision;
+      if (d?.camera === 'FIT_TARGET' && d.targetBounds) {
+        this.focusSourceBounds(d.targetBounds);
+      }
+      if (this.store.layout.contactIds?.length) {
+        this.filmstripVisible = true;
+      }
+      refresh();
+    });
+    this.store.addEventListener('run-completed', refresh);
+  }
+
+  async _syncMedia() {
+    const img = this.store.activeImage();
+    this.emptyState.hidden = Boolean(img);
+    if (!img) {
+      this.primaryFrame = null;
+      this.rightFrame = null;
+      this.rasterBitmap = null;
+      return;
+    }
+    try {
+      this.primaryFrame = await this.store.loadImageBitmap(img);
+      if (this.primaryFrame?.bitmap) {
+        this.pixelProbeCanvas.width = this.primaryFrame.width;
+        this.pixelProbeCanvas.height = this.primaryFrame.height;
+        this.pixelProbeCtx.drawImage(this.primaryFrame.bitmap, 0, 0);
+      }
+    } catch {
+      this.primaryFrame = null;
+    }
+
+    if (this.store.layout.mode === 'SPLIT' && this.store.layout.rightImageId) {
+      const rImg = this.store.findImage(this.store.layout.rightImageId);
+      this.rightFrame = rImg ? await this.store.loadImageBitmap(rImg).catch(() => null) : null;
+    } else {
+      this.rightFrame = null;
+    }
+
+    if ((this.store.layout.mode === 'BLEND' || this.store.layout.mode === 'CURTAIN') && this.store.layout.raster?.dataURL) {
+      const im = new Image();
+      im.src = this.store.layout.raster.dataURL;
+      await new Promise(resolve => { im.onload = resolve; im.onerror = resolve; });
+      this.rasterBitmap = im.naturalWidth ? im : null;
+    } else {
+      this.rasterBitmap = null;
+    }
+
+    if (this.camera.fitted) this.fit(false);
+  }
+
+  setTool(tool) {
+    this.tool = tool;
+    this.draft = null;
+    this.store.activity.geometryDraft = false;
+    this._syncTelemetryButtons();
+    this.canvas.style.cursor = tool === 'select' ? 'default' : 'crosshair';
+    this.paint();
+  }
+
+  toggleLayer(layerId) {
+    this.store.layerVisibility[layerId] = !this.store.layerVisibility[layerId];
+    this._syncTelemetryButtons();
+    this.paint();
+  }
+
+  toggleFilmstrip(force) {
+    this.filmstripVisible = typeof force === 'boolean' ? force : !this.filmstripVisible;
+    this._renderFilmstrip();
+    this.resizeAndPaint();
+  }
+
+  setHoverHighlight(spec) {
+    this.hoverHighlight = spec;
+    this.paint();
+  }
+
+  quoteSelectedOrImage() {
+    const img = this.store.activeImage();
+    if (!img) return;
+    const marks = this.store.getHumanMarks(img.id);
+    const sel = marks.find(m => m.id === this.selectedMarkId);
+    const token = sel
+      ? formatQuoteToken({kind: 'roi', imageName: img.name, number: sel.number})
+      : formatQuoteToken({kind: 'img', imageName: img.name, id: img.id});
+    this.store.stampOrigin();
+    this.onQuoteToken?.(token);
+  }
+
+  _paneBox(which = 'left') {
+    const w = this.canvas.clientWidth || 1;
+    const h = this.canvas.clientHeight || 1;
+    if (this.store.layout.mode !== 'SPLIT') return {x: 0, y: 0, w, h};
+    const splitX = Math.round(w * (this.store.layout.divider ?? 0.5));
+    return which === 'left' ? {x: 0, y: 0, w: splitX, h} : {x: splitX + 1, y: 0, w: Math.max(1, w - splitX - 1), h};
+  }
+
+  fit(repaint = true) {
+    const frame = this.primaryFrame;
+    if (!frame) return;
+    const box = this._paneBox('left');
+    const pad = 28;
+    const scale = Math.min((box.w - pad * 2) / Math.max(1, frame.width), (box.h - pad * 2) / Math.max(1, frame.height));
+    this.camera = {
+      scale: Math.max(0.05, Math.min(32, scale)),
+      x: box.w / 2 - (frame.width * scale) / 2,
+      y: box.h / 2 - (frame.height * scale) / 2,
+      fitted: true,
+    };
+    if (this.rightFrame) {
+      const rbox = this._paneBox('right');
+      const rscale = Math.min((rbox.w - pad * 2) / Math.max(1, this.rightFrame.width), (rbox.h - pad * 2) / Math.max(1, this.rightFrame.height));
+      this.rightCamera = {
+        scale: Math.max(0.05, Math.min(32, rscale)),
+        x: rbox.w / 2 - (this.rightFrame.width * rscale) / 2,
+        y: rbox.h / 2 - (this.rightFrame.height * rscale) / 2,
+        fitted: true,
+      };
+    }
+    this._publishViewportMetrics();
+    if (repaint) this.paint();
+  }
+
+  zoomActual() {
+    const frame = this.primaryFrame;
+    if (!frame) return;
+    const box = this._paneBox('left');
+    this.camera = {
+      scale: 1,
+      x: box.w / 2 - frame.width / 2,
+      y: box.h / 2 - frame.height / 2,
+      fitted: false,
+    };
+    this._publishViewportMetrics();
+    this.paint();
+  }
+
+  focusSourceBounds(bounds) {
+    const frame = this.primaryFrame;
+    if (!frame || !bounds) return;
+    const box = this._paneBox('left');
+    const targetW = Math.max(8, bounds.width || (bounds.maxX - bounds.minX));
+    const targetH = Math.max(8, bounds.height || (bounds.maxY - bounds.minY));
+    const scale = Math.max(0.1, Math.min(16, Math.min((box.w * 0.7) / targetW, (box.h * 0.7) / targetH)));
+    const cx = bounds.cx ?? (bounds.minX + bounds.maxX) / 2;
+    const cy = bounds.cy ?? (bounds.minY + bounds.maxY) / 2;
+    this.camera = {
+      scale,
+      x: box.w / 2 - cx * scale,
+      y: box.h / 2 - cy * scale,
+      fitted: false,
+    };
+    this._publishViewportMetrics();
+    this.paint();
+  }
+
+  screenToSource(sx, sy) {
+    return {
+      x: (sx - this.camera.x) / this.camera.scale,
+      y: (sy - this.camera.y) / this.camera.scale,
+    };
+  }
+
+  sourceToScreen(ix, iy, cam = this.camera, offsetX = 0) {
+    return {
+      x: offsetX + cam.x + ix * cam.scale,
+      y: cam.y + iy * cam.scale,
+    };
+  }
+
+  _publishViewportMetrics() {
+    const box = this._paneBox('left');
+    const tl = this.screenToSource(0, 0);
+    const br = this.screenToSource(box.w, box.h);
+    this.store.viewportMetrics = {
+      visibleSourceRect: {minX: tl.x, minY: tl.y, maxX: br.x, maxY: br.y},
+      cameraScale: this.camera.scale,
+      paneWidth: box.w,
+      paneHeight: box.h,
+    };
+    this.zoomEl.textContent = `${Math.round(this.camera.scale * 100)}%`;
+  }
+
+  resizeAndPaint() {
+    const dpr = Math.min(3, window.devicePixelRatio || 1);
+    const w = Math.max(1, this.canvasWrap.clientWidth);
+    const h = Math.max(1, this.canvasWrap.clientHeight);
+    if (this.canvas.width !== Math.round(w * dpr) || this.canvas.height !== Math.round(h * dpr)) {
+      this.canvas.width = Math.round(w * dpr);
+      this.canvas.height = Math.round(h * dpr);
+    }
+    if (this.camera.fitted && this.primaryFrame) this.fit(false);
+    this._publishViewportMetrics();
+    this.paint();
+  }
+
+  _bindEvents() {
+    // Drag-and-drop images or .agentcv.json directly onto Vision Stage
+    this.canvasWrap.addEventListener('dragover', e => {
+      e.preventDefault();
+      this.canvasWrap.classList.add('is-dragover');
+    });
+    this.canvasWrap.addEventListener('dragleave', () => this.canvasWrap.classList.remove('is-dragover'));
+    this.canvasWrap.addEventListener('drop', async e => {
+      e.preventDefault();
+      this.canvasWrap.classList.remove('is-dragover');
+      const files = Array.from(e.dataTransfer?.files || []);
+      const jsonFile = files.find(f => f.name.endsWith('.json'));
+      if (jsonFile) {
+        try {
+          const parsed = JSON.parse(await jsonFile.text());
+          await this.store._applyLoadedProject(parsed, jsonFile.path || jsonFile.name);
+        } catch (err) {
+          this.store.emitChange('toast', {level: 'error', text: `读取项目失败：${err.message}`});
+        }
+        return;
+      }
+      if (files.length) {
+        const res = await this.store.importLocalFiles(files);
+        this.store.emitChange('toast', {level: 'info', text: res.text});
+      }
+    });
+
+    // Wheel zoom around cursor
+    this.canvas.addEventListener('wheel', e => {
+      if (!this.primaryFrame) return;
+      e.preventDefault();
+      const rect = this.canvas.getBoundingClientRect();
+      const sx = e.clientX - rect.left;
+      const sy = e.clientY - rect.top;
+      const before = this.screenToSource(sx, sy);
+      const factor = Math.exp(-e.deltaY * 0.0018);
+      const nextScale = Math.max(0.05, Math.min(32, this.camera.scale * factor));
+      this.camera.scale = nextScale;
+      this.camera.x = sx - before.x * nextScale;
+      this.camera.y = sy - before.y * nextScale;
+      this.camera.fitted = false;
+      this.store.navEpoch++;
+      this._publishViewportMetrics();
+      this.paint();
+    }, {passive: false});
+
+    this.canvas.addEventListener('pointerdown', e => {
+      this.root.focus();
+      if (!this.primaryFrame) return;
+      const rect = this.canvas.getBoundingClientRect();
+      const sx = e.clientX - rect.left;
+      const sy = e.clientY - rect.top;
+
+      // Curtain / Split divider drag
+      if (this.store.layout.mode === 'CURTAIN' || this.store.layout.mode === 'SPLIT') {
+        const divX = rect.width * (this.store.layout.divider ?? 0.5);
+        if (Math.abs(sx - divX) <= 10) {
+          this.curtainDrag = true;
+          this.store.activity.pointerCapture = true;
+          this.canvas.setPointerCapture?.(e.pointerId);
+          return;
+        }
+      }
+
+      // Panning (middle button or Space+drag or right-drag)
+      if (e.button === 1 || e.button === 2 || (e.button === 0 && this.spaceDown)) {
+        this.panDrag = {sx, sy, cx: this.camera.x, cy: this.camera.y};
+        this.store.activity.pointerCapture = true;
+        this.canvas.setPointerCapture?.(e.pointerId);
+        return;
+      }
+
+      if (e.button !== 0) return;
+      const pt = this.screenToSource(sx, sy);
+      const clamped = {
+        x: Math.max(0, Math.min(this.primaryFrame.width, pt.x)),
+        y: Math.max(0, Math.min(this.primaryFrame.height, pt.y)),
+      };
+
+      if (this.tool === 'rect') {
+        this.draft = {kind: 'rect', start: clamped, end: clamped};
+        this.store.activity.geometryDraft = true;
+        this.store.activity.pointerCapture = true;
+        this.canvas.setPointerCapture?.(e.pointerId);
+        this.paint();
+        return;
+      }
+
+      if (this.tool === 'line') {
+        this.draft = {kind: 'measure', start: clamped, end: clamped};
+        this.store.activity.geometryDraft = true;
+        this.store.activity.pointerCapture = true;
+        this.canvas.setPointerCapture?.(e.pointerId);
+        this.paint();
+        return;
+      }
+
+      if (this.tool === 'polygon') {
+        if (!this.draft || this.draft.kind !== 'polygon') {
+          this.draft = {kind: 'polygon', vertices: [clamped], cursor: clamped};
+          this.store.activity.geometryDraft = true;
+        } else {
+          // Close polygon if clicking near first vertex
+          const first = this.draft.vertices[0];
+          if (this.draft.vertices.length >= 3 && Math.hypot((clamped.x - first.x) * this.camera.scale, (clamped.y - first.y) * this.camera.scale) < 12) {
+            this._commitPolygonDraft();
+          } else {
+            this.draft.vertices.push(clamped);
+          }
+        }
+        this.paint();
+        return;
+      }
+
+      // Select tool: hit-test L1 human marks, then L2 agent marks, otherwise drag-pan
+      const img = this.store.activeImage();
+      if (img) {
+        const hitMark = this._hitTestHumanMark(img.id, clamped);
+        if (hitMark) {
+          this.selectedMarkId = hitMark.id;
+          this.selectedAgentShape = null;
+          this._syncTelemetryButtons();
+          this._renderHud();
+          this.paint();
+          return;
+        }
+        const hitAgent = this._hitTestAgentShape(img.id, clamped);
+        if (hitAgent) {
+          this.selectedAgentShape = hitAgent;
+          this.selectedMarkId = null;
+          this._syncTelemetryButtons();
+          this._renderHud();
+          this.paint();
+          return;
+        }
+      }
+
+      this.selectedMarkId = null;
+      this.selectedAgentShape = null;
+      this._syncTelemetryButtons();
+      this._renderHud();
+      this.panDrag = {sx, sy, cx: this.camera.x, cy: this.camera.y};
+      this.store.activity.pointerCapture = true;
+      this.canvas.setPointerCapture?.(e.pointerId);
+      this.paint();
+    });
+
+    this.canvas.addEventListener('pointermove', e => {
+      if (!this.primaryFrame) return;
+      const rect = this.canvas.getBoundingClientRect();
+      const sx = e.clientX - rect.left;
+      const sy = e.clientY - rect.top;
+
+      if (this.curtainDrag) {
+        this.store.layout.divider = Math.max(0.05, Math.min(0.95, sx / Math.max(1, rect.width)));
+        this.paint();
+        return;
+      }
+
+      if (this.panDrag) {
+        this.camera.x = this.panDrag.cx + (sx - this.panDrag.sx);
+        this.camera.y = this.panDrag.cy + (sy - this.panDrag.sy);
+        this.camera.fitted = false;
+        this._publishViewportMetrics();
+        this.paint();
+        return;
+      }
+
+      const pt = this.screenToSource(sx, sy);
+      const clamped = {
+        x: Math.max(0, Math.min(this.primaryFrame.width, pt.x)),
+        y: Math.max(0, Math.min(this.primaryFrame.height, pt.y)),
+      };
+      this._updateCursorProbe(clamped);
+
+      if (this.draft) {
+        if (this.draft.kind === 'polygon') this.draft.cursor = clamped;
+        else this.draft.end = clamped;
+        this.paint();
+      }
+    });
+
+    this.canvas.addEventListener('pointerup', () => {
+      this.curtainDrag = false;
+      this.panDrag = null;
+      this.store.activity.pointerCapture = false;
+      if (this.draft && (this.draft.kind === 'rect' || this.draft.kind === 'measure')) {
+        const img = this.store.activeImage();
+        if (img) {
+          if (this.draft.kind === 'rect') {
+            const minX = Math.min(this.draft.start.x, this.draft.end.x);
+            const minY = Math.min(this.draft.start.y, this.draft.end.y);
+            const maxX = Math.max(this.draft.start.x, this.draft.end.x);
+            const maxY = Math.max(this.draft.start.y, this.draft.end.y);
+            if (maxX - minX >= 2 && maxY - minY >= 2) {
+              const mark = this.store.addHumanMark(img.id, {kind: 'rect', min: {x: minX, y: minY}, max: {x: maxX, y: maxY}});
+              this.selectedMarkId = mark?.id || null;
+              this.setTool('select');
+            }
+          } else if (this.draft.kind === 'measure') {
+            if (Math.hypot(this.draft.end.x - this.draft.start.x, this.draft.end.y - this.draft.start.y) >= 2) {
+              const mark = this.store.addHumanMark(img.id, {kind: 'measure', ends: [this.draft.start, this.draft.end]});
+              this.selectedMarkId = mark?.id || null;
+              this.setTool('select');
+            }
+          }
+        }
+        this.draft = null;
+        this.store.activity.geometryDraft = false;
+        this._syncTelemetryButtons();
+        this._renderHud();
+        this.paint();
+      }
+    });
+
+    this.canvas.addEventListener('dblclick', () => {
+      if (this.draft?.kind === 'polygon' && this.draft.vertices.length >= 3) {
+        this._commitPolygonDraft();
+      }
+    });
+
+    this.canvas.addEventListener('contextmenu', e => e.preventDefault());
+  }
+
+  _commitPolygonDraft() {
+    const img = this.store.activeImage();
+    if (!img || !this.draft || this.draft.vertices.length < 3) return;
+    const mark = this.store.addHumanMark(img.id, {kind: 'polygon', vertices: [...this.draft.vertices]});
+    this.selectedMarkId = mark?.id || null;
+    this.draft = null;
+    this.store.activity.geometryDraft = false;
+    this.setTool('select');
+  }
+
+  _updateCursorProbe(pt) {
+    this.cursorSource = pt;
+    const ix = Math.floor(pt.x);
+    const iy = Math.floor(pt.y);
+    this.coordEl.textContent = `${ix}, ${iy} px`;
+    if (this.primaryFrame && ix >= 0 && iy >= 0 && ix < this.primaryFrame.width && iy < this.primaryFrame.height) {
+      try {
+        const d = this.pixelProbeCtx.getImageData(ix, iy, 1, 1).data;
+        this.pixelEl.textContent = d[0] === d[1] && d[1] === d[2] ? `Gray ${d[0]}` : `RGB ${d[0]},${d[1]},${d[2]}`;
+      } catch {
+        this.pixelEl.textContent = '—';
+      }
+    }
+  }
+
+  _hitTestHumanMark(imageId, pt) {
+    const marks = this.store.getHumanMarks(imageId);
+    for (let i = marks.length - 1; i >= 0; i--) {
+      const b = computeBounds([marks[i]]);
+      if (!b) continue;
+      const pad = 8 / Math.max(0.1, this.camera.scale);
+      if (pt.x >= b.minX - pad && pt.x <= b.maxX + pad && pt.y >= b.minY - pad && pt.y <= b.maxY + pad) {
+        return marks[i];
+      }
+    }
+    return null;
+  }
+
+  _hitTestAgentShape(imageId, pt) {
+    if (!this.store.layerVisibility.L2) return null;
+    const turns = this.store.getVisibleAgentTurns(imageId);
+    for (const {turn, visibility} of turns) {
+      if (!visibility.interactive) continue;
+      for (const s of turn.shapes || []) {
+        const b = computeBounds([s]);
+        if (!b) continue;
+        const pad = 8 / Math.max(0.1, this.camera.scale);
+        if (pt.x >= b.minX - pad && pt.x <= b.maxX + pad && pt.y >= b.minY - pad && pt.y <= b.maxY + pad) {
+          return {turnId: turn.turnId, shape: s};
+        }
+      }
+    }
+    return null;
+  }
+
+  /**
+   * Keyboard handler ONLY invoked when STAGE owns focus (zero leakage into Ghostty PTY).
+   */
+  handleStageKeydown(e) {
+    if (e.metaKey || e.ctrlKey || e.altKey) {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'z') {
+        e.preventDefault();
+        if (e.shiftKey) this.store.redo();
+        else this.store.undo();
+        return true;
+      }
+      return false;
+    }
+    const k = e.key.toLowerCase();
+    if (k === ' ') {
+      this.spaceDown = true;
+      this.canvas.style.cursor = 'grab';
+      e.preventDefault();
+      return true;
+    }
+    if (k === 'r') { this.setTool('rect'); e.preventDefault(); return true; }
+    if (k === 'p') { this.setTool('polygon'); e.preventDefault(); return true; }
+    if (k === 'l') { this.setTool('line'); e.preventDefault(); return true; }
+    if (k === 'v') { this.setTool('select'); e.preventDefault(); return true; }
+    if (k === 'f') { this.fit(); e.preventDefault(); return true; }
+    if (k === '0') { this.zoomActual(); e.preventDefault(); return true; }
+    if (k === '1') { this.toggleLayer('L1'); e.preventDefault(); return true; }
+    if (k === '2') { this.toggleLayer('L2'); e.preventDefault(); return true; }
+    if (k === '3') { this.toggleLayer('L3'); e.preventDefault(); return true; }
+    if (k === '4') { this.toggleLayer('L4'); e.preventDefault(); return true; }
+    if (k === 'q') { this.quoteSelectedOrImage(); e.preventDefault(); return true; }
+    if (k === '[') { this.store.stepImage(-1); e.preventDefault(); return true; }
+    if (k === ']') { this.store.stepImage(1); e.preventDefault(); return true; }
+    if (k === 'w' && this.store.layout.mode === 'CURTAIN') {
+      this.store.layout.divider = this.store.layout.divider > 0.6 ? 0.5 : 0.75;
+      this.paint();
+      e.preventDefault();
+      return true;
+    }
+    if ((k === 'backspace' || k === 'delete') && this.selectedMarkId) {
+      const img = this.store.activeImage();
+      if (img) {
+        this.store.deleteHumanMark(img.id, this.selectedMarkId);
+        this.selectedMarkId = null;
+        this._syncTelemetryButtons();
+        this._renderHud();
+        this.paint();
+      }
+      e.preventDefault();
+      return true;
+    }
+    if (k === 'escape') {
+      if (this.draft) {
+        this.draft = null;
+        this.store.activity.geometryDraft = false;
+        this.paint();
+        return true;
+      }
+      if (this.store.exitComparison()) return true;
+      if (this.selectedMarkId || this.selectedAgentShape) {
+        this.selectedMarkId = null;
+        this.selectedAgentShape = null;
+        this._syncTelemetryButtons();
+        this._renderHud();
+        this.paint();
+        return true;
+      }
+      return false;
+    }
+    if (k === 'enter') {
+      if (this.draft?.kind === 'polygon' && this.draft.vertices.length >= 3) {
+        this._commitPolygonDraft();
+        e.preventDefault();
+        return true;
+      }
+      // Idle Enter on stage jumps seamlessly into Ghostty terminal
+      this.onRequestFocusTerminal?.();
+      e.preventDefault();
+      return true;
+    }
+    return false;
+  }
+
+  handleStageKeyup(e) {
+    if (e.key === ' ') {
+      this.spaceDown = false;
+      this.canvas.style.cursor = this.tool === 'select' ? 'default' : 'crosshair';
+    }
+  }
+
+  _renderHud() {
+    this.overlayHud.replaceChildren();
+    const img = this.store.activeImage();
+
+    // Comparison exit pill (SPLIT / CURTAIN / BLEND)
+    if (this.store.layout.mode !== 'IN_PLACE') {
+      const modeLabel = this.store.layout.mode === 'SPLIT'
+        ? `双栏对照${this.store.layout.syncCameras ? ' · 同步' : ' · 独立相机'}`
+        : this.store.layout.mode === 'CURTAIN' ? '卷帘对照 (W)' : `掩膜融合 (${Math.round((this.store.layout.opacity ?? 0.45) * 100)}%)`;
+      const pill = el('div', 'v2-hud-pill');
+      pill.append(el('span', '', modeLabel));
+      const close = el('button', 'v2-hud-btn', 'Esc 退出');
+      close.type = 'button';
+      close.onclick = () => this.store.exitComparison();
+      pill.append(close);
+      this.overlayHud.append(pill);
+    }
+
+    // Selected Agent L2 shape -> 1-click Adopt to L1 (non-destructive promotion)
+    if (this.selectedAgentShape && img) {
+      const pill = el('div', 'v2-hud-pill v2-hud-cyan');
+      pill.append(el('span', '', `Agent 叠层 ${this.selectedAgentShape.shape.label} (${this.selectedAgentShape.turnId})`));
+      const adopt = el('button', 'v2-hud-btn', '采纳为 L1 标注');
+      adopt.type = 'button';
+      adopt.onclick = () => {
+        const m = this.store.adoptAgentShapeToL1(img.id, this.selectedAgentShape.shape);
+        this.selectedAgentShape = null;
+        this.selectedMarkId = m?.id || null;
+        this._syncTelemetryButtons();
+        this._renderHud();
+        this.paint();
+      };
+      const quote = el('button', 'v2-hud-btn', '引用');
+      quote.type = 'button';
+      quote.onclick = () => this.onQuoteToken?.(`[roi:${img.name}#${this.selectedAgentShape.shape.id}]`);
+      pill.append(adopt, quote);
+      this.overlayHud.append(pill);
+    }
+
+    // Offscreen directional locator chip (Rule 7)
+    if (this.store.accessory?.kind === 'LOCATOR') {
+      const edge = this.store.accessory.edge || 'right';
+      const arrow = {left: '←', right: '→', top: '↑', bottom: '↓'}[edge] || '↗';
+      const loc = el('button', `v2-locator v2-locator-${edge}`, `${arrow} 视野外新标注 · 聚焦`);
+      loc.type = 'button';
+      loc.onclick = () => {
+        this.focusSourceBounds(this.store.accessory.targetBounds);
+        this.store.accessory = {kind: 'NONE'};
+        this._renderHud();
+      };
+      this.overlayHud.append(loc);
+    }
+  }
+
+  _renderFilmstrip() {
+    const imgs = this.store.project.data?.images || [];
+    const filterIds = this.store.layout.contactIds;
+    const shown = filterIds?.length ? imgs.filter(i => filterIds.includes(i.id)) : imgs;
+    this.filmstrip.hidden = !this.filmstripVisible || !shown.length;
+    if (this.filmstrip.hidden) return;
+    this.filmstrip.replaceChildren();
+    const activeId = this.store.activeImage()?.id;
+
+    if (filterIds?.length) {
+      const tag = el('button', 'v2-strip-filter', `已过滤 ${shown.length} 张 · ×`);
+      tag.type = 'button';
+      tag.onclick = () => {
+        this.store.layout.contactIds = null;
+        this._renderFilmstrip();
+      };
+      this.filmstrip.append(tag);
+    }
+
+    for (const item of shown) {
+      const btn = el('button', 'v2-strip-item');
+      btn.type = 'button';
+      btn.classList.toggle('is-active', item.id === activeId);
+      btn.title = item.name;
+      const marks = this.store.getHumanMarks(item.id).length;
+      const turns = (this.store.agentTurns.get(item.id) || []).length;
+      btn.append(el('span', 'v2-strip-name', item.name));
+      if (marks || turns) {
+        btn.append(el('span', 'v2-strip-meta', `${marks ? `#${marks}` : ''}${marks && turns ? ' ' : ''}${turns ? `a${turns}` : ''}`));
+      }
+      btn.onclick = () => this.store.selectImage(item.id, {fromUser: true});
+      this.filmstrip.append(btn);
+    }
+  }
+
+  paint() {
+    const ctx = this.ctx;
+    const dpr = Math.min(3, window.devicePixelRatio || 1);
+    const w = this.canvas.width / dpr;
+    const h = this.canvas.height / dpr;
+    ctx.save();
+    ctx.scale(dpr, dpr);
+    ctx.fillStyle = COLOR.bg;
+    ctx.fillRect(0, 0, w, h);
+
+    if (!this.primaryFrame?.bitmap) {
+      ctx.restore();
+      return;
+    }
+
+    const mode = this.store.layout.mode;
+    const img = this.store.activeImage();
+
+    if (mode === 'SPLIT') {
+      const lbox = this._paneBox('left');
+      const rbox = this._paneBox('right');
+      // Left pane
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(lbox.x, lbox.y, lbox.w, lbox.h);
+      ctx.clip();
+      this._paintSingleSurface(ctx, this.primaryFrame.bitmap, this.camera, 0, img?.id, true);
+      ctx.restore();
+
+      // Divider
+      ctx.fillStyle = '#334155';
+      ctx.fillRect(lbox.w, 0, 1, h);
+
+      // Right pane
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(rbox.x, rbox.y, rbox.w, rbox.h);
+      ctx.clip();
+      if (this.rightFrame?.bitmap) {
+        const rCam = this.store.layout.syncCameras ? this.camera : this.rightCamera;
+        this._paintSingleSurface(ctx, this.rightFrame.bitmap, rCam, rbox.x, this.store.layout.rightImageId, false);
+      }
+      ctx.restore();
+    } else {
+      // L0 base + L4 BLEND/CURTAIN + L3 + L2 + L1
+      this._paintSingleSurface(ctx, this.primaryFrame.bitmap, this.camera, 0, img?.id, true);
+
+      // PiP Loupe for micro-defects <= 48px
+      if (this.store.accessory?.kind === 'LOUPE') {
+        this._paintPipLoupe(ctx, w, h, this.store.accessory);
+      }
+    }
+
+    ctx.restore();
+  }
+
+  _paintSingleSurface(ctx, bitmap, cam, offsetX, imageId, isPrimary) {
+    ctx.imageSmoothingEnabled = cam.scale < 4;
+    const dx = offsetX + cam.x;
+    const dy = cam.y;
+    const dw = bitmap.width * cam.scale;
+    const dh = bitmap.height * cam.scale;
+
+    // L0: Immutable Base Raster
+    ctx.drawImage(bitmap, dx, dy, dw, dh);
+
+    // L4: Derived Raster (BLEND or CURTAIN)
+    if (isPrimary && this.store.layerVisibility.L4 && this.rasterBitmap) {
+      if (this.store.layout.mode === 'BLEND') {
+        ctx.save();
+        ctx.globalAlpha = this.store.layout.opacity ?? 0.45;
+        ctx.imageSmoothingEnabled = this.store.layout.sampling !== 'nearest';
+        ctx.drawImage(this.rasterBitmap, dx, dy, dw, dh);
+        ctx.restore();
+      } else if (this.store.layout.mode === 'CURTAIN') {
+        const w = this.canvas.clientWidth || 1;
+        const h = this.canvas.clientHeight || 1;
+        const splitX = Math.round(w * (this.store.layout.divider ?? 0.5));
+        ctx.save();
+        ctx.beginPath();
+        ctx.rect(splitX, 0, w - splitX, h);
+        ctx.clip();
+        ctx.drawImage(this.rasterBitmap, dx, dy, dw, dh);
+        ctx.restore();
+        ctx.save();
+        ctx.fillStyle = '#38bdf8';
+        ctx.fillRect(splitX, 0, 1, h);
+        ctx.restore();
+      }
+    }
+
+    if (!imageId) return;
+
+    // L3: Deterministic Algorithm vector_overlay
+    if (this.store.layerVisibility.L3) {
+      const algo = this.store.getAlgorithmOverlayForImage(imageId);
+      if (algo?.overlay) {
+        this._paintAlgorithmOverlay(ctx, algo.overlay, cam, offsetX);
+      }
+    }
+
+    // L2: Agent Turn Overlays (with 100% active / 20% prev ghost / archived)
+    if (this.store.layerVisibility.L2) {
+      const turns = this.store.getVisibleAgentTurns(imageId);
+      for (const {turn, visibility} of turns) {
+        if (visibility.opacity <= 0) continue;
+        ctx.save();
+        ctx.globalAlpha = visibility.opacity;
+        for (const shape of turn.shapes || []) {
+          const selected = this.selectedAgentShape?.shape?.id === shape.id && this.selectedAgentShape?.turnId === turn.turnId;
+          this._paintGeometry(ctx, shape.geometry, cam, offsetX, {
+            stroke: COLOR.l2Stroke,
+            fill: COLOR.l2Fill,
+            dashed: true,
+            lineWidth: selected ? 2.2 : 1.3,
+            badge: visibility.showLabels ? shape.label || shape.id : null,
+            badgeBg: '#0c4a6e',
+            badgeFg: '#e0f2fe',
+          });
+        }
+        ctx.restore();
+      }
+    }
+
+    // L1: Human Ground-Truth Marks (Amber solid hairline + #n badge)
+    if (this.store.layerVisibility.L1) {
+      const marks = this.store.getHumanMarks(imageId);
+      for (const mark of marks) {
+        const selected = this.selectedMarkId === mark.id;
+        const hovered = this.hoverHighlight?.kind === 'roi' && this.hoverHighlight?.number === mark.number;
+        this._paintGeometry(ctx, mark.geometry, cam, offsetX, {
+          stroke: COLOR.l1Stroke,
+          fill: selected || hovered ? 'rgba(234, 179, 8, 0.20)' : COLOR.l1Fill,
+          dashed: false,
+          lineWidth: selected || hovered ? 2.2 : 1.35,
+          badge: `#${mark.number}`,
+          badgeBg: '#eab308',
+          badgeFg: '#090b0e',
+        });
+      }
+    }
+
+    // Active drawing draft
+    if (isPrimary && this.draft) {
+      let geom = null;
+      if (this.draft.kind === 'rect') {
+        geom = {
+          kind: 'rect',
+          min: {x: Math.min(this.draft.start.x, this.draft.end.x), y: Math.min(this.draft.start.y, this.draft.end.y)},
+          max: {x: Math.max(this.draft.start.x, this.draft.end.x), y: Math.max(this.draft.start.y, this.draft.end.y)},
+        };
+      } else if (this.draft.kind === 'measure') {
+        geom = {kind: 'measure', ends: [this.draft.start, this.draft.end]};
+      } else if (this.draft.kind === 'polygon') {
+        geom = {kind: 'polygon', vertices: [...this.draft.vertices, this.draft.cursor].filter(Boolean)};
+      }
+      if (geom) {
+        this._paintGeometry(ctx, geom, cam, offsetX, {
+          stroke: '#facc15',
+          fill: 'rgba(250, 204, 21, 0.12)',
+          dashed: false,
+          lineWidth: 1.5,
+        });
+      }
+    }
+  }
+
+  _paintGeometry(ctx, g, cam, offsetX, style) {
+    if (!g) return;
+    ctx.save();
+    ctx.strokeStyle = style.stroke;
+    ctx.fillStyle = style.fill || 'transparent';
+    ctx.lineWidth = style.lineWidth || 1.25;
+    if (style.dashed) ctx.setLineDash([5, 4]);
+
+    let anchorPt = null;
+    if (g.kind === 'rect' && g.min && g.max) {
+      const p0 = this.sourceToScreen(g.min.x, g.min.y, cam, offsetX);
+      const p1 = this.sourceToScreen(g.max.x, g.max.y, cam, offsetX);
+      ctx.fillRect(p0.x, p0.y, p1.x - p0.x, p1.y - p0.y);
+      ctx.strokeRect(p0.x, p0.y, p1.x - p0.x, p1.y - p0.y);
+      anchorPt = p0;
+    } else if ((g.kind === 'line' || g.kind === 'measure') && g.ends?.length === 2) {
+      const p0 = this.sourceToScreen(g.ends[0].x, g.ends[0].y, cam, offsetX);
+      const p1 = this.sourceToScreen(g.ends[1].x, g.ends[1].y, cam, offsetX);
+      ctx.beginPath();
+      ctx.moveTo(p0.x, p0.y);
+      ctx.lineTo(p1.x, p1.y);
+      ctx.stroke();
+      const distPx = Math.hypot(g.ends[1].x - g.ends[0].x, g.ends[1].y - g.ends[0].y);
+      anchorPt = {x: (p0.x + p1.x) / 2, y: (p0.y + p1.y) / 2};
+      if (!style.badge) style.badge = `${distPx.toFixed(1)} px`;
+    } else if (g.kind === 'polygon' && g.vertices?.length >= 2) {
+      ctx.beginPath();
+      g.vertices.forEach((v, i) => {
+        const p = this.sourceToScreen(v.x, v.y, cam, offsetX);
+        if (i === 0) ctx.moveTo(p.x, p.y);
+        else ctx.lineTo(p.x, p.y);
+      });
+      if (g.vertices.length >= 3) {
+        ctx.closePath();
+        ctx.fill();
+      }
+      ctx.stroke();
+      anchorPt = this.sourceToScreen(g.vertices[0].x, g.vertices[0].y, cam, offsetX);
+    } else if (g.kind === 'point' && g.p) {
+      const p = this.sourceToScreen(g.p.x, g.p.y, cam, offsetX);
+      ctx.beginPath();
+      ctx.moveTo(p.x - 7, p.y); ctx.lineTo(p.x + 7, p.y);
+      ctx.moveTo(p.x, p.y - 7); ctx.lineTo(p.x, p.y + 7);
+      ctx.stroke();
+      anchorPt = p;
+    }
+
+    if (style.badge && anchorPt) {
+      ctx.setLineDash([]);
+      ctx.font = '600 11px ui-monospace, SFMono-Regular, Menlo, monospace';
+      const tw = ctx.measureText(style.badge).width;
+      const bw = tw + 10;
+      const bh = 16;
+      const bx = anchorPt.x;
+      const by = Math.max(2, anchorPt.y - bh - 2);
+      ctx.fillStyle = style.badgeBg || '#1e293b';
+      ctx.fillRect(bx, by, bw, bh);
+      ctx.fillStyle = style.badgeFg || '#f8fafc';
+      ctx.fillText(style.badge, bx + 5, by + 12);
+    }
+    ctx.restore();
+  }
+
+  _paintAlgorithmOverlay(ctx, overlay, cam, offsetX) {
+    const items = overlay.shapes || overlay.primitives || overlay.elements || [];
+    for (const item of items) {
+      const color = item.color || (item.status === 'NG' || item.status === 'FAIL' ? COLOR.l3Fail : COLOR.l3Pass);
+      ctx.save();
+      ctx.strokeStyle = color;
+      ctx.lineWidth = 1.25;
+      if (item.type === 'rect' || item.kind === 'rect') {
+        const x = item.x ?? item.min?.x ?? 0;
+        const y = item.y ?? item.min?.y ?? 0;
+        const w = item.width ?? ((item.max?.x ?? 0) - x);
+        const h = item.height ?? ((item.max?.y ?? 0) - y);
+        const p0 = this.sourceToScreen(x, y, cam, offsetX);
+        ctx.strokeRect(p0.x, p0.y, w * cam.scale, h * cam.scale);
+      } else if ((item.type === 'polyline' || item.type === 'polygon' || item.type === 'contour') && Array.isArray(item.points)) {
+        ctx.beginPath();
+        item.points.forEach((pt, i) => {
+          const px = Array.isArray(pt) ? pt[0] : pt.x;
+          const py = Array.isArray(pt) ? pt[1] : pt.y;
+          const s = this.sourceToScreen(px, py, cam, offsetX);
+          if (i === 0) ctx.moveTo(s.x, s.y);
+          else ctx.lineTo(s.x, s.y);
+        });
+        if (item.type !== 'polyline') ctx.closePath();
+        ctx.stroke();
+      } else if (item.type === 'line' && item.x1 != null) {
+        const p0 = this.sourceToScreen(item.x1, item.y1, cam, offsetX);
+        const p1 = this.sourceToScreen(item.x2, item.y2, cam, offsetX);
+        ctx.beginPath();
+        ctx.moveTo(p0.x, p0.y);
+        ctx.lineTo(p1.x, p1.y);
+        ctx.stroke();
+      }
+      ctx.restore();
+    }
+  }
+
+  _paintPipLoupe(ctx, paneW, paneH, loupe) {
+    const size = loupe.sizePx || 160;
+    const pad = 14;
+    const pos = {
+      TR: {x: paneW - size - pad, y: pad},
+      TL: {x: pad, y: pad},
+      BR: {x: paneW - size - pad, y: paneH - size - pad},
+      BL: {x: pad, y: paneH - size - pad},
+    }[loupe.corner || 'TR'];
+    const b = loupe.targetBounds;
+    if (!b || !this.primaryFrame?.bitmap) return;
+
+    const srcSpan = size / Math.max(1, loupe.magnification || 4);
+    const sx = Math.max(0, Math.min(this.primaryFrame.width - srcSpan, b.cx - srcSpan / 2));
+    const sy = Math.max(0, Math.min(this.primaryFrame.height - srcSpan, b.cy - srcSpan / 2));
+
+    ctx.save();
+    ctx.fillStyle = '#090b0e';
+    ctx.fillRect(pos.x, pos.y, size, size);
+    ctx.imageSmoothingEnabled = false;
+    ctx.drawImage(this.primaryFrame.bitmap, sx, sy, srcSpan, srcSpan, pos.x, pos.y, size, size);
+    ctx.strokeStyle = COLOR.l2Stroke;
+    ctx.lineWidth = 1;
+    ctx.strokeRect(pos.x + 0.5, pos.y + 0.5, size - 1, size - 1);
+    ctx.fillStyle = 'rgba(9,11,14,0.78)';
+    ctx.fillRect(pos.x + 1, pos.y + 1, 76, 16);
+    ctx.fillStyle = '#e0f2fe';
+    ctx.font = '600 10px ui-monospace, Menlo, monospace';
+    ctx.fillText(`PiP ${loupe.magnification.toFixed(1)}×`, pos.x + 6, pos.y + 12);
+    ctx.restore();
+  }
+
+  destroy() {
+    this._resizeObserver?.disconnect();
+  }
+}

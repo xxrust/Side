@@ -164,6 +164,7 @@ export class Agent{
 
  async event(e){
  if(e.type.startsWith('auth_')){this.ui.authEvent?.(e);return}
+ if(e.type==='session_reset'){this.sentVisualKeys?.clear();return}
  if(e.type==='session_route'){if(e.turn!==this.turn)return;this.lastRuntimeSession={sessionId:e.sessionId,sessionReused:e.sessionReused===true,restoredSavedText:e.restoredSavedText===true,threadId:this.turnConversation?.threadId,turnId:this.turnConversation?.turnId};for(const message of this.p.data.chat)if(message.agentRuntime?.turn===this.turn)message.agentRuntime.session=metadata(this.lastRuntimeSession);this.ui.update();return}
  if(e.type==='runtime'){this.runtime=e.runtime||null;this.ui.update();return}
  if(e.type==='commands'){this.availableCommands=e.commands||[];this.ui.update();return}
@@ -232,10 +233,10 @@ export class Agent{
    images=[...(image?[image]:[]),...(content?.images||[])].map(imagePart);
    // A board reference is metadata, not consent to resend every image on it.
    if(images.length){this.requireVision();if(images.length>16||images.reduce((n,i)=>n+i.data.length,0)>89_478_488)throw Error('一次最多传送 16 张、合计 64 MiB 的图片，草稿已保留')}
-   if(['codex','agy'].includes(this.runtime?.activeAdapter?.id)&&images.length){
+   if(['codex','agy'].includes(this.runtime?.activeAdapter?.id)&&images.length&&!visual?.forceResend){
     this.sentVisualKeys??=new Set();
     const unique=[];
-    for(const part of images){const digest=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(part.data)))).map(v=>v.toString(16).padStart(2,'0')).join('');const key=`${this.sessionNamespace}:${epoch}:${conversation.threadId}:${digest}`;if(!this.sentVisualKeys.has(key)&&!imageKeys.includes(key)){imageKeys.push(key);unique.push(part);}}
+    for(const part of images){const digest=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(part.data)))).map(v=>v.toString(16).padStart(2,'0')).join('');const key=`${this.sessionNamespace}:${epoch}:${conversation.threadId}:${digest}`;if(image||!this.sentVisualKeys.has(key)&&!imageKeys.includes(key)){if(!imageKeys.includes(key))imageKeys.push(key);unique.push(part);}}
     images=unique;
    }
    if(generation!==this.sendGeneration||epoch!==this.p.epoch)throw Error('传送已取消或项目已变更，草稿已保留');

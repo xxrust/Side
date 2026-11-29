@@ -13,17 +13,18 @@
     "windows": [
       {
         "label": "main",
+        "url": "v2.html",
         "dragDropEnabled": false,
-        "title": "SIDE · 視覺檢測",
+        "title": "AgentCV",
         "width": 1440,
         "height": 920,
         "minWidth": 1080,
         "minHeight": 700,
-        "backgroundColor": "#f8fafc"
+        "backgroundColor": "#090b0e"
       }
     ],
     "security": {
-      "csp": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: agentcv-memory: http://agentcv-memory.localhost; connect-src 'self' ipc: http://ipc.localhost https://ipc.localhost agentcv-memory: http://agentcv-memory.localhost; worker-src 'self' blob:; object-src 'none'; base-uri 'none'; frame-src agentcv-preview: http://agentcv-preview.localhost"
+      "csp": "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: agentcv-memory: http://agentcv-memory.localhost; connect-src 'self' data: ipc: http://ipc.localhost https://ipc.localhost agentcv-memory: http://agentcv-memory.localhost; worker-src 'self' blob:; object-src 'none'; base-uri 'none'; frame-src agentcv-preview: http://agentcv-preview.localhost"
     }
   },
   "bundle": {
@@ -55,7 +56,9 @@
       "../scripts/json-rpc-peer.mjs": "bridge/json-rpc-peer.mjs",
       "../node_modules/@agentclientprotocol/codex-acp/dist/index.js": "bridge/codex-acp/index.mjs",
       "../scripts/codex-role.mjs": "bridge/codex-role.mjs",
-      "../scripts/agent-roles.mjs": "bridge/agent-roles.mjs"
+      "../scripts/agent-roles.mjs": "bridge/agent-roles.mjs",
+      "../scripts/agentcv-mcp.mjs": "bridge/agentcv-mcp.mjs",
+      "../scripts/agentcv-cli.mjs": "bridge/agentcv-cli.mjs"
     },
     "icon": [
       "icons/icon.png"

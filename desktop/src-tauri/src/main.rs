@@ -67,6 +67,8 @@ mod release_package;
 mod inspection_files;
 mod source_store;
 mod project_documents;
+mod ghostty_pty;
+mod session_bridge;
 
 struct PiProcess {
     child: Child,
@@ -373,6 +375,8 @@ fn main() {
     if std::env::args().nth(1).as_deref()==Some("--cv-resident-headless") {if let Err(error)=cv_runtime::headless_service(){eprintln!("{error}");std::process::exit(1);}return;}
     let app = tauri::Builder::default()
         .manage(Session::default())
+        .manage(ghostty_pty::GhosttyPtyRegistry::default())
+        .manage(session_bridge::SessionBridgeState::default())
         .manage(project_documents::PendingDocuments::default())
         .register_uri_scheme_protocol("agentcv-preview", |_context, request| visual_services::preview_response(request))
         .register_asynchronous_uri_scheme_protocol("agentcv-memory", |_context, request, responder| {
@@ -481,13 +485,22 @@ fn main() {
             save_agent_profile,
             pick_agent_package,
             pi_start,
-            pi_send
+            pi_send,
+            ghostty_pty::ghostty_detect_clis,
+            ghostty_pty::ghostty_pty_spawn,
+            ghostty_pty::ghostty_pty_write,
+            ghostty_pty::ghostty_pty_resize,
+            ghostty_pty::ghostty_pty_kill,
+            ghostty_pty::ghostty_open_external,
+            session_bridge::session_bridge_start,
+            session_bridge::session_bridge_respond
         ])
         .on_window_event(|window, event| {
             if matches!(event, tauri::WindowEvent::Destroyed) {
                 if let Ok(mut lock) = window.state::<Session>().pi.lock() {
                     *lock = None
                 }
+                window.state::<ghostty_pty::GhosttyPtyRegistry>().kill_all();
             }
         })
         .build(tauri::generate_context!())

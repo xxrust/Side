@@ -262,6 +262,7 @@ async function getSession(key, role = 'all') {
       result = {...await rpc.call('session/load', {sessionId: index[key], cwd: process.cwd(), mcpServers, systemPrompt}), sessionId: index[key]};
     } catch {
       result = await rpc.call('session/new', {cwd: process.cwd(), mcpServers, systemPrompt});
+      emit({type: 'session_reset', key, reason: 'load_fallback'});
     } finally {
       replaying = false;
     }
