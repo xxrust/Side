@@ -101,7 +101,7 @@ function extractDocText(doc) {
   if (typeof doc === 'string') {
     const cleaned = doc.replace(/\r/g, '').trim();
     if (!cleaned) return '';
-    return cleaned.split(/\n{2,}/).slice(0, 3).map(p => p.replace(/^#+\s*/gm, '').trim()).filter(Boolean).join('\n');
+    return cleaned.replace(/^#+[ \t]+/gm, '');
   }
   return doc.summary || doc.description || doc.text || '';
 }
@@ -126,9 +126,8 @@ function flattenParams(obj, prefix = '', out = []) {
     if (value && typeof value === 'object' && !Array.isArray(value)) {
       flattenParams(value, path, out);
     } else {
-      out.push([path, formatCompactValue(value)]);
+      out.push([path, Array.isArray(value) ? JSON.stringify(value) : String(value ?? '—')]);
     }
-    if (out.length >= 24) break;
   }
   return out;
 }
@@ -174,11 +173,26 @@ function buildNumberedCode(code) {
   return pre;
 }
 
+function moduleValues(pairs) {
+  const list = el('dl', 'v2-module-values');
+  for (const [name, value] of pairs) {
+    const term = el('dt', '');
+    const parts = name.split('.');
+    term.append(document.createTextNode(parts[0]));
+    for (const part of parts.slice(1)) {
+      term.append(document.createTextNode('.'), el('wbr', ''), document.createTextNode(part));
+    }
+    list.append(term, el('dd', '', value));
+  }
+  return list;
+}
+
 export class ProjectionHost {
   constructor({store, onQuoteToken, onExplainNode}) {
     this.store = store;
     this.onQuoteToken = onQuoteToken;
     this.onExplainNode = onExplainNode;
+    this.graphInspectorNodeId = null;
     this.graphCodeOpen = false;
     this.root = el('section', 'v2-projection');
     this.root.hidden = true;
@@ -200,6 +214,7 @@ export class ProjectionHost {
       this.focus();
     });
     this.store.addEventListener('project-loaded', () => {
+      this._resetGraphInspector();
       this.selection.clear();
       this.matrixFilter = 'all';
       this._closeNodePreview();
@@ -225,7 +240,12 @@ export class ProjectionHost {
 
   render(requestedId) {
     const view = this.store.projection;
-    if (view !== this.view) this.body.scrollTop = 0;
+    if (view !== this.view) {
+      this._resetGraphInspector();
+      this.body.scrollTop = 0;
+    } else if (view === 'graph' && requestedId && requestedId !== this.graphInspectorNodeId) {
+      this._resetGraphInspector();
+    }
     this.view = view;
     this.root.hidden = view === 'stage';
     if (this.root.hidden) return;
@@ -233,7 +253,9 @@ export class ProjectionHost {
     this.rows = [];
     this.active = -1;
     this.actions = new Map();
+    this.titleEl.hidden = false;
     this.detail.hidden = true;
+    this.detail.classList.toggle('v2-graph-summary', view === 'graph');
     this.body.replaceChildren();
     if (view === 'graph') this._renderGraph();
     else if (view === 'ontology') this._renderOntology();
@@ -251,8 +273,18 @@ export class ProjectionHost {
     if (this.root.hidden) {
       if (key !== 'escape' || !this.nodePreview) return false;
       this._closeNodePreview();
+    } else if (this.view === 'graph' && this.graphInspectorNodeId &&
+        ['j', 'k', 'arrowdown', 'arrowup'].includes(key)) {
+      this.body.scrollTop += key === 'j' || key === 'arrowdown' ? 48 : -48;
     } else if (key === 'escape') {
-      this._returnToStage();
+      if (!event.repeat) {
+        if (this.graphInspectorNodeId) {
+          this._closeGraphInspector();
+          this.focus();
+        } else {
+          this._returnToStage();
+        }
+      }
     } else if (this.view === 'graph' && ['j', 'k', 'arrowdown', 'arrowup', 'arrowleft', 'arrowright'].includes(key) && this.active >= 0) {
       this._select(this.flowchart.move(this.active, key));
     } else if (['j', 'k', 'arrowdown', 'arrowup'].includes(key) && this.rows.length) {
@@ -330,29 +362,9 @@ export class ProjectionHost {
     const faults = execution?.counts?.execution?.FAULT ?? Number(['FAULT', 'FAILED', 'TIMEOUT'].includes(status.execution.status));
     const title = scheme?.presentation?.title || scheme?.title || this.store.projectTitle;
     this.titleEl.textContent = `GRAPH · ${title || '—'} · fp:${fp?.slice(0, 12) || '—'} · ${count} · ${faults} FAULT`;
-    const actions = [
-      ['f', '适屏', () => this.flowchart?.fit()],
-      ['0', '1:1', () => this.flowchart?.actualSize()],
-      ['c', '源码', () => this._toggleGraphCode()],
-      ['e', '公式解释', () => this._explainActiveNode()],
-      ['Enter', '检视', () => this.rows[this.active]?.enter?.()],
-      ['q', '引用到终端', () => this._quote(this.rows[this.active]?.quote)],
-    ];
-    const hints = [['j/k/方向键', '选节点'], ['滚轮/拖曳', '缩放平移']];
     this.flowchart = null;
-    for (const [key, label, run] of actions) {
-      this.actions.set(key.toLowerCase(), run);
-      hints.push([key, label, () => { this.focus(); run(); }]);
-    }
-    keyHints(this.footer, [...hints, ['Esc', '返回', () => this._returnToStage()]]);
-
     const {nodes, edges, executionId, unitId} = graphData(project);
-    if (!nodes.length) {
-      this.body.append(el('div', 'v2-tui-empty', '尚无方案算子图'));
-      return;
-    }
     const declared = new Map((scheme?.operatorGraph?.nodes || []).map(node => [node.id, node]));
-    const layout = layoutFlowchart(nodes, edges);
     const byId = new Map(nodes.map(node => [node.id, node]));
     const unit = project.data.datasetExecutions?.find(entry => entry.id === executionId)?.units?.find(row => row.unitId === unitId);
     const sourceIds = nodes.filter(node => node.kind === 'source').flatMap(node => node.imageIds || []);
@@ -366,10 +378,51 @@ export class ProjectionHost {
       if (ports.length) return ports.map(([slot, input]) => `${target.schemeNodeId}.${slot} ← ${source.schemeNodeId}.${input.artifactId}`);
       return [edge.label || `${target.schemeNodeId || target.id} ← ${source.schemeNodeId || source.id}`];
     };
+    const portsFor = (node, definition) => {
+      const ports = (direction, slots, key) => {
+        const names = slotNames(slots);
+        const links = [...new Set(edges.filter(edge => edge[key] === node.id).flatMap(bindings))];
+        return `${direction}  ${[names === '—' ? '' : names, ...links].filter(Boolean).join(' · ') || '—'}`;
+      };
+      const outputs = definition.expected_outputs || definition.expectedOutputs || definition.outputs;
+      return [ports('IN', definition.inputs, 'to'), ports('OUT', outputs, 'from')];
+    };
+
+    if (this.graphInspectorNodeId) {
+      const id = this.graphInspectorNodeId;
+      const node = nodes.find(node => (node.schemeNodeId || node.id) === id && !node.boundary);
+      if (node && declared.has(id)) {
+        const definition = declared.get(id);
+        this._renderGraphInspector(node, definition, portsFor(node, definition));
+        return;
+      }
+      this._resetGraphInspector();
+    }
+
+    const actions = [
+      ['f', '适屏', () => this.flowchart?.fit()],
+      ['0', '1:1', () => this.flowchart?.actualSize()],
+      ['Enter', '模块信息', () => this.rows[this.active]?.enter?.()],
+      ['v', '步骤渲染图', () => this.rows[this.active]?.step?.()],
+      ['q', '引用到终端', () => this._quote(this.rows[this.active]?.quote)],
+    ];
+    const hints = [['j/k/方向键', '选节点'], ['滚轮/拖曳', '缩放平移']];
+    for (const [key, label, run] of actions) {
+      this.actions.set(key.toLowerCase(), run);
+      hints.push([key, label, () => { this.focus(); run(); }]);
+    }
+    keyHints(this.footer, [...hints, ['Esc', '返回', () => this._returnToStage()]]);
+
+    if (!nodes.length) {
+      this._resetGraphInspector();
+      this.body.append(el('div', 'v2-tui-empty', '尚无方案算子图'));
+      return;
+    }
+    const layout = layoutFlowchart(nodes, edges);
     this.rows = layout.items.map(({node, number}, index) => {
       const id = node.schemeNodeId || node.id;
       const definition = declared.get(id) || node;
-      const outputs = definition.expected_outputs || definition.expectedOutputs || definition.outputs;
+      const operator = declared.has(id) && !node.boundary && node.kind !== 'source';
       const [glyph, tone] = graphMark(node);
       const duration = Number.isFinite(node.durationMs) ? `${node.timingPrevious ? '~' : ''}${node.durationMs.toFixed(1)} ms` : '';
       const hit = node.kind === 'category' && node.executed ? `HIT${node.judgement ? ` · ${node.judgement}` : ''}` : '';
@@ -386,151 +439,206 @@ export class ProjectionHost {
         id, alias: node.id, label, title, glyph, tone, duration, hit,
         select: () => { this.focus(); this._select(index); },
         enter: () => {
-          if (declared.has(id) && !node.boundary) {
-            this.store.setActiveStep(id);
-            this._returnToStage();
+          if (operator) {
+            this.selection.set('graph', id);
+            this.graphInspectorNodeId = id;
+            this.graphCodeOpen = false;
+            this.render();
+            this.body.scrollTop = 0;
+            this.focus();
           } else if (node.kind === 'source') {
             const selected = this.store.activeImage()?.id;
             if (node.imageIds?.length && !node.imageIds.includes(selected)) this.store.selectImage(node.imageIds[0]);
-            this.store.setActiveStep(null);
-            this._returnToStage();
+            this._showGraphStep(null);
           } else {
             this._inspectNode(node, inspectLabel, unit, sourceIds);
           }
         },
+        step: operator ? () => this._showGraphStep(id) : null,
         quote: formatQuoteToken({kind: 'node', id}),
         detail: () => {
-          const ports = (direction, slots, key) => {
-            const names = slotNames(slots);
-            const links = [...new Set(edges.filter(edge => edge[key] === node.id).flatMap(bindings))];
-            return `${direction}  ${[names === '—' ? '' : names, ...links].filter(Boolean).join(' · ') || '—'}`;
-          };
           const activeImg = this.store.activeImage();
-          const stepView = activeImg && declared.has(id) ? this.store.getStepViewForImage(activeImg.id, id) : null;
-          const activeRun = stepView?.run || node.run || null;
-          const hasCode = Boolean(definition.code);
-
-          // Top summary header + Layer 3 & Agent triggers
-          const headBar = el('div', 'v2-node-detail-head');
-          const runDur = Number.isFinite(activeRun?.durationMs) ? `${activeRun.durationMs.toFixed(1)} ms` : duration;
-          headBar.append(cell([id, definition.kind || node.kind, status, runDur].filter(Boolean).join('  │  ')));
-          const headBtns = el('div', 'v2-node-detail-actions');
-          if (hasCode) {
-            const codeBtn = el('button', 'v2-tui-hint', this.graphCodeOpen ? '收起源码 (c)' : `查看源码 (${definition.code.split('\n').length}行 · c)`);
-            codeBtn.type = 'button';
-            codeBtn.classList.toggle('is-active', this.graphCodeOpen);
-            codeBtn.onclick = () => this._toggleGraphCode();
-            headBtns.append(codeBtn);
-            if (this.graphCodeOpen) {
-              const copyBtn = el('button', 'v2-tui-hint', '复制代码');
-              copyBtn.type = 'button';
-              copyBtn.onclick = () => navigator.clipboard?.writeText(definition.code).then(() =>
-                this.store.emitChange('toast', {level: 'info', text: `已复制节点 ${id} 源码`}));
-              headBtns.append(copyBtn);
-            }
-          }
-          if (declared.has(id)) {
-            const explainBtn = el('button', 'v2-tui-hint v2-hint-accent', 'Agent 公式解释 (e)');
-            explainBtn.type = 'button';
-            explainBtn.onclick = () => this._explainActiveNode();
-            headBtns.append(explainBtn);
-          }
-          headBar.append(headBtns);
-
-          const portLine = el('div', 'v2-flow-svg-ports');
-          portLine.append(cell(ports('IN', definition.inputs, 'to')), cell(ports('OUT', outputs, 'from')));
-
-          // Layer 1 + Layer 2 side-by-side grid (Principle/Params vs Current-Image Measurements)
-          const layers = el('div', 'v2-node-layers');
-
-          // Layer 1: Principle + Boundaries + Parameters
-          const l1 = el('section', 'v2-node-layer');
-          l1.append(el('div', 'v2-node-layer-title', 'L1 检测逻辑与参数阈值'));
-          const docText = extractDocText(definition.documentation || node.documentation) || definition.description || node.reason || '';
-          if (docText) {
-            const docEl = el('div', 'v2-node-doc', docText);
-            l1.append(docEl);
-          }
-          const boundaries = (definition.justification?.boundaries || []).map(b => b.condition).filter(Boolean);
-          if (boundaries.length) {
-            const bEl = el('div', 'v2-node-boundaries', `边界前提：${boundaries.join('；')}`);
-            l1.append(bEl);
-          }
-          const paramPairs = flattenParams(definition.parameters);
-          if (paramPairs.length) {
-            const kv = el('div', 'v2-node-kv');
-            for (const [k, v] of paramPairs) {
-              const chip = el('span', 'v2-kv-chip');
-              chip.append(el('span', 'v2-kv-k', k), el('span', 'v2-kv-v', v));
-              kv.append(chip);
-            }
-            l1.append(kv);
-          } else if (!docText && !boundaries.length) {
-            l1.append(el('div', 'v2-tui-muted', node.details?.[0]?.join(' · ') || '—'));
-          }
-          layers.append(l1);
-
-          // Layer 2: Active image measured values & boundary checks
-          if (declared.has(id)) {
-            const l2 = el('section', 'v2-node-layer');
-            l2.append(el('div', 'v2-node-layer-title', `L2 本图实测对照 · ${activeImg?.name || '无活动图'}`));
-            const {metrics, checks} = extractRunMetrics(activeRun);
-            if (metrics.length || checks.length) {
-              if (metrics.length) {
-                const kv = el('div', 'v2-node-kv');
-                for (const [k, v] of metrics) {
-                  const chip = el('span', 'v2-kv-chip v2-kv-measured');
-                  chip.append(el('span', 'v2-kv-k', k), el('span', 'v2-kv-v', v));
-                  kv.append(chip);
-                }
-                l2.append(kv);
-              }
-              if (checks.length) {
-                const checkRow = el('div', 'v2-node-checks');
-                for (const chk of checks) {
-                  const badge = el('span', 'v2-check-badge', `${chk.id}: ${chk.status}`);
-                  badge.dataset.status = chk.status || '';
-                  if (chk.threshold) badge.title = typeof chk.threshold === 'string' ? chk.threshold : JSON.stringify(chk.threshold);
-                  checkRow.append(badge);
-                }
-                l2.append(checkRow);
-              }
-            } else {
-              l2.append(el('div', 'v2-tui-muted', '当前图暂无此节点实算数据（按 Enter 查看步骤图或点击 ▶ 运行本图）'));
-            }
-            layers.append(l2);
-          }
-
-          const children = [headBar, portLine, layers];
-          // Layer 3: Read-only numbered execution source (collapsed by default, press c)
-          if (this.graphCodeOpen && hasCode) {
-            const l3 = el('section', 'v2-node-layer v2-node-code-layer');
-            l3.append(el('div', 'v2-node-layer-title', 'L3 真实执行源码（只读真值）'), buildNumberedCode(definition.code));
-            children.push(l3);
-          }
-          this.detail.classList.toggle('is-code-open', Boolean(this.graphCodeOpen && hasCode));
+          const run = operator && activeImg ? this.store.getStepViewForImage(activeImg.id, id)?.run : null;
+          const runDuration = Number.isFinite(run?.durationMs) ? `${run.durationMs.toFixed(1)} ms` : duration;
+          const identity = [id, definition.kind || node.kind, status, runDuration || '—'].join('  │  ');
+          this.detail.replaceChildren(cell(identity), ...portsFor(node, definition).map(text => cell(text)));
           this.detail.hidden = false;
-          this.detail.replaceChildren(...children);
         },
       };
     });
     this.flowchart = mountFlowchart(this.body, layout, this.rows);
   }
 
-  _toggleGraphCode() {
-    if (this.view !== 'graph') return;
-    this.graphCodeOpen = !this.graphCodeOpen;
-    this.rows[this.active]?.detail?.();
+  _renderGraphInspector(node, definition, ports) {
+    const id = definition.id;
+    const image = this.store.activeImage();
+    const step = image && this.store.getStepViewForImage(image.id, id);
+    const run = step?.run;
+    const state = step?.nodeState;
+    const metadata = run => {
+      const status = state?.status || run?.status || node.status || 'DECLARED';
+      const ms = run?.durationMs ?? state?.execution?.durationMs;
+      const duration = Number.isFinite(ms) ? `${ms.toFixed(1)} ms` : '—';
+      return `${id}  │  ${status}  │  ${duration}`;
+    };
+
+    const pane = el('article', 'v2-module-info');
+    const header = el('header', 'v2-node-detail-head');
+    const identity = el('div', '');
+    const meta = el('div', 'v2-module-meta', metadata(run));
+    identity.append(el('h2', 'v2-module-title', node.title || id), meta);
+    const buttons = el('div', 'v2-node-detail-actions');
+    const button = (text, action, cls = '') => {
+      const control = el('button', `v2-tui-hint ${cls}`.trim(), text);
+      control.type = 'button';
+      control.onclick = action;
+      buttons.append(control);
+      return control;
+    };
+    const showStep = () => this._showGraphStep(id);
+    const explain = () => this._explainGraphNode(id);
+    const close = () => { this._closeGraphInspector(); this.focus(); };
+    let codeLayer, copyButton;
+    const updateCode = (reveal = false) => {
+      const open = this.graphCodeOpen && Boolean(definition.code);
+      codeButton.textContent = open ? '收起源码 (c)' : '展开源码 (c)';
+      codeButton.setAttribute('aria-expanded', String(open));
+      if (open) {
+        codeLayer = el('section', 'v2-node-layer');
+        codeLayer.append(el('h3', 'v2-node-layer-title', 'L3 真实执行源码（只读真值）'), buildNumberedCode(definition.code));
+        pane.append(codeLayer);
+        copyButton = el('button', 'v2-tui-hint', '复制代码');
+        copyButton.type = 'button';
+        copyButton.onclick = async () => {
+          try {
+            await navigator.clipboard.writeText(definition.code);
+            this.store.emitChange('toast', {level: 'info', text: `已复制节点 ${id} 源码`});
+          } catch (error) {
+            this.store.emitChange('toast', {level: 'error', text: `复制源码失败：${error.message}`});
+          }
+        };
+        codeButton.after(copyButton);
+        if (reveal) codeLayer.scrollIntoView?.({block: 'nearest', behavior: 'instant'});
+      } else {
+        codeLayer?.remove();
+        if (document.activeElement === copyButton) codeButton.focus({preventScroll: true});
+        copyButton?.remove();
+      }
+    };
+    const toggleCode = () => {
+      if (!definition.code) return;
+      this.graphCodeOpen = !this.graphCodeOpen;
+      updateCode(true);
+    };
+    button('查看步骤图 (v)', showStep);
+    const codeButton = button('展开源码 (c)', toggleCode);
+    codeButton.disabled = !definition.code;
+    button('Agent 公式解释 (e)', explain, 'v2-hint-accent');
+    button('← 返回流程图 (Esc)', close);
+    header.append(identity, buttons);
+
+    const portStrip = el('div', 'v2-module-ports');
+    portStrip.append(...ports.map(text => el('span', '', text)));
+
+    const layers = el('div', 'v2-node-layers');
+    const l1 = el('section', 'v2-node-layer');
+    l1.append(el('h3', 'v2-node-layer-title', 'L1 检测逻辑与参数阈值'));
+    const docText = extractDocText(definition.documentation || node.documentation) || definition.description || node.reason || '';
+    if (docText) l1.append(el('div', 'v2-node-doc', docText));
+    const boundaries = (definition.justification?.boundaries || []).map(b => b.condition).filter(Boolean);
+    if (boundaries.length) {
+      const list = el('ul', 'v2-node-boundaries');
+      list.append(...boundaries.map(condition => el('li', '', condition)));
+      l1.append(el('div', 'v2-tui-muted', '边界前提'), list);
+    }
+    const params = flattenParams(definition.parameters);
+    if (params.length) l1.append(moduleValues(params));
+    else if (!docText && !boundaries.length) {
+      l1.append(el('div', 'v2-tui-muted', node.details?.[0]?.join(' · ') || '尚无模块文档或参数'));
+    }
+
+    const l2 = el('section', 'v2-node-layer');
+    const l2Title = el('h3', 'v2-node-layer-title', `L2 本图实测对照 · ${image?.name || '无活动图'}`);
+    const showMeasurements = (run, emptyText) => {
+      const {metrics, checks} = extractRunMetrics(run);
+      l2.replaceChildren(l2Title);
+      if (metrics.length) l2.append(moduleValues(metrics));
+      if (checks.length) {
+        const badges = el('div', 'v2-node-checks');
+        for (const check of checks) {
+          const badge = el('span', 'v2-check-badge', `${check.id}: ${check.status}`);
+          badge.dataset.status = check.status || '';
+          if (check.threshold != null) badge.title = typeof check.threshold === 'string' ? check.threshold : JSON.stringify(check.threshold);
+          badges.append(badge);
+        }
+        l2.append(badges);
+      } else if (!metrics.length) {
+        l2.append(el('div', 'v2-tui-muted', emptyText || (run ? '本图的模块运行暂无可显示的量测数据' : '本图暂无此模块的实算结果')));
+      }
+    };
+    showMeasurements(run);
+    layers.append(l1, l2);
+    pane.append(header, portStrip, layers);
+    updateCode();
+    this.titleEl.hidden = true;
+    this.body.append(pane);
+
+    const archive = !run && image && this._readGraphInspectorRun(image.id, id);
+    if (archive) {
+      showMeasurements(null, '正在读取本图的实算记录…');
+      archive.then(savedRun => {
+        if (!this.body.contains(pane)) return;
+        meta.textContent = metadata(savedRun);
+        showMeasurements(savedRun);
+      }).catch(error => {
+        if (this.body.contains(pane)) showMeasurements(null, `无法读取本图实算记录：${error.message}`);
+      });
+    }
+
+    const actions = [
+      ['c', '展开/收起源码', toggleCode],
+      ['e', 'Agent 公式解释', explain],
+      ['v', '步骤渲染图', showStep],
+      ['q', '引用到终端', () => this.onQuoteToken?.(`[node:${id}]`)],
+    ];
+    for (const [key, , action] of actions) this.actions.set(key, action);
+    keyHints(this.footer, [...actions, ['Esc', '返回流程图', close]]);
   }
 
-  _explainActiveNode() {
-    const row = this.rows[this.active];
-    const built = this.store.buildExplainNodePrompt(row?.id || '');
+  _readGraphInspectorRun(imageId, nodeId) {
+    if (!isTauri() || this.store.liveWorkpieceResults.has(imageId)) return null;
+    const matches = unit => unit?.imageIds?.includes(imageId) || unit?.imageId === imageId;
+    const execution = this.store.project.data.datasetExecutions?.findLast(entry => entry.units?.some(matches));
+    const unit = execution?.units.findLast(matches);
+    if (!unit?.recordRef || !unit.runIds?.length) return null;
+    return createInspectionRecords(invoke).read(unit.recordRef).then(saved => {
+      if (saved.executionId !== execution.id || saved.record?.unitId !== unit.unitId || !matches(saved.record)) return null;
+      return saved.runs?.find(run => run.schemeNodeId === nodeId && unit.runIds.includes(run.runId));
+    });
+  }
+
+  _resetGraphInspector() {
+    this.graphInspectorNodeId = null;
+    this.graphCodeOpen = false;
+  }
+
+  _closeGraphInspector() {
+    this._resetGraphInspector();
+    this.render();
+    this.body.scrollTop = 0;
+  }
+
+  _showGraphStep(id) {
+    this.store.setActiveStep(id);
+    this._returnToStage();
+  }
+
+  _explainGraphNode(id) {
+    const built = this.store.buildExplainNodePrompt(id);
     if (!built) {
       this.store.emitChange('toast', {level: 'warn', text: '请选择一个算子节点以请求公式解释'});
       return;
     }
-    this._returnToStage();
     this.onExplainNode?.(built);
   }
 

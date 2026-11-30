@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import {ProjectionHost} from '../src/v2/projections.js';
 import {SessionStore, V2_MCP_TOOLS} from '../src/v2/session-store.js';
 import {VisionStage} from '../src/v2/vision-stage.js';
 import {captureWorkpieceArtifactPixels} from '../src/workpiece-live-state.js';
@@ -455,6 +456,246 @@ test('step view prefers overlay, weld band and positioning renders in that order
   view = store.getStepViewForImage('a', 'locate');
   assert.equal(view.preferredArtifact.id, 'overlay');
   assert.equal(view.summary, '定位框 200×80 px · 边界 PASS');
+});
+
+class ProjectionElement extends EventTarget {
+  constructor(tagName, text = '') {
+    super();
+    this.tagName = tagName.toUpperCase();
+    this.text = text;
+    this.children = [];
+    this.attributes = new Map();
+    this.dataset = {};
+    this.scrollTop = 0;
+    this.classList = {add() {}, toggle() {}};
+  }
+
+  get textContent() { return this.text + this.children.map(child => child.textContent).join(''); }
+  set textContent(value) { this.text = value; this.replaceChildren(); }
+  setAttribute(name, value) { this.attributes.set(name, String(value)); }
+  removeAttribute(name) { this.attributes.delete(name); }
+  append(...nodes) {
+    for (const node of nodes) {
+      if (node.tagName === '#FRAGMENT') {
+        this.append(...node.children);
+      } else {
+        this.children.push(node);
+        node.parent = this;
+      }
+    }
+  }
+
+  after(node) {
+    const siblings = this.parent.children;
+    siblings.splice(siblings.indexOf(this) + 1, 0, node);
+    node.parent = this.parent;
+  }
+
+  remove() { this.parent.children = this.parent.children.filter(child => child !== this); }
+  replaceChildren(...nodes) { this.children = []; this.append(...nodes); }
+  contains(node) { return this === node || this.children.some(child => child.contains(node)); }
+  focus() {}
+  scrollIntoView() {}
+}
+
+function graphFixture(t) {
+  const doc = new EventTarget();
+  doc.createElement = tag => new ProjectionElement(tag);
+  doc.createElementNS = (_, tag) => new ProjectionElement(tag);
+  doc.createTextNode = text => new ProjectionElement('#text', text);
+  doc.createDocumentFragment = () => new ProjectionElement('#fragment');
+  const previous = Object.getOwnPropertyDescriptor(globalThis, 'document');
+  Object.defineProperty(globalThis, 'document', {configurable: true, value: doc});
+  t.after(() => {
+    if (previous) Object.defineProperty(globalThis, 'document', previous);
+    else delete globalThis.document;
+  });
+
+  const store = new SessionStore();
+  store.project.data.images = [{id: 'a', name: 'a.bmp'}, {id: 'b', name: 'b.bmp'}];
+  store.project.data.activeId = 'a';
+  store.project.data.purposeScheme = {operatorGraph: {nodes: [
+    {id: 'locate', title: '工件定位', expectedOutputs: ['bbox']},
+    {id: 'band', title: '焊缝检测', inputs: {region: {nodeId: 'locate', artifactId: 'bbox'}},
+      expectedOutputs: ['overlay'], code: 'score = 1\nresult = score',
+      documentation: '定位。\n\n取样。\n\n计算。\n\n判定。',
+      justification: {boundaries: [{condition: '环带完整'}]}, parameters: {limits: {score: 0.7}}},
+  ], edges: [{from: 'locate', to: 'band'}]}};
+  store.project.data.algorithmRuns = [
+    {runId: 'a-band', imageId: 'a', schemeNodeId: 'band', status: 'SUCCEEDED', durationMs: 19.3,
+      result: {brightFrac: 0.125, boundaryChecks: [{id: 'coverage', status: 'PASS'}, {id: 'contrast', status: 'FAIL'}]}},
+  ];
+  const explain = t.mock.fn();
+  const quote = t.mock.fn();
+  const host = new ProjectionHost({store, onExplainNode: explain, onQuoteToken: quote});
+  const key = (key, options) => host.handleKeydown({key, preventDefault() {}, ...options});
+  const openGraph = (id = 'band') => store.setProjection('graph', id);
+  openGraph();
+  return {store, host, key, openGraph, explain, quote, doc};
+}
+
+function projectionElements(parent, className) {
+  return parent.children.flatMap(child => [
+    ...((child.className || child.attributes.get('class') || '').split(' ').includes(className) ? [child] : []),
+    ...projectionElements(child, className),
+  ]);
+}
+
+test('flowchart detail is a single summary row and v opens the selected operator step directly', t => {
+  const {store, host, key} = graphFixture(t);
+  assert.equal(host.detail.hidden, false);
+  assert.equal(host.detail.children.length, 3);
+  assert.match(host.detail.children[0].textContent, /band.*procedure.*DECLARED.*19\.3 ms/);
+  assert.match(host.detail.children[1].textContent, /^IN.*band\.region ← locate\.bbox/);
+  assert.match(host.detail.children[2].textContent, /^OUT.*overlay/);
+  assert.doesNotMatch(host.root.textContent, /L[123] |limits\.score|score = 1/);
+  assert.equal(projectionElements(host.body, 'v2-flow-svg').length, 1);
+  assert.match(host.footer.textContent, /Enter 模块信息v 步骤渲染图/);
+  assert.equal(key('c'), false);
+  assert.equal(key('e'), false);
+  assert.equal(key('v'), true);
+  assert.equal(store.projection, 'stage');
+  assert.equal(store.activeStepNodeId, 'band');
+  assert.equal(host.graphInspectorNodeId, null);
+});
+
+test('Module Info shows the active image results, toggles numbered source, and routes Agent and step actions', t => {
+  const {store, host, key, explain} = graphFixture(t);
+  const scroll = t.mock.method(ProjectionElement.prototype, 'scrollIntoView');
+  assert.equal(key('Enter'), true);
+  assert.equal(host.graphInspectorNodeId, 'band');
+  assert.equal(host.detail.hidden, true);
+  assert.equal(projectionElements(host.body, 'v2-flow-svg').length, 0);
+  assert.equal(projectionElements(host.body, 'v2-module-info').length, 1);
+  assert.match(host.body.textContent, /焊缝检测.*band.*SUCCEEDED.*19\.3 ms/);
+  assert.match(host.body.textContent, /L1 检测逻辑与参数阈值[\s\S]*判定。[\s\S]*环带完整[\s\S]*limits\.score/);
+  assert.match(host.body.textContent, /L2 本图实测对照 · a\.bmp.*12\.5%.*coverage: PASS.*contrast: FAIL/);
+  assert.doesNotMatch(host.body.textContent, /L3 |复制代码/);
+  assert.equal(scroll.mock.callCount(), 0);
+  assert.equal(key('c'), true);
+  assert.match(host.body.textContent, /L3 真实执行源码/);
+  assert.deepEqual(projectionElements(host.body, 'v2-code-ln').map(line => line.textContent), ['1', '2']);
+  assert.match(host.body.textContent, /1score = 1\n2result = score/);
+  assert.equal(scroll.mock.callCount(), 1);
+  assert.equal(scroll.mock.calls[0].this, projectionElements(host.body, 'v2-node-layer').at(-1));
+  assert.equal(scroll.mock.calls[0].arguments[0].block, 'nearest');
+
+  store.emitChange('run-completed');
+  assert.match(host.body.textContent, /L3 真实执行源码/);
+  assert.equal(scroll.mock.callCount(), 1);
+  const [actions] = projectionElements(host.body, 'v2-node-detail-actions');
+  const codeButton = actions.children.find(button => button.textContent === '收起源码 (c)');
+  codeButton.onclick();
+  assert.equal(codeButton.attributes.get('aria-expanded'), 'false');
+  assert.doesNotMatch(host.body.textContent, /L3 |复制代码/);
+  assert.equal(scroll.mock.callCount(), 1);
+  assert.equal(key('e'), true);
+  assert.equal(explain.mock.callCount(), 1);
+  assert.match(explain.mock.calls[0].arguments[0].prompt, /\[node:band\].*\[img:a\.bmp\]/);
+
+  assert.equal(host.graphInspectorNodeId, 'band');
+  store.selectImage('b');
+  assert.match(host.body.textContent, /L2 本图实测对照 · b\.bmp.*本图暂无此模块的实算结果/);
+  assert.doesNotMatch(host.body.textContent, /coverage: PASS|19\.3 ms/);
+  store.liveWorkpieceResults.set('b', {runs: [{runId: 'b-band', schemeNodeId: 'band',
+    status: 'SUCCEEDED', durationMs: 8.4, result: {brightFrac: 0.25}}]});
+  store.emitChange('run-completed');
+  assert.match(host.body.textContent, /8\.4 ms.*L2 本图实测对照 · b\.bmp.*25\.0%/s);
+  key('v');
+  assert.equal(store.projection, 'stage');
+  assert.equal(store.activeStepNodeId, 'band');
+  assert.equal(host.graphInspectorNodeId, null);
+});
+
+test('Module Info loads archived measurements for the active image without changing the stage step', async t => {
+  const {store, host, key} = graphFixture(t);
+  store.project.data.algorithmRuns = [];
+  const recordRef = {path: '/tmp/saved-unit.json'};
+  const unit = {unitId: 'unit-a', imageIds: ['a'], recordRef, runIds: ['archived-band']};
+  store.project.data.datasetExecutions = [{id: 'archive', units: [unit]}];
+  const previousTauri = globalThis.isTauri;
+  const previousWindow = globalThis.window;
+  globalThis.isTauri = true;
+  globalThis.window = {__TAURI_INTERNALS__: {invoke: t.mock.fn(async () => ({
+    executionId: 'archive', record: unit, runs: [
+      {runId: 'archived-band', schemeNodeId: 'band', status: 'SUCCEEDED', durationMs: 10.2, result: {brightFrac: 0.2}},
+    ],
+  }))}};
+  t.after(() => {
+    globalThis.isTauri = previousTauri;
+    globalThis.window = previousWindow;
+  });
+
+  key('Enter');
+  assert.match(host.body.textContent, /正在读取本图的实算记录/);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(window.__TAURI_INTERNALS__.invoke.mock.calls[0].arguments.slice(0, 2),
+    ['read_inspection_unit', {reference: recordRef}]);
+  assert.match(host.body.textContent, /10\.2 ms.*L2 本图实测对照 · a\.bmp.*20\.0%/s);
+  assert.equal(store.activeStepNodeId, null);
+  assert.equal(store.projection, 'graph');
+});
+
+test('Module Info scrolls independently and two Escape presses return through the selected flowchart node', t => {
+  const {store, host, key} = graphFixture(t);
+  key('Enter');
+  key('c');
+  for (const down of ['j', 'ArrowDown']) assert.equal(key(down), true);
+  assert.ok(host.body.scrollTop > 0);
+  for (const up of ['k', 'ArrowUp']) assert.equal(key(up), true);
+  assert.equal(host.body.scrollTop, 0);
+  assert.equal(host.graphInspectorNodeId, 'band');
+
+  assert.equal(key('Escape'), true);
+  assert.equal(host.graphInspectorNodeId, null);
+  assert.equal(host.graphCodeOpen, false);
+  assert.equal(store.projection, 'graph');
+  assert.equal(host.rows[host.active].id, 'band');
+  assert.equal(host.detail.hidden, false);
+  assert.doesNotMatch(host.root.textContent, /L[123] |复制代码/);
+  key('Escape', {repeat: true});
+  assert.equal(store.projection, 'graph');
+  assert.equal(key('Escape'), true);
+  assert.equal(store.projection, 'stage');
+});
+
+test('outside clicks preserve Module Info, and projection changes, project loads and the back button close it', t => {
+  const {store, host, key, openGraph, quote, doc} = graphFixture(t);
+  const band = host.rows.find(row => row.id === 'band');
+  band.element.dispatchEvent(new Event('dblclick'));
+  assert.equal(host.graphInspectorNodeId, 'band');
+  key('c');
+  doc.dispatchEvent(new Event('pointerdown'));
+  assert.equal(host.graphInspectorNodeId, 'band');
+  assert.equal(host.graphCodeOpen, true);
+  assert.equal(store.projection, 'graph');
+
+  store.setProjection('history');
+  assert.equal(host.graphInspectorNodeId, null);
+  assert.equal(host.graphCodeOpen, false);
+
+  openGraph();
+  key('Enter');
+  key('c');
+  store.emitChange('project-loaded');
+  assert.equal(host.graphInspectorNodeId, null);
+  assert.equal(host.graphCodeOpen, false);
+
+  openGraph();
+  key('Enter');
+  key('q');
+  assert.equal(quote.mock.calls[0].arguments[0], '[node:band]');
+  assert.equal(host.graphInspectorNodeId, 'band');
+  const [actions] = projectionElements(host.body, 'v2-node-detail-actions');
+  const backButton = actions.children.find(button => button.textContent === '← 返回流程图 (Esc)');
+  backButton.onclick();
+  assert.equal(host.graphInspectorNodeId, null);
+  assert.equal(store.projection, 'graph');
+
+  openGraph('scheme::input');
+  key('Enter');
+  assert.equal(store.projection, 'stage');
+  assert.equal(store.activeStepNodeId, null);
 });
 
 test('image navigation preserves the chosen step and resets its artifact override', async () => {
