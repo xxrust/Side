@@ -80,9 +80,6 @@ pub fn execute_with_commit(request:Value, mut extension:impl FnMut(Value)->Resul
   if request.get("runEnvelopeBackend").is_some(){
    let envelope_started=Instant::now();
    crate::inspection_run::assemble(&mut run,prepared[id],&request["shared"],id)?;
-   // Preserve authored language and the source kind after legacy envelope assembly.
-   if let Some(language)=node.get("language"){run["language"]=language.clone();}
-   if node["language"]=="rust"{run["codeKind"]=json!("rust");}
    run["timing"]["native"]["runEnvelopeMs"]=json!(envelope_started.elapsed().as_secs_f64()*1000.);
   }
   let audit=crate::output_contract::audit(&run,node["expected_outputs"].as_array().ok_or("SESSION_OUTPUTS_REQUIRED")?,scheme,upstream);
@@ -260,6 +257,24 @@ mod tests{
    assert_eq!(run["codeKind"],"rust");
    assert_eq!(run["executionBackend"],"rust-dylib");
    assert_eq!(run["evidenceAudit"]["status"],"READY_FOR_REVIEW","{run}");
+  }
+ }
+ #[test]
+ fn run_envelope_uses_authored_language_and_falls_back_to_the_rust_backend(){
+  let shared=json!({"sourceBinding":{"images":[]},"compilation":{"ok":true}});
+  for (authored_language,backend,language,code_kind) in [
+   (Some("rust"),"python-extension","rust","rust"),
+   (Some("rust"),"rust-dylib","rust","rust"),
+   (Some("python"),"rust-dylib","python","python"),
+   (None,"rust-dylib","rust","python"),
+  ]{
+   let mut authored=json!({"mode":"scheme","code":"authored source"});
+   if let Some(language)=authored_language{authored["language"]=json!(language);}
+   let mut run=json!({"backend":backend});
+   crate::inspection_run::assemble(&mut run,&authored,&shared,"node").unwrap();
+   assert_eq!(run["language"],language);
+   assert_eq!(run["codeKind"],code_kind);
+   assert_eq!(run["executionBackend"],backend);
   }
  }
  #[test]

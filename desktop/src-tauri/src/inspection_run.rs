@@ -24,7 +24,8 @@ fn assign(run: &mut Value, key: &str, value: Option<&Value>) {
 pub fn assemble(run: &mut Value, authored: &Value, shared: &Value, node_id: &str) -> Result<(), String> {
     if !run.is_object() || authored["mode"] != "scheme" { return Err("SESSION_RUN_ENVELOPE_INVALID".into()); }
     let backend = run.get("backend").filter(|v|crate::inspection_product::truthy(v)).cloned().unwrap_or(json!("python-extension"));
-    let language = if run["backend"] == "rust-native" { "rust" } else { "python" };
+    let language = authored["language"].as_str().filter(|language| !language.is_empty())
+        .unwrap_or_else(|| if backend.as_str().is_some_and(|name| name.starts_with("rust")) { "rust" } else { "python" });
     let visuals = run.get("visualEvidence").filter(|v|crate::inspection_product::truthy(v)).cloned()
         .or_else(||authored.get("visualEvidence").cloned());
     let artifact_mode = authored.get("artifactMode").filter(|v|!v.is_null()).cloned().or_else(||run.get("artifactMode").cloned());
@@ -38,7 +39,7 @@ pub fn assemble(run: &mut Value, authored: &Value, shared: &Value, node_id: &str
     assign(run, "compilation", shared.get("compilation"));
     let code = authored.get("code").filter(|v|crate::inspection_product::truthy(v));
     run["code"] = code.cloned().unwrap_or(json!("/* nativePlan: rust-native */"));
-    run["codeKind"] = json!(if code.is_some() { "python" } else { "native-plan" });
+    run["codeKind"] = json!(if authored["language"] == "rust" { "rust" } else if code.is_some() { "python" } else { "native-plan" });
     run["language"] = json!(language); run["executionBackend"] = backend;
     assign(run, "sourceBinding", shared.get("sourceBinding"));
     assign(run, "source", shared["sourceBinding"]["images"].as_array().and_then(|images|images.first()));
