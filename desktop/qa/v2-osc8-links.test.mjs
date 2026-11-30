@@ -46,15 +46,7 @@ function terminalRow(parts, isWrapped = false) {
   return {length: cells.length, getCell: col => cells[col], isWrapped};
 }
 
-test('provider stitches OSC 8 rows and dispatches bare files without shadowing visual tokens', () => {
-  const tracker = createOsc8Tracker();
-  tracker.ingest(`\x1b]8;;${uri}\x07${label}\x1b]8;;\x07`);
-  tracker.ingest('\x1b]8;;file:///tmp/other.png\x07修正前后对比\x1b]8;;\x07');
-  const rows = [
-    terminalRow([['>', 0], ['查看 ROI ', 1], [' ']]),
-    terminalRow([['修正前后对比', 1]], true),
-    terminalRow([['圖 [img:/tmp/sample.png] /tmp/foo.png. "/Users/me/a b.pdf" file:///tmp/a%20b.txt /tmp/foo.png.exe']]),
-  ];
+function linkFixture(rows, tracker) {
   const calls = [];
   let provider;
   const pane = Object.assign(Object.create(GhosttyPane.prototype), {
@@ -67,6 +59,19 @@ test('provider stitches OSC 8 rows and dispatches bare files without shadowing v
     store: {handleTerminalLinkJump: (...args) => calls.push(args)},
   });
   pane._installLinkProvider();
+  return {provider, calls};
+}
+
+test('provider stitches OSC 8 rows and dispatches bare files without shadowing visual tokens', () => {
+  const tracker = createOsc8Tracker();
+  tracker.ingest(`\x1b]8;;${uri}\x07${label}\x1b]8;;\x07`);
+  tracker.ingest('\x1b]8;;file:///tmp/other.png\x07修正前后对比\x1b]8;;\x07');
+  const rows = [
+    terminalRow([['>', 0], ['查看 ROI ', 1], [' ']]),
+    terminalRow([['修正前后对比', 1]], true),
+    terminalRow([['圖 [img:/tmp/sample.png] /tmp/foo.png. "/Users/me/a b.pdf" file:///tmp/a%20b.txt /tmp/foo.png.exe']]),
+  ];
+  const {provider, calls} = linkFixture(rows, tracker);
   provider.provideLinks(1, ([link]) => {
     assert.equal(link.text, label);
     assert.deepEqual(link.range, {start: {x: 1, y: 0}, end: {x: 11, y: 1}});
@@ -80,6 +85,89 @@ test('provider stitches OSC 8 rows and dispatches bare files without shadowing v
     links.find(link => link.text === '/tmp/foo.png').activate({});
   });
   assert.deepEqual(calls, [[uri, {external: false}], [uri, {external: true}], ['/tmp/foo.png', {external: false}]]);
+});
+
+function assertRowLink(provider, y, expectedText, start, end) {
+  let links;
+  provider.provideLinks(y, result => { links = result; });
+  assert.equal(links?.length, 1, `row ${y}`);
+  const [link] = links;
+  assert.equal(link.text, expectedText);
+  assert.deepEqual(link.range, {start: {x: start, y}, end: {x: end, y}});
+  return link;
+}
+
+test('both rows of a Codex hard-wrapped file path open the full path', () => {
+  const head = '/Users/liangshiben/13-cv/output/roi1-pkg-bottom-edge-';
+  const tail = 'comparison.png';
+  const path = head + tail;
+  const {provider, calls} = linkFixture([
+    terminalRow([[`  修正前后对比 (${head}    `]]),
+    terminalRow([[`  ${tail})    `]]),
+  ]);
+  assertRowLink(provider, 1, path, 2, 15).activate({metaKey: true});
+  assertRowLink(provider, 0, path, 16, 16 + head.length - 1).activate({});
+  assert.deepEqual(calls, [[path, {external: true}], [path, {external: false}]]);
+});
+
+test('both rows of a Codex hard-wrapped AgentCV diff jump to the full token', () => {
+  const head = '[diff:未焊_20250520044431821.bmp|';
+  const tail = '10_2.bmp]';
+  const token = head + tail;
+  const {provider, calls} = linkFixture([
+    terminalRow([[`  对比请看 ${head}    `]]),
+    terminalRow([[`  ${tail}    `]]),
+  ]);
+  assertRowLink(provider, 0, token, 11, 11 + head.length + 2 - 1).activate({});
+  assertRowLink(provider, 1, token, 2, 10).activate({ctrlKey: true});
+  assert.deepEqual(calls, [[token, {openNew: false}], [token, {openNew: true}]]);
+});
+
+test('quoted file slices span four rows and start at the nearest bullet', () => {
+  const path = '/tmp/quoted dir/roi-comparison.pdf';
+  const {provider, calls} = linkFixture([
+    terminalRow([['Unrelated "/tmp/']]),
+    terminalRow([['  • "/tmp/quoted dir/  ']]),
+    terminalRow([['    roi-  ']]),
+    terminalRow([['  comparison  ']]),
+    terminalRow([['  .pdf"  ']]),
+  ]);
+  for (const [y, start, end] of [[1, 5, 20], [2, 4, 7], [3, 2, 11], [4, 2, 5]]) {
+    assertRowLink(provider, y, path, start, end).activate({});
+  }
+  assert.deepEqual(calls, Array.from({length: 4}, () => [path, {external: false}]));
+});
+
+test('paragraph boundaries stop partial paths from stitching into the next block', () => {
+  for (const boundary of ['    ', '  • ', '  › ', '  ─', '  └']) {
+    const {provider} = linkFixture([
+      terminalRow([['  (/tmp/unfinished-']]),
+      terminalRow([[boundary]]),
+      terminalRow([['  image.png)']]),
+    ]);
+    for (const y of [0, 2]) provider.provideLinks(y, links => assert.equal(links, undefined));
+  }
+});
+
+test('file detection preserves a complete one-row path and defers to OSC 8', () => {
+  const path = '/tmp/image.png';
+  const tracker = createOsc8Tracker();
+  tracker.ingest(`\x1b]8;;${uri}\x07${path}\x1b]8;;\x07`);
+  const {provider, calls} = linkFixture([
+    terminalRow([['prefix']]),
+    terminalRow([['  '], [path, 1], ['    ']]),
+    terminalRow([['  next sentence']]),
+  ], tracker);
+  assertRowLink(provider, 1, path, 2, 15).activate({});
+  assert.deepEqual(calls, [[uri, {external: false}]]);
+
+  const plain = linkFixture([
+    terminalRow([['prefix']]),
+    terminalRow([[`  ${path}    `]]),
+    terminalRow([['  next sentence']]),
+  ]);
+  assertRowLink(plain.provider, 1, path, 2, 15).activate({});
+  assert.deepEqual(plain.calls, [[path, {external: false}]]);
 });
 
 test('every advertised v2 companion tool has the local read-only annotations', async () => {

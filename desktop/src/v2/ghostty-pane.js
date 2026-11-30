@@ -130,6 +130,42 @@ function terminalLinkRow(line) {
   return row;
 }
 
+const TERMINAL_PROMPT_OR_BORDER = /^\s*(?:› |[─└])/;
+const TERMINAL_BULLET = /^\s*• /;
+
+function stitchTerminalRows(getRow, lineNumber) {
+  let startY = lineNumber;
+  let endY = lineNumber;
+  const line = getRow(lineNumber).text;
+  if (line.trim() && !TERMINAL_PROMPT_OR_BORDER.test(line)) {
+    while (startY > Math.max(0, lineNumber - 3) && !TERMINAL_BULLET.test(getRow(startY).text)) {
+      const prev = getRow(startY - 1)?.text;
+      if (!prev?.trim() || TERMINAL_PROMPT_OR_BORDER.test(prev)) break;
+      startY--;
+    }
+    while (endY < lineNumber + 3) {
+      const next = getRow(endY + 1)?.text;
+      if (!next?.trim() || TERMINAL_PROMPT_OR_BORDER.test(next) || TERMINAL_BULLET.test(next)) break;
+      endY++;
+    }
+  }
+
+  let text = '';
+  const cellMap = [];
+  for (let y = startY; y <= endY; y++) {
+    const row = getRow(y);
+    const end = row.text.trimEnd().length;
+    const start = y === startY ? 0 : row.text.match(/^ {0,4}/)[0].length;
+    // Codex positions continuation rows explicitly, so the buffer's wrap flag can be false.
+    // Join at the last occupied cell without adding a separator or copying the continuation indent.
+    text += row.text.slice(start, end);
+    for (let i = start; i < end; i++) {
+      cellMap.push({y, startCol: row.startCols[i], endCol: row.endCols[i]});
+    }
+  }
+  return {text, cellMap};
+}
+
 const BARE_FILE = /(?<![^\s\x22'\x60<([{=，。；：、])(?:(?:file:\/\/|\/|[a-z]:[\\/])[^\s\x22'\x60<>\[\]{}]+?\.(?:png|jpe?g|bmp|webp|gif|tiff?|md|json|txt|pdf))(?=$|[\s\x22'\x60>\])},;!?，。；：、]|\.(?=\s|$))/gi;
 const QUOTED_FILE = /([\x22'\x60])((?:file:\/\/|\/|[a-z]:[\\/])[^\x22'\x60\r\n]+?\.(?:png|jpe?g|bmp|webp|gif|tiff?|md|json|txt|pdf))\1/gi;
 
@@ -505,22 +541,39 @@ export class GhosttyPane {
           callback(undefined);
           return;
         }
-        const {text, startCols, endCols} = row;
-        const rowRange = (start, end) => ({
-          start: {x: startCols[start], y: lineNumber},
-          end: {x: endCols[end - 1], y: lineNumber},
-        });
-        const links = parseTerminalTokens(text).map(tok => ({
-          range: rowRange(tok.start, tok.end),
-          text: tok.raw,
-          activate: ev => {
-            const openNew = Boolean(ev?.metaKey || ev?.ctrlKey);
-            this.store.handleTerminalLinkJump(tok.raw, {openNew});
-          },
-          hover: active => {
-            this.onHoverToken?.(active ? tok : null);
-          },
-        }));
+        const {text, cellMap} = stitchTerminalRows(getRow, lineNumber);
+        const rowRange = (start, end) => {
+          let first;
+          let last;
+          for (let i = start; i < end; i++) {
+            const cell = cellMap[i];
+            if (cell.y > lineNumber) break;
+            if (cell.y !== lineNumber) continue;
+            first ??= cell;
+            last = cell;
+          }
+          if (!first) return null;
+          return {
+            start: {x: first.startCol, y: lineNumber},
+            end: {x: last.endCol, y: lineNumber},
+          };
+        };
+        const links = [];
+        for (const tok of parseTerminalTokens(text)) {
+          const range = rowRange(tok.start, tok.end);
+          if (!range) continue;
+          links.push({
+            range,
+            text: tok.raw,
+            activate: ev => {
+              const openNew = Boolean(ev?.metaKey || ev?.ctrlKey);
+              this.store.handleTerminalLinkJump(tok.raw, {openNew});
+            },
+            hover: active => {
+              this.onHoverToken?.(active ? tok : null);
+            },
+          });
+        }
         const externalLink = (uri, label, range) => ({
           range,
           text: label,
@@ -561,15 +614,27 @@ export class GhosttyPane {
           }));
         }
 
-        const addBareFile = (path, start) => {
-          const range = rowRange(start, start + path.length);
+        const addBareFile = (path, range) => {
+          if (!range) return;
           const overlaps = links.some(({range: other}) =>
             (other.start.y < lineNumber || (other.start.y === lineNumber && other.start.x <= range.end.x)) &&
             (other.end.y > lineNumber || (other.end.y === lineNumber && other.end.x >= range.start.x)));
           if (!overlaps) links.push(externalLink(path, path, range));
         };
-        for (const match of text.matchAll(QUOTED_FILE)) addBareFile(match[2], match.index + 1);
-        for (const match of text.matchAll(BARE_FILE)) addBareFile(match[0], match.index);
+        const scanFiles = (source, rangeOf) => {
+          for (const match of source.matchAll(QUOTED_FILE)) {
+            addBareFile(match[2], rangeOf(match.index + 1, match.index + match[0].length - 1));
+          }
+          for (const match of source.matchAll(BARE_FILE)) {
+            addBareFile(match[0], rangeOf(match.index, match.index + match[0].length));
+          }
+        };
+        scanFiles(text, rowRange);
+        // An unrelated neighbor can remove the lexical boundary of a complete one-row path.
+        scanFiles(row.text, (start, end) => ({
+          start: {x: row.startCols[start], y: lineNumber},
+          end: {x: row.endCols[end - 1], y: lineNumber},
+        }));
         callback(links.length ? links : undefined);
       },
     });
