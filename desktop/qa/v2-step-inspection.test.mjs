@@ -577,7 +577,7 @@ test('Module Info shows the active image results, toggles numbered source, and r
   assert.equal(projectionElements(host.body, 'v2-module-info').length, 1);
   assert.match(host.body.textContent, /焊缝检测.*band.*SUCCEEDED.*19\.3 ms/);
   const [l1, l2, docLayer] = projectionElements(host.body, 'v2-node-layer');
-  assert.match(l1.textContent, /L1 参数阈值与边界前提.*环带完整.*limits\.score/);
+  assert.match(l1.textContent, /L1 结构体参数与边界前提.*环带完整.*struct limits.*score/);
   assert.doesNotMatch(l1.textContent, /判定。/);
   assert.match(docLayer.textContent, /节点设计文档与交互图解.*判定。/);
   assert.equal(docLayer.parent, l2.parent.parent);
@@ -619,7 +619,7 @@ test('Module Info shows the active image results, toggles numbered source, and r
   assert.equal(host.graphInspectorNodeId, null);
 });
 
-function illustratedGraphFixture(t) {
+function graphDomFixture(t) {
   const require = createRequire(import.meta.url);
   const {JSDOM} = require('../../qa/node_modules/jsdom');
   const {window} = new JSDOM();
@@ -627,6 +627,108 @@ function illustratedGraphFixture(t) {
   t.after(() => window.close());
   setTestGlobal(t, 'window', window);
   const fixture = graphFixture(t, window.document);
+  window.document.body.append(fixture.host.root);
+  return {...fixture, window};
+}
+
+function structGraphFixture(t, parameters, justification, ontology) {
+  const {store, host, key} = graphDomFixture(t);
+  const node = store.project.purposeScheme.operatorGraph.nodes.find(node => node.id === 'band');
+  node.parameters = parameters;
+  node.justification = justification;
+  node.documentation = '';
+  if (ontology) store.project.data.understanding = {current: {content: ontology}};
+  assert.equal(key('Enter'), true);
+  const cards = [...host.body.querySelectorAll('details.v2-struct-card')];
+  const text = (card, selector) => card.querySelector(selector)?.textContent;
+  const named = new Map(cards.map(card => [text(card, '.v2-struct-name'), card]));
+  const get = name => named.get(`struct ${name}`);
+  const fields = name => [...get(name).querySelectorAll('.v2-struct-field')].map(field => [
+    field.textContent, field.nextElementSibling.textContent, field.nextElementSibling.nextElementSibling.textContent,
+  ]);
+  return {cards, names: [...named.keys()], get, fields, text, toggle: host.body.querySelector('.v2-struct-toggle')};
+}
+
+test('Module Info opens ontology objects and specifications before internal typed structs', t => {
+  const {cards, names, get, fields, text, toggle} = structGraphFixture(t, {
+    poseModel: {angleTrialsDeg: [-1, 0, 1], scales: [1, 2], method: 'orthogonal'},
+    lidPrior: {width: 683, heightTolerance: 12, corner: {radiusPx: 54}},
+    pkgPrior: {width: 708},
+    decision: {pixelTolerancePx: 4, coverage: 0.8, verified: false},
+    spec: {minimumClearancePx: 3},
+    display: {cropHalfSize: 110},
+    clearance: {nominalPx: 12.4},
+    skew: {angleDeg: 2},
+    containment: {weight: 0.8},
+  }, {parameters: [
+    {name: 'poseModel', source: 'operator-default', reason: '正交拟合使用保存的角度范围。'},
+    {name: 'lidPrior', source: 'human-input', reason: '来自示教图的盖板尺寸。'},
+  ]}, {
+    objects: [
+      {id: 'lid', name: '盖板（Lid）', ontologyType: 'PhysicalObject'},
+      {id: 'pkg', name: '封装底座（Pkg）'},
+    ],
+    relations: [{id: 'containment', name: '底座包含盖板'}],
+    defects: [{id: 'skew', name: '歪斜'}],
+    quantities: [{id: 'clearance', name: '边缘间隙'}],
+  });
+  assert.deepEqual(names.slice(0, 4), ['struct lidPrior', 'struct pkgPrior', 'struct decision', 'struct spec']);
+  assert.deepEqual(cards.map(card => card.open), [true, true, true, true, false, false, false, false, false]);
+  assert.equal(text(get('lidPrior'), '.v2-struct-badge'), '本体 · 盖板（Lid）');
+  assert.equal(text(get('pkgPrior'), '.v2-struct-badge'), '本体 · 封装底座（Pkg）');
+  assert.equal(text(get('decision'), '.v2-struct-badge'), '判定规则');
+  assert.equal(text(get('clearance'), '.v2-struct-badge'), '量测 · 边缘间隙');
+  assert.equal(text(get('skew'), '.v2-struct-badge'), '缺陷 · 歪斜');
+  assert.equal(text(get('containment'), '.v2-struct-badge'), '关系 · 底座包含盖板');
+  assert.equal(get('display').querySelector('.v2-struct-badge').title, '仅显示·不参与分类');
+  assert.equal(text(get('lidPrior'), '.v2-struct-count'), '3 字段');
+  assert.equal(text(get('lidPrior'), '.v2-struct-source'), 'human-input');
+  assert.equal(text(get('lidPrior'), '.v2-struct-reason'), '来自示教图的盖板尺寸。');
+  assert.equal(get('poseModel').querySelector('summary').title, '正交拟合使用保存的角度范围。');
+  assert.deepEqual(fields('lidPrior'), [['width', 'int', '683'], ['heightTolerance', 'int', '12'], ['corner.radiusPx', 'px', '54']]);
+  assert.deepEqual(fields('decision'), [['pixelTolerancePx', 'px', '4'], ['coverage', 'ratio', '0.8'], ['verified', 'bool', 'false']]);
+
+  assert.equal(toggle.textContent, '展开全部 (5)');
+  toggle.click();
+  assert.ok(cards.every(card => card.open));
+  assert.equal(toggle.textContent, '折叠内部');
+  assert.equal(text(get('poseModel'), '.v2-struct-source'), 'operator-default');
+  assert.deepEqual(fields('poseModel'), [['angleTrialsDeg', 'deg[]', '[-1,0,1]'], ['scales', 'num[]', '[1,2]'], ['method', 'str', 'orthogonal']]);
+  toggle.click();
+  assert.deepEqual(cards.map(card => card.open), [true, true, true, true, false, false, false, false, false]);
+});
+
+test('Module Info groups flat values by purpose and keeps pixel guards out of thresholds', t => {
+  const {cards, names, get, fields, text, toggle} = structGraphFixture(t, {
+    seedLevel: 65, minWorkpieceAreaPx: 120, ringInnerPx: 4, ringOuterPx: 12,
+    minRingBrightFrac: 0.19, minSideBrightFrac: 0.11, minRingContrastDelta: 8.5, minimumBandPixels: 42,
+    sigma: 1.5, verbose: false,
+  }, {parameters: [
+    {name: 'minRingBrightFrac', source: 'agent-proposal', reason: '核对环带亮像素占比。'},
+  ]});
+  assert.deepEqual(names, ['struct thresholds', 'struct geometry', 'struct search', 'struct other']);
+  assert.deepEqual(cards.map(card => card.open), [true, true, false, false]);
+  assert.deepEqual(fields('thresholds'), [
+    ['minRingBrightFrac', 'ratio', '0.19'], ['minSideBrightFrac', 'ratio', '0.11'], ['minRingContrastDelta', 'float', '8.5'],
+  ]);
+  assert.deepEqual(fields('geometry'), [
+    ['minWorkpieceAreaPx', 'px', '120'], ['ringInnerPx', 'px', '4'], ['ringOuterPx', 'px', '12'], ['minimumBandPixels', 'px', '42'],
+  ]);
+  assert.deepEqual(fields('search'), [['seedLevel', 'int', '65'], ['sigma', 'float', '1.5']]);
+  assert.equal(text(get('thresholds'), '.v2-struct-reason'), 'minRingBrightFrac · 核对环带亮像素占比。');
+  assert.equal(toggle.textContent, '展开全部 (2)');
+});
+
+test('Module Info opens a single small flat group and hides the bulk toggle', t => {
+  const {cards, fields, toggle} = structGraphFixture(t, {seedLevel: 65, sigma: 1.5});
+  assert.equal(cards.length, 1);
+  assert.equal(cards[0].open, true);
+  assert.equal(fields('search').length, 2);
+  assert.equal(toggle, null);
+});
+
+function illustratedGraphFixture(t) {
+  const fixture = graphDomFixture(t);
   const node = fixture.store.project.purposeScheme.operatorGraph.nodes.find(node => node.id === 'band');
   node.description = '备用说明';
   node.documentation = [
@@ -635,8 +737,7 @@ function illustratedGraphFixture(t) {
     '```html\n<button data-node-animation>切换图解</button><script>document.body.dataset.ready = "yes"</script>\n```',
     '```svg\n<svg viewBox="0 0 40 40"><circle cx="20" cy="20" r="8"/></svg>\n```',
   ].join('\n\n');
-  window.document.body.append(fixture.host.root);
-  return {...fixture, window};
+  return fixture;
 }
 
 test('Module Info renders Markdown and sandboxed HTML and SVG figures in the browser', t => {

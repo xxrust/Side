@@ -111,18 +111,170 @@ function formatCompactValue(value) {
   return '{…}';
 }
 
-function flattenParams(obj, prefix = '', out = []) {
-  if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return out;
-  for (const [key, value] of Object.entries(obj)) {
-    if (key === 'description' || key === 'scope') continue;
-    const path = prefix ? `${prefix}.${key}` : key;
-    if (value && typeof value === 'object' && !Array.isArray(value)) {
-      flattenParams(value, path, out);
-    } else {
-      out.push([path, Array.isArray(value) ? JSON.stringify(value) : String(value ?? '—')]);
-    }
+const flatParameterGroups = [
+  {name: 'thresholds', label: '判定门槛', tone: 'decision', core: true},
+  {name: 'geometry', label: '几何与环带', core: true},
+  {name: 'search', label: '预处理与搜索', core: false},
+  {name: 'other', label: '其余参数', core: false},
+];
+
+const ontologyStructLabels = {objects: '本体', relations: '关系', defects: '缺陷', quantities: '量测'};
+const isParameterRecord = value => value !== null && typeof value === 'object' && !Array.isArray(value);
+const ontologyKey = name => name.toLowerCase().replace(/[\s_.-]+/g, '');
+
+function flatParameterGroup(key) {
+  const sizeGuard = /area|pixels$|pixel_?count/i.test(key);
+  if (!sizeGuard && /min|max|thresh|tol|frac|delta|contrast|limit|score/i.test(key)) return 'thresholds';
+  if (/ring|margin|width|height|radius|px$|pixels$|roi|poly|box/i.test(key)) return 'geometry';
+  if (sizeGuard || /seed|sigma|blur|area|scan|level|step/i.test(key)) return 'search';
+  return 'other';
+}
+
+function parameterType(key, value) {
+  const array = Array.isArray(value);
+  const suffix = array ? '[]' : '';
+  if (/px$|pixels$/i.test(key)) return `px${suffix}`;
+  if (/deg$/i.test(key)) return `deg${suffix}`;
+  if (/frac$|quantile$|coverage$|weight$|score$/i.test(key)) return `ratio${suffix}`;
+  if (array) {
+    if (!value.length) return '[]';
+    if (value.every(item => typeof item === 'number')) return 'num[]';
+    if (value.every(item => typeof item === 'string')) return 'str[]';
+    return 'array';
   }
-  return out;
+  if (typeof value === 'boolean') return 'bool';
+  if (typeof value === 'string') return 'str';
+  if (typeof value === 'number') return Number.isInteger(value) ? 'int' : 'float';
+  return 'null';
+}
+
+function parameterFields(record, prefix = '') {
+  return Object.entries(record).flatMap(([key, value]) => {
+    const name = prefix ? `${prefix}.${key}` : key;
+    if (isParameterRecord(value)) return parameterFields(value, name);
+    return {name, type: parameterType(key, value), value};
+  });
+}
+
+function parameterStructs(parameters, justification, ontology) {
+  const rationales = new Map((justification || []).map(({name, source, reason}) => [name, {source, reason}]));
+  const entities = new Map(understandingEntries(ontology)
+    .filter(entry => Object.hasOwn(ontologyStructLabels, entry.kind))
+    .map(entry => [ontologyKey(entry.id), entry]));
+  const nested = [];
+  const flat = new Map(flatParameterGroups.map(({name}) => [name, []]));
+  for (const [name, value] of Object.entries(parameters || {})) {
+    if (!isParameterRecord(value)) {
+      flat.get(flatParameterGroup(name)).push({name, type: parameterType(name, value), value});
+      continue;
+    }
+
+    const key = ontologyKey(name);
+    const entity = entities.get(key) || entities.get(key.replace(/prior$|model$|spec$/, ''));
+    const physical = entity?.kind === 'objects' && (!entity.ontologyType || entity.ontologyType === 'PhysicalObject');
+    const rule = /^(decision|thresholds|criteria|spec)$/.test(key);
+    const core = rule || physical;
+    let label = '内部求解';
+    let tone = '';
+    let hint = '';
+    if (key === 'display') {
+      label = '仅显示';
+      hint = '仅显示·不参与分类';
+    } else if (rule) {
+      label = key === 'thresholds' ? '判定门槛' : '判定规则';
+      tone = 'decision';
+    } else if (entity) {
+      label = `${ontologyStructLabels[entity.kind]} · ${entity.name}`;
+      tone = 'ontology';
+    }
+    const rationale = rationales.get(name);
+    nested.push({name, label, tone, hint, core, fields: parameterFields(value), notes: rationale ? [rationale] : []});
+  }
+
+  const groups = flatParameterGroups.flatMap(group => {
+    const fields = flat.get(group.name);
+    if (!fields.length) return [];
+    const notes = fields.filter(field => rationales.has(field.name))
+      .map(({name}) => ({name, ...rationales.get(name)}));
+    if (rationales.has(group.name) && !fields.some(field => field.name === group.name)) {
+      notes.unshift(rationales.get(group.name));
+    }
+    return {...group, fields, notes};
+  });
+  const structs = [...nested, ...groups].sort((a, b) => Number(b.core) - Number(a.core));
+  return structs.map(struct => ({
+    ...struct,
+    defaultOpen: struct.core || (nested.length === 0 && groups.length === 1 && struct.fields.length <= 6),
+  }));
+}
+
+function renderParameterStruct(struct) {
+  const card = el('details', 'v2-struct-card');
+  card.open = struct.defaultOpen;
+  const summary = el('summary', 'v2-struct-head');
+  const identifier = cell(`struct ${struct.name}`, 'v2-struct-name');
+  const badge = cell(struct.label, 'v2-struct-badge');
+  badge.dataset.tone = struct.tone || '';
+  if (struct.hint) badge.title = struct.hint;
+  const reasons = struct.notes.filter(note => note.reason).map(note => note.reason);
+  if (reasons.length) {
+    summary.title = reasons.join('\n');
+    identifier.title = `${identifier.textContent}\n${summary.title}`;
+    badge.title = `${badge.title}\n${summary.title}`;
+  }
+  summary.append(identifier, badge, el('span', 'v2-struct-count', `${struct.fields.length} 字段`));
+
+  const body = el('div', 'v2-struct-body');
+  for (const {name, source, reason} of struct.notes) {
+    if (!source && !reason) continue;
+    const note = el('div', 'v2-struct-note');
+    if (source) note.append(cell(source, 'v2-struct-source'));
+    if (name || reason) {
+      note.append(cell([name, reason].filter(Boolean).join(' · '), 'v2-struct-reason'));
+    }
+    body.append(note);
+  }
+  const fields = el('dl', 'v2-struct-fields');
+  for (const {name, type, value} of struct.fields) {
+    const label = el('dt', 'v2-struct-field');
+    label.title = name;
+    name.split(/(?<=[a-z0-9])(?=[A-Z])|(?<=[._-])/).forEach((part, index) => {
+      if (index) label.append(el('wbr'));
+      label.append(document.createTextNode(part));
+    });
+    const formatted = Array.isArray(value) ? JSON.stringify(value) : String(value ?? '—');
+    fields.append(label, el('dd', 'v2-struct-type', type), el('dd', 'v2-struct-value', formatted));
+  }
+  body.append(fields);
+  card.append(summary, body);
+  return card;
+}
+
+function renderParameterLayer(section, head, structs) {
+  const cards = structs.map(renderParameterStruct);
+  const internal = cards.filter((_, index) => !structs[index].defaultOpen);
+  if (internal.length) {
+    const button = el('button', 'v2-tui-hint v2-struct-toggle');
+    button.type = 'button';
+    const update = () => {
+      const closed = internal.filter(card => !card.open).length;
+      button.textContent = closed ? `展开全部 (${closed})` : '折叠内部';
+    };
+    for (const card of internal) card.addEventListener('toggle', update);
+    button.onclick = () => {
+      if (internal.some(card => !card.open)) {
+        for (const card of cards) card.open = true;
+      } else {
+        for (const card of internal) card.open = false;
+      }
+      update();
+    };
+    update();
+    head.append(button);
+  }
+  const list = el('div', 'v2-struct-list');
+  list.append(...cards);
+  section.append(list);
 }
 
 function extractRunMetrics(run) {
@@ -559,7 +711,9 @@ export class ProjectionHost {
 
     const layers = el('div', 'v2-node-layers');
     const l1 = el('section', 'v2-node-layer');
-    l1.append(el('h3', 'v2-node-layer-title', 'L1 参数阈值与边界前提'));
+    const l1Head = el('header', 'v2-struct-layer-head');
+    l1Head.append(el('h3', 'v2-node-layer-title', 'L1 结构体参数与边界前提'));
+    l1.append(l1Head);
     const docNode = {...definition, title: node.title || id, documentation: definition.documentation ?? node.documentation};
     const docText = nodeDocumentation(docNode).text;
     const hasDocumentation = Boolean(docText.trim());
@@ -567,12 +721,15 @@ export class ProjectionHost {
     if (description) l1.append(el('div', 'v2-module-description', description));
     const boundaries = (definition.justification?.boundaries || []).map(b => b.condition).filter(Boolean);
     if (boundaries.length) {
+      const boundary = el('div', 'v2-struct-boundaries');
       const list = el('ul', 'v2-node-boundaries');
       list.append(...boundaries.map(condition => el('li', '', condition)));
-      l1.append(el('div', 'v2-tui-muted', '边界前提'), list);
+      boundary.append(el('div', 'v2-tui-muted', '边界前提'), list);
+      l1.append(boundary);
     }
-    const params = flattenParams(definition.parameters);
-    if (params.length) l1.append(moduleValues(params));
+    const ontology = understandingState(this.store.project).current?.content;
+    const structs = parameterStructs(definition.parameters, definition.justification?.parameters, ontology);
+    if (structs.length) renderParameterLayer(l1, l1Head, structs);
     else if (!hasDocumentation && !description && !boundaries.length) {
       l1.append(el('div', 'v2-tui-muted', node.details?.[0]?.join(' · ') || '尚无模块文档或参数'));
     }

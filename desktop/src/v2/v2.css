@@ -1036,6 +1036,7 @@ button.v2-tui-hint:focus-visible,
 
 .v2-module-info {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 24px;
   width: 100%;
   max-width: 1500px;
@@ -1136,6 +1137,146 @@ button.v2-tui-hint:focus-visible,
   margin: 0;
   padding-inline-start: 1.4em;
   color: var(--amber);
+}
+.v2-struct-layer-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+}
+.v2-struct-toggle {
+  margin-inline-start: auto;
+  padding: 2px 6px;
+  border: 1px solid var(--border-strong);
+  border-radius: 3px;
+  font-size: 11px;
+  color: var(--text-secondary);
+}
+.v2-struct-boundaries .v2-tui-muted { font-size: 12px; }
+.v2-struct-boundaries .v2-node-boundaries {
+  margin-top: 3px;
+  font-size: 12px;
+  line-height: 1.5;
+}
+.v2-struct-list {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 5px;
+}
+.v2-struct-card {
+  border: 1px solid var(--border);
+  border-radius: 3px;
+  background: var(--bg-bench);
+  font-family: var(--font-mono);
+}
+.v2-struct-head {
+  display: grid;
+  grid-template-columns: 9px minmax(0, 1fr) minmax(0, auto) auto;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 8px;
+  cursor: pointer;
+}
+.v2-struct-head::-webkit-details-marker { display: none; }
+.v2-struct-head::before {
+  content: '';
+  width: 6px;
+  height: 6px;
+  border-right: 1px solid currentColor;
+  border-bottom: 1px solid currentColor;
+  color: var(--text-secondary);
+  transform: rotate(-45deg);
+}
+.v2-struct-card[open] > .v2-struct-head::before { transform: rotate(45deg); }
+.v2-struct-head:hover { background: var(--bg-elevated); }
+.v2-struct-head:focus-visible { outline: 1px solid var(--cyan); }
+.v2-struct-name {
+  font-size: 12px;
+  text-wrap: balance;
+  overflow-wrap: anywhere;
+}
+.v2-struct-badge,
+.v2-struct-source {
+  border: 1px solid var(--border);
+  border-radius: 2px;
+  padding: 1px 4px;
+  font-size: 10.5px;
+  color: var(--text-secondary);
+}
+.v2-struct-badge {
+  max-width: 24ch;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.v2-struct-badge[data-tone="ontology"] {
+  border-color: rgba(56, 189, 248, 0.45);
+  color: var(--cyan);
+}
+.v2-struct-badge[data-tone="decision"] {
+  border-color: rgba(52, 211, 153, 0.45);
+  color: var(--emerald);
+}
+.v2-struct-count {
+  font-size: 11px;
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.v2-struct-body { padding: 0 8px 3px; }
+.v2-struct-note {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 3px 6px;
+  padding-block: 5px;
+  border-top: 1px solid var(--border);
+}
+.v2-struct-source { overflow-wrap: anywhere; }
+.v2-struct-reason {
+  flex: 1 1 16ch;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  font: 12px/1.45 var(--font-sans);
+  color: var(--text-secondary);
+}
+.v2-struct-fields {
+  display: grid;
+  grid-template-columns: minmax(0, 3fr) auto minmax(0, 2fr);
+  align-items: start;
+  column-gap: 6px;
+  margin: 0;
+  padding-block: 3px;
+  border-top: 1px solid var(--border);
+  font-size: 12px;
+  line-height: 1.35;
+}
+.v2-struct-fields > * { margin: 0; }
+.v2-struct-field,
+.v2-struct-value {
+  padding-block: 3px;
+  overflow-wrap: anywhere;
+}
+.v2-struct-field {
+  color: var(--text-secondary);
+  text-wrap: balance;
+}
+.v2-struct-type {
+  justify-self: start;
+  margin-block: 2px;
+  padding: 0 3px;
+  border: 1px solid var(--border);
+  border-radius: 2px;
+  font-size: 10.5px;
+  color: var(--text-muted);
+}
+.v2-struct-value {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
 }
 .v2-module-values {
   display: grid;
