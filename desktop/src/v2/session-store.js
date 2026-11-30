@@ -178,12 +178,15 @@ const agentPointSchema = {anyOf: [
   {type: 'array', items: {type: 'number'}, minItems: 2, maxItems: 2},
 ]};
 
+const companionToolAnnotations = Object.freeze({
+  readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false,
+});
+
 export const V2_MCP_TOOLS = [
   {
     name: 'get_project_context',
     description: '获取当前 AgentCV 项目摘要、活动图像、人类标注列表 (#1, #2...)、方案状态与未决异常。',
     inputSchema: {type: 'object', properties: {}},
-    annotations: {readOnlyHint: true, openWorldHint: false},
   },
   {
     name: 'resolve_visual_ref',
@@ -195,7 +198,6 @@ export const V2_MCP_TOOLS = [
         image_id: {type: 'string', description: '可选图像 ID 或文件名，省略时使用当前活动图'},
       },
     },
-    annotations: {readOnlyHint: true, openWorldHint: false},
   },
   {
     name: 'annotate_overlay',
@@ -246,7 +248,6 @@ export const V2_MCP_TOOLS = [
     name: 'get_ontology',
     description: '读取项目本体规格（对象、关系、物理量测、缺陷分类、验收条件与未决异常）。',
     inputSchema: {type: 'object', properties: {}},
-    annotations: {readOnlyHint: true, openWorldHint: false},
   },
   {
     name: 'run_inspection',
@@ -269,7 +270,12 @@ export const V2_MCP_TOOLS = [
       required: ['view'],
     },
   },
-];
+  {
+    name: 'reload_project',
+    description: '从磁盘重新载入当前已打开的 .agentcv 项目（例如在磁盘上修改方案后同步到当前画布），尽量保持当前活动图与 L1 人工标注不丢失。',
+    inputSchema: {type: 'object', properties: {}},
+  },
+].map(tool => ({...tool, annotations: companionToolAnnotations}));
 
 export class SessionStore extends EventTarget {
   constructor() {
@@ -285,6 +291,8 @@ export class SessionStore extends EventTarget {
     // Active projection: 'stage' | 'graph' | 'ontology' | 'matrix' | 'history'
     this.projection = 'stage';
     this.projectionFilter = null;
+    this.externalPreview = null;
+    this.externalPreviewRequest = null;
 
     // Non-destructive layer state keyed by imageId
     this.allocator = new AnchorAllocator();
@@ -360,6 +368,7 @@ export class SessionStore extends EventTarget {
   }
 
   emitChange(kind = 'change', detail = {}) {
+    if (kind === 'project-loaded') this.clearExternalPreview();
     this.dispatchEvent(new CustomEvent(kind, {detail}));
     if (kind !== 'change') {
       this.dispatchEvent(new CustomEvent('change', {detail: {kind, ...detail}}));
@@ -447,6 +456,7 @@ export class SessionStore extends EventTarget {
   selectImage(imageId, {fromUser = true} = {}) {
     const img = this.findImage(imageId);
     if (!img) return null;
+    this.clearExternalPreview();
     if (this.project.data.activeId !== img.id) {
       this.project.data.activeId = img.id;
       this.activeStepArtifactId = null;
@@ -553,6 +563,7 @@ export class SessionStore extends EventTarget {
   }
 
   setActiveStep(nodeId, artifactId = null) {
+    this.clearExternalPreview();
     this.activeStepNodeId = nodeId;
     this.activeStepArtifactId = artifactId;
     if (nodeId == null) this.stepCompareOriginal = false;
@@ -908,10 +919,15 @@ export class SessionStore extends EventTarget {
   /**
    * Project lifecycle operations (invoked via /commands or ⌘K, ZERO top-bar CRUD buttons).
    */
-  async openProjectByPath(path) {
+  async openProjectByPath(path, {restore = null} = {}) {
     if (!isTauri()) throw new Error('浏览器预览模式不支持读取本地绝对路径，请拖入 .agentcv 文件夹或 JSON 文件');
+    const project = this.project;
+    const epoch = project.epoch;
     const loaded = await invoke('open_project_document', {path});
-    return this._applyLoadedProject(loaded, loaded?.path || path);
+    if (restore && (this.project !== project || project.epoch !== epoch || this.projectPath !== path)) {
+      throw new Error('项目已切换，无法重新载入');
+    }
+    return this._applyLoadedProject(loaded, loaded?.path || path, restore);
   }
 
   async openProjectDialog() {
@@ -924,7 +940,7 @@ export class SessionStore extends EventTarget {
     return this._applyLoadedProject(loaded, loaded.path || loaded.directory || null);
   }
 
-  async _applyLoadedProject(loaded, pathHint = null) {
+  async _applyLoadedProject(loaded, pathHint = null, restore = null) {
     let data = loaded?.project || loaded?.data || loaded;
     if (typeof loaded?.content === 'string') {
       data = JSON.parse(loaded.content);
@@ -944,11 +960,14 @@ export class SessionStore extends EventTarget {
     this.decodedCache.clear();
     this._resetInspection();
     this.humanMarks.clear();
+    this.undoStack = [];
+    this.redoStack = [];
     this.agentTurns.clear();
     this.activeTurnByImage.clear();
     this.pendingChips = [];
     this.navEpoch++;
     this.layout = {mode: 'IN_PLACE', divider: 0.5, opacity: 0.45, rightImageId: null, raster: null, contactIds: null};
+    if (restore) this._restoreReloadState(restore);
     this.emitChange('project-loaded', {title: this.projectTitle, path: this.projectPath, imageCount: (this.project.data.images || []).length});
     return {
       ok: true,
@@ -956,6 +975,53 @@ export class SessionStore extends EventTarget {
       path: this.projectPath,
       images: (this.project.data.images || []).length,
       text: `已打开项目「${this.projectTitle}」（${(this.project.data.images || []).length} 张图像）`,
+    };
+  }
+
+  _restoreReloadState({activeImage, marksByName, stepId}) {
+    const images = this.project.data.images || [];
+    if (activeImage) {
+      const image = images.find(img => img.id === activeImage.id) || images.find(img => img.name === activeImage.name);
+      if (image) this.project.data.activeId = image.id;
+    }
+    const nameCounts = new Map();
+    for (const {name} of images) nameCounts.set(name, (nameCounts.get(name) || 0) + 1);
+    for (const image of images) {
+      const saved = marksByName.get(image.name);
+      const marks = saved?.get(image.id) ||
+        (saved?.size === 1 && nameCounts.get(image.name) === 1 ? saved.values().next().value : null);
+      if (!marks?.length) continue;
+      const ref = this.imageRefOf(image);
+      this.humanMarks.set(image.id, marks.map(mark => {
+        this.allocator.observeExisting(ref, mark.number);
+        return {...mark, imageId: image.id, uri: canonicalUri('roi', {
+          assetId: ref.assetId, imageRev: ref.revision, frame: ref.frame,
+          markId: `m${mark.number}`, markRev: mark.revision,
+        })};
+      }));
+    }
+    if (this.project.purposeScheme?.operatorGraph?.nodes?.some(node => node.id === stepId)) {
+      this.activeStepNodeId = stepId;
+    }
+  }
+
+  async reloadProject() {
+    if (!this.projectPath) throw new Error('当前无已打开的项目路径');
+    const activeImage = this.activeImage();
+    const stepId = this.activeStepNodeId;
+    const marksByName = new Map();
+    for (const {id, name} of this.project.data.images || []) {
+      if (!marksByName.has(name)) marksByName.set(name, new Map());
+      marksByName.get(name).set(id, this.getHumanMarks(id));
+    }
+    await this.openProjectByPath(this.projectPath, {restore: {activeImage, marksByName, stepId}});
+    const image = this.activeImage();
+    return {
+      ok: true,
+      project: this.projectTitle,
+      path: this.projectPath,
+      imageCount: (this.project.data.images || []).length,
+      activeImage: image ? {id: image.id, name: image.name, width: image.width, height: image.height} : null,
     };
   }
 
@@ -968,6 +1034,8 @@ export class SessionStore extends EventTarget {
     this.decodedCache.clear();
     this._resetInspection();
     this.humanMarks.clear();
+    this.undoStack = [];
+    this.redoStack = [];
     this.agentTurns.clear();
     this.activeTurnByImage.clear();
     this.pendingChips = [];
@@ -1133,6 +1201,49 @@ export class SessionStore extends EventTarget {
     this.activity.overlayOpen = next !== 'stage';
     this.emitChange('projection-changed', {projection: next, filter});
     return {ok: true, projection: next};
+  }
+
+  async openTerminalLink(uri, {external = false} = {}) {
+    if (!isTauri()) return {ok: false, text: '浏览器预览不支持读取本机文件：' + uri};
+    const web = /^https?:\/\//i.test(uri);
+    if (!external && !web) {
+      let localPath = uri;
+      if (/^file:\/\//i.test(uri)) {
+        const path = uri.slice(7).replace(/^localhost(?=\/)/i, '');
+        if (!path.startsWith('/') || path.startsWith('//')) throw new Error('仅支持本机文件 URI');
+        localPath = decodeURIComponent(path);
+        if (/^\/[a-z]:\//i.test(localPath) && /^win/i.test(globalThis.navigator?.platform || '')) {
+          localPath = localPath.slice(1);
+        }
+      }
+      if (/\.(png|jpe?g|bmp|webp|gif|tiff?)$/i.test(localPath)) {
+        const request = {};
+        this.externalPreviewRequest = request;
+        try {
+          const res = await invoke('ghostty_read_preview_image', {path: localPath});
+          if (this.externalPreviewRequest !== request) return {ok: false};
+          this.externalPreview = res;
+          if (this.projection !== 'stage') this.setProjection('stage');
+          this.emitChange('external-preview-changed', {preview: res});
+          return {ok: true, text: '已在画布打开对比图：' + res.name + '（按 Esc 返回）'};
+        } catch (error) {
+          if (this.externalPreviewRequest !== request) return {ok: false};
+          throw error;
+        } finally {
+          if (this.externalPreviewRequest === request) this.externalPreviewRequest = null;
+        }
+      }
+    }
+    await invoke('ghostty_open_target', {target: uri});
+    return {ok: true, text: '已在系统应用中打开：' + uri};
+  }
+
+  clearExternalPreview() {
+    this.externalPreviewRequest = null;
+    if (!this.externalPreview) return false;
+    this.externalPreview = null;
+    this.emitChange('external-preview-changed', {preview: null});
+    return true;
   }
 
   /**
@@ -1383,6 +1494,10 @@ export class SessionStore extends EventTarget {
     const args = params.arguments || {};
 
     switch (name) {
+      case 'reload_project': {
+        const res = await this.reloadProject();
+        return {content: [{type: 'text', text: JSON.stringify(res)}]};
+      }
       case 'get_project_context': {
         const img = this.activeImage();
         const marks = img ? this.getHumanMarks(img.id) : [];

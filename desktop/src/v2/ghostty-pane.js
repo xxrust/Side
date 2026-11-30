@@ -52,6 +52,87 @@ const TERMINAL_QUERY_REPLIES = {
 };
 const queryDecoder = new TextDecoder('latin1');
 
+export function createOsc8Tracker() {
+  const links = [];
+  let tail = '';
+  let uri = '';
+  let label = '';
+  // Complete OSC/CSI/ESC sequences, an incomplete sequence at the end, or plain text.
+  const tokens = /\x1b(?:\][^\x07\x1b]*(?:\x07|\x1b\\)|\[[0-?]*[ -/]*[@-~])|(?<tail>\x1b(?:\][^\x07\x1b]*\x1b?|\[[0-?]*[ -/]*|[ -/]*)$)|\x1b[ -/]*[0-~]|[^\x1b]+/g;
+  const osc8 = /^\x1b\]8;[^;\x07\x1b]*;([^\x07\x1b]*)(?:\x07|\x1b\\)$/;
+  const normalize = text => text.replace(/\s+/g, ' ');
+
+  return {
+    ingest(chunk) {
+      const output = tail + chunk;
+      tail = '';
+      for (const match of output.matchAll(tokens)) {
+        const [token] = match;
+        if (match.groups.tail) {
+          tail = token.length <= 16384 ? token : '';
+          break;
+        }
+        const hyperlink = token.match(osc8);
+        if (hyperlink) {
+          if (uri && label.trim()) {
+            links.unshift({label: normalize(label), uri});
+            if (links.length > 200) links.pop();
+          }
+          uri = hyperlink[1];
+          label = '';
+        } else if (uri && !token.startsWith('\x1b')) {
+          label += token.replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/g, '');
+          if (label.length > 16384) {
+            label = '';
+            uri = '';
+          }
+        }
+      }
+    },
+    resolve(runText) {
+      const text = normalize(runText);
+      const trimmed = text.trim();
+      if (!trimmed) return null;
+      return (links.find(link => link.label === text) ||
+        links.find(link => link.label.trim() === trimmed) ||
+        links.find(({label}) => (trimmed.length >= 2 && label.trim().includes(trimmed)) ||
+          trimmed.includes(label.trim())))?.uri ?? null;
+    },
+  };
+}
+
+function terminalLinkRow(line) {
+  const row = {text: '', startCols: [], endCols: [], runs: [], length: line.length, wrapped: line.isWrapped};
+  let run = null;
+  for (let col = 0; col < line.length; col++) {
+    const cell = line.getCell(col);
+    const width = cell?.getWidth() ?? 1;
+    if (width === 0) continue;
+    const chars = cell?.getChars() || ' ';
+    const id = cell?.getHyperlinkId() ?? 0;
+    const end = col + width - 1;
+    if (id > 0) {
+      if (run?.id !== id) {
+        run = {id, text: '', start: col, end};
+        row.runs.push(run);
+      }
+      run.text += chars;
+      run.end = end;
+    } else {
+      run = null;
+    }
+    row.text += chars;
+    for (let i = 0; i < chars.length; i++) {
+      row.startCols.push(col);
+      row.endCols.push(end);
+    }
+  }
+  return row;
+}
+
+const BARE_FILE = /(?<![^\s\x22'\x60<([{=，。；：、])(?:(?:file:\/\/|\/|[a-z]:[\\/])[^\s\x22'\x60<>\[\]{}]+?\.(?:png|jpe?g|bmp|webp|gif|tiff?|md|json|txt|pdf))(?=$|[\s\x22'\x60>\])},;!?，。；：、]|\.(?=\s|$))/gi;
+const QUOTED_FILE = /([\x22'\x60])((?:file:\/\/|\/|[a-z]:[\\/])[^\x22'\x60\r\n]+?\.(?:png|jpe?g|bmp|webp|gif|tiff?|md|json|txt|pdf))\1/gi;
+
 const COMPANION_COMMANDS = new Map([
   ['/open', [' [路径]', '打开 .agentcv 项目']],
   ['/new-project', [' [名称]', '新建空白视觉项目']],
@@ -108,11 +189,12 @@ function el(tag, cls, text) {
 }
 
 export class GhosttyPane {
-  constructor({store, onHoverToken, onFlipSplit, onReturnToStage}) {
+  constructor({store, onHoverToken, onFlipSplit, onReturnToStage, onOpenExternalLink}) {
     this.store = store;
     this.onHoverToken = onHoverToken;
     this.onFlipSplit = onFlipSplit;
     this.onReturnToStage = onReturnToStage;
+    this.onOpenExternalLink = onOpenExternalLink;
 
     this.root = el('aside', 'v2-ghostty-pane');
     this.root.setAttribute('aria-label', 'Ghostty 终端');
@@ -400,36 +482,27 @@ export class GhosttyPane {
     if (!this.term?.registerLinkProvider) return;
     this.term.registerLinkProvider({
       provideLinks: (lineNumber, callback) => {
-        const line = this.term.buffer.active.getLine(lineNumber);
-        if (!line) {
-          callback(undefined);
-          return;
-        }
-        // Ghostty-web uses zero-based cell coordinates, including wide CJK cells.
-        let text = '';
-        const startCols = [];
-        const endCols = [];
-        for (let col = 0; col < line.length; col++) {
-          const cell = line.getCell(col);
-          const width = cell.getWidth();
-          if (width === 0) continue;
-          const chars = cell.getChars() || ' ';
-          text += chars;
-          for (let i = 0; i < chars.length; i++) {
-            startCols.push(col);
-            endCols.push(col + width - 1);
+        const buffer = this.term.buffer.active;
+        const rows = new Map();
+        const getRow = y => {
+          if (!rows.has(y)) {
+            const line = buffer.getLine(y);
+            rows.set(y, line ? terminalLinkRow(line) : null);
           }
-        }
-        const found = parseTerminalTokens(text);
-        if (!found.length) {
+          return rows.get(y);
+        };
+        const row = getRow(lineNumber);
+        if (!row) {
           callback(undefined);
           return;
         }
-        const links = found.map(tok => ({
-          range: {
-            start: {x: startCols[tok.start], y: lineNumber},
-            end: {x: endCols[tok.end - 1], y: lineNumber},
-          },
+        const {text, startCols, endCols} = row;
+        const rowRange = (start, end) => ({
+          start: {x: startCols[start], y: lineNumber},
+          end: {x: endCols[end - 1], y: lineNumber},
+        });
+        const links = parseTerminalTokens(text).map(tok => ({
+          range: rowRange(tok.start, tok.end),
           text: tok.raw,
           activate: ev => {
             const openNew = Boolean(ev?.metaKey || ev?.ctrlKey);
@@ -439,7 +512,56 @@ export class GhosttyPane {
             this.onHoverToken?.(active ? tok : null);
           },
         }));
-        callback(links);
+        const externalLink = (uri, label, range) => ({
+          range,
+          text: label,
+          activate: ev => this.onOpenExternalLink?.(uri, {external: Boolean(ev?.metaKey || ev?.ctrlKey)}),
+        });
+
+        const tracker = this.pty?.osc8;
+        for (const run of tracker ? row.runs : []) {
+          const continues = (leftRow, left, rightRow, right) =>
+            left?.id === run.id && right?.id === run.id && right.start === 0 &&
+            (left.end === leftRow.length - 1 ||
+              (rightRow.wrapped && left.end === leftRow.length - 2 && leftRow.text.endsWith(' ')));
+          let fullText = run.text;
+          let first = run;
+          let last = run;
+          let top = lineNumber;
+          let bottom = lineNumber;
+          while (top > 0 && first.start === 0) {
+            const prev = getRow(top - 1);
+            const prevRun = prev?.runs.at(-1);
+            if (!continues(prev, prevRun, getRow(top), first)) break;
+            fullText = prevRun.text + fullText;
+            first = prevRun;
+            top--;
+          }
+          while (last.end >= getRow(bottom).length - 2) {
+            const next = getRow(bottom + 1);
+            const nextRun = next?.runs[0];
+            if (!continues(getRow(bottom), last, next, nextRun)) break;
+            fullText += nextRun.text;
+            last = nextRun;
+            bottom++;
+          }
+          const uri = tracker.resolve(fullText) || tracker.resolve(run.text);
+          if (uri) links.push(externalLink(uri, fullText, {
+            start: {x: first.start, y: top},
+            end: {x: last.end, y: bottom},
+          }));
+        }
+
+        const addBareFile = (path, start) => {
+          const range = rowRange(start, start + path.length);
+          const overlaps = links.some(({range: other}) =>
+            (other.start.y < lineNumber || (other.start.y === lineNumber && other.start.x <= range.end.x)) &&
+            (other.end.y > lineNumber || (other.end.y === lineNumber && other.end.x >= range.start.x)));
+          if (!overlaps) links.push(externalLink(path, path, range));
+        };
+        for (const match of text.matchAll(QUOTED_FILE)) addBareFile(match[2], match.index + 1);
+        for (const match of text.matchAll(BARE_FILE)) addBareFile(match[0], match.index);
+        callback(links.length ? links : undefined);
       },
     });
   }
@@ -451,6 +573,7 @@ export class GhosttyPane {
       const pty = this.pty;
       if (!pty || sessionId !== pty.id || pty.exited || !data) return;
       const bytes = base64ToUint8(data);
+      pty.osc8.ingest(pty.outputDecoder.decode(bytes, {stream: true}));
       const output = pty.queryTail + queryDecoder.decode(bytes);
       // Retain only an incomplete query, since PTY reads may split escape sequences.
       pty.queryTail = output.match(PARTIAL_TERMINAL_QUERY)?.[0] || '';
@@ -578,7 +701,10 @@ export class GhosttyPane {
         rows: this.term.rows || 28,
         env: spec.env,
       });
-      pty = {id, ready, writes: ready.catch(() => {}), projectPath: spec.cwd, queryTail: '', exited: false};
+      pty = {
+        id, ready, writes: ready.catch(() => {}), projectPath: spec.cwd, queryTail: '', exited: false,
+        osc8: createOsc8Tracker(), outputDecoder: new TextDecoder(),
+      };
       this.pty = pty;
       await ready;
     } catch (err) {

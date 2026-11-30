@@ -491,6 +491,8 @@ fn main() {
             ghostty_pty::ghostty_pty_write,
             ghostty_pty::ghostty_pty_resize,
             ghostty_pty::ghostty_pty_kill,
+            ghostty_pty::ghostty_read_preview_image,
+            ghostty_pty::ghostty_open_target,
             ghostty_pty::ghostty_open_external,
             session_bridge::session_bridge_start,
             session_bridge::session_bridge_respond

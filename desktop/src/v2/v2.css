@@ -361,6 +361,11 @@ button, select, input {
 }
 
 .v2-step-hud .v2-hud-btn { flex: none; }
+.v2-external-hud span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 .v2-hud-btn:disabled { opacity: 0.5; cursor: default; }
 
 .v2-hud-pill.v2-hud-cyan,

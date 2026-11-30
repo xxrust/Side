@@ -6,17 +6,19 @@ use base64::{engine::general_purpose::STANDARD, Engine};
 use serde_json::{json, Value};
 use std::{
     collections::HashMap,
+    io::Read,
     path::{Path, PathBuf},
+    process::Command,
     sync::Mutex,
 };
 use tauri::{Emitter, State};
 
 #[cfg(unix)]
 use std::{
-    io::{Read, Write},
+    io::Write,
     os::fd::{FromRawFd, RawFd},
     os::unix::process::CommandExt,
-    process::{Child, Command, Stdio},
+    process::{Child, Stdio},
     sync::Arc,
 };
 
@@ -403,6 +405,145 @@ pub fn ghostty_pty_kill(
     _state: State<GhosttyPtyRegistry>,
     _session_id: String,
 ) -> Result<(), String> {
+    Ok(())
+}
+
+fn percent_decode(value: &str) -> Result<String, String> {
+    let mut input = value.bytes();
+    let mut decoded = Vec::with_capacity(value.len());
+    while let Some(byte) = input.next() {
+        if byte == b'%' {
+            let hex = |byte: Option<u8>| byte.and_then(|b| char::from(b).to_digit(16));
+            let high = hex(input.next()).ok_or("文件 URI 的百分号编码无效")?;
+            let low = hex(input.next()).ok_or("文件 URI 的百分号编码无效")?;
+            decoded.push((high * 16 + low) as u8);
+        } else {
+            decoded.push(byte);
+        }
+    }
+    String::from_utf8(decoded).map_err(|_| "文件 URI 不是有效的 UTF-8".into())
+}
+
+fn local_target_path(target: &str) -> Result<PathBuf, String> {
+    if !target
+        .get(..7)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("file://"))
+    {
+        return Ok(PathBuf::from(target));
+    }
+    let mut path = &target[7..];
+    if path
+        .get(..9)
+        .is_some_and(|host| host.eq_ignore_ascii_case("localhost"))
+        && path.as_bytes().get(9) == Some(&b'/')
+    {
+        path = &path[9..];
+    }
+    if !path.starts_with('/') {
+        return Err("仅支持本机文件 URI".into());
+    }
+    let path = percent_decode(path)?;
+    if path.starts_with("//") || path.starts_with("/\\") {
+        return Err("仅支持本机文件 URI".into());
+    }
+    #[cfg(windows)]
+    let path = match path.as_bytes() {
+        [b'/', drive, b':', b'/', ..] if drive.is_ascii_alphabetic() => &path[1..],
+        _ => path.as_str(),
+    };
+    Ok(PathBuf::from(path))
+}
+
+#[tauri::command]
+pub fn ghostty_read_preview_image(path: String) -> Result<Value, String> {
+    const MAX_BYTES: u64 = 32 * 1024 * 1024;
+    let path = local_target_path(&path)?;
+    let extension = path
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .unwrap_or_default();
+    let mime = match extension.to_ascii_lowercase().as_str() {
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "bmp" => "image/bmp",
+        "webp" => "image/webp",
+        "gif" => "image/gif",
+        "tif" | "tiff" => "image/tiff",
+        _ => return Err("不支持此图像扩展名".into()),
+    };
+    let validate = |metadata: std::fs::Metadata| {
+        if !metadata.is_file() {
+            return Err("预览目标必须是普通文件".to_string());
+        }
+        if metadata.len() > MAX_BYTES {
+            return Err("预览图像超过 32 MiB".to_string());
+        }
+        Ok(())
+    };
+    validate(path.metadata().map_err(|e| format!("无法读取图像：{e}"))?)?;
+    let file = std::fs::File::open(&path).map_err(|e| format!("无法打开图像：{e}"))?;
+    validate(file.metadata().map_err(|e| format!("无法读取图像：{e}"))?)?;
+    let mut bytes = Vec::new();
+    file.take(MAX_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|e| format!("无法读取图像：{e}"))?;
+    if bytes.len() as u64 > MAX_BYTES {
+        return Err("预览图像超过 32 MiB".into());
+    }
+    let b64 = STANDARD.encode(bytes);
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    Ok(json!({
+        "path": path.to_string_lossy(),
+        "name": name,
+        "mime": mime,
+        "dataURL": format!("data:{mime};base64,{b64}")
+    }))
+}
+
+#[tauri::command]
+pub fn ghostty_open_target(target: String) -> Result<(), String> {
+    if target.is_empty() || target.chars().any(char::is_control) {
+        return Err("无效的链接目标".into());
+    }
+    let web = target.split_once("://").is_some_and(|(scheme, _)| {
+        scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https")
+    });
+    let resolved = if web {
+        PathBuf::from(target)
+    } else {
+        let path = local_target_path(&target)?;
+        if !path.exists() {
+            return Err("链接目标不存在".into());
+        }
+        // Absolute paths cannot be interpreted as launcher options.
+        std::path::absolute(path).map_err(|e| format!("无法解析链接目标：{e}"))?
+    };
+    #[cfg(target_os = "macos")]
+    let child = Command::new("open").arg(&resolved).spawn();
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let child = Command::new("xdg-open").arg(&resolved).spawn();
+    #[cfg(windows)]
+    let child = {
+        use std::os::windows::process::CommandExt;
+        // Delayed expansion keeps the target out of cmd.exe's command syntax.
+        Command::new("cmd.exe")
+            .args(["/D", "/V:ON", "/C"])
+            .raw_arg(r#"start "" "!AGENTCV_OPEN_TARGET!""#)
+            .env("AGENTCV_OPEN_TARGET", &resolved)
+            .spawn()
+    };
+    let mut child = child.map_err(|e| format!("无法打开链接：{e}"))?;
+    #[cfg(any(target_os = "macos", windows))]
+    {
+        let status = child.wait().map_err(|e| format!("无法打开链接：{e}"))?;
+        if !status.success() {
+            return Err(format!("无法打开链接：{status}"));
+        }
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    std::thread::spawn(move || {
+        let _ = child.wait();
+    });
     Ok(())
 }
 

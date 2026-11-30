@@ -111,6 +111,8 @@ export class VisionStage {
     this.cursorSource = null;
     this.cursorSample = null;
     this.primaryFrame = null;
+    this.externalFrame = null;
+    this.externalReturnCamera = null;
     this.rightFrame = null;
     this.stepFrame = null;
     this.mediaRevision = 0;
@@ -235,7 +237,7 @@ export class VisionStage {
         this._renderFilmstrip();
         this._syncTelemetryButtons();
         this._renderHud();
-        if (targetBounds && this.primaryFrame) this.focusSourceBounds(targetBounds);
+        if (targetBounds && this.primaryFrame && !this.store.externalPreview) this.focusSourceBounds(targetBounds);
         else this.paint();
       });
     };
@@ -271,6 +273,35 @@ export class VisionStage {
       this.selectedAgentShape = null;
       refresh();
     });
+    this.store.addEventListener('external-preview-changed', async () => {
+      const preview = this.store.externalPreview;
+      this.externalFrame = null;
+      if (preview) {
+        this.externalReturnCamera ??= {...this.camera};
+        this.camera.fitted = true;
+        this.draft = null;
+        this.store.activity.geometryDraft = false;
+      } else if (this.externalReturnCamera) {
+        this.camera = this.externalReturnCamera;
+        this.externalReturnCamera = null;
+      }
+      this.emptyState.hidden = Boolean(preview || this.store.activeImage());
+      this.coordEl.textContent = '—, — px';
+      this.pixelEl.textContent = '—';
+      this._renderHud();
+      this.resizeAndPaint();
+      if (!preview) return;
+      try {
+        const frame = await loadRaster(preview.dataURL);
+        if (this.store.externalPreview !== preview) return;
+        this.externalFrame = frame;
+        this.resizeAndPaint();
+      } catch {
+        if (this.store.externalPreview === preview) {
+          this.store.emitChange('toast', {level: 'warn', text: '画布无法解码此图像，可用系统预览打开'});
+        }
+      }
+    });
     this.store.addEventListener('busy', () => this._renderHud());
   }
 
@@ -281,7 +312,7 @@ export class VisionStage {
     const {mode, rightImageId, raster} = store.layout;
     const nodeId = store.activeStepNodeId;
     const initialArtifact = this._activeArtifact(img && store.getStepViewForImage(img.id, nodeId));
-    this.emptyState.hidden = Boolean(img);
+    this.emptyState.hidden = Boolean(img || store.externalPreview);
 
     if (this.primaryFrameImage !== img) this.primaryFrame = null;
     if (!initialArtifact || this.stepFrame?.artifact.dataURL !== initialArtifact.dataURL) this.stepFrame = null;
@@ -415,14 +446,17 @@ export class VisionStage {
   }
 
   _stepSplit() {
-    return Boolean(this.store.activeStepNodeId != null && this.store.stepCompareOriginal && this.primaryFrame && this.stepFrame);
+    return Boolean(!this.store.externalPreview && this.store.activeStepNodeId != null &&
+      this.store.stepCompareOriginal && this.primaryFrame && this.stepFrame);
   }
 
   _stageMode() {
+    if (this.store.externalPreview) return 'IN_PLACE';
     return this.store.activeStepNodeId != null ? (this._stepSplit() ? 'SPLIT' : 'IN_PLACE') : this.store.layout.mode;
   }
 
   _displayFrame() {
+    if (this.store.externalPreview) return this.externalFrame;
     return this.stepFrame && !this._stepSplit() ? this.stepFrame : this.primaryFrame;
   }
 
@@ -443,6 +477,7 @@ export class VisionStage {
   }
 
   _canMarkAt(sx) {
+    if (this.store.externalPreview) return false;
     if (!this.stepFrame) return true;
     if (this._stepSplit()) return sx < this._paneBox('left').w;
     return this._stepMatchesOriginal();
@@ -476,7 +511,7 @@ export class VisionStage {
       y: box.h / 2 - (frame.height * scale) / 2,
       fitted: true,
     };
-    if (this.rightFrame) {
+    if (this.rightFrame && !this.store.externalPreview) {
       const rbox = this._paneBox('right');
       const rscale = Math.min((rbox.w - pad * 2) / Math.max(1, this.rightFrame.width), (rbox.h - pad * 2) / Math.max(1, this.rightFrame.height));
       this.rightCamera = {
@@ -548,6 +583,8 @@ export class VisionStage {
   }
 
   _publishViewportMetrics() {
+    this.zoomEl.textContent = `${Math.round(this.camera.scale * 100)}%`;
+    if (this.store.externalPreview) return;
     const box = this._paneBox('left');
     const tl = this.screenToSource(0, 0);
     const br = this.screenToSource(box.w, box.h);
@@ -557,7 +594,6 @@ export class VisionStage {
       paneWidth: box.w,
       paneHeight: box.h,
     };
-    this.zoomEl.textContent = `${Math.round(this.camera.scale * 100)}%`;
   }
 
   resizeAndPaint() {
@@ -632,7 +668,7 @@ export class VisionStage {
       const sy = e.clientY - rect.top;
 
       // Curtain / Split divider drag
-      if (this.store.activeStepNodeId == null && ['CURTAIN', 'SPLIT'].includes(this.store.layout.mode)) {
+      if (this.store.activeStepNodeId == null && ['CURTAIN', 'SPLIT'].includes(this._stageMode())) {
         const divX = rect.width * (this.store.layout.divider ?? 0.5);
         if (Math.abs(sx - divX) <= 10) {
           this.curtainDrag = true;
@@ -642,7 +678,7 @@ export class VisionStage {
         }
       }
 
-      if (e.button === 0 && this.tool === 'select' && !this.spaceDown) {
+      if (e.button === 0 && this.tool === 'select' && !this.spaceDown && !this.store.externalPreview) {
         const {frame, cam, offsetX} = this._pointerSurface(sx);
         const img = this.store.activeImage();
         if (img && (frame === this.primaryFrame || this._stepMatchesOriginal())) {
@@ -892,6 +928,14 @@ export class VisionStage {
    * Keyboard handler ONLY invoked when STAGE owns focus (zero leakage into Ghostty PTY).
    */
   handleStageKeydown(e) {
+    if (this.store.externalPreview) {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        this.store.clearExternalPreview();
+        return true;
+      }
+      if (!['f', '0', ' '].includes(e.key.toLowerCase()) || e.metaKey || e.ctrlKey || e.altKey) return false;
+    }
     if (e.metaKey || e.ctrlKey || e.altKey) {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'z') {
         e.preventDefault();
@@ -981,6 +1025,25 @@ export class VisionStage {
 
   _renderHud() {
     this.overlayHud.replaceChildren();
+    const preview = this.store.externalPreview;
+    if (preview) {
+      const pill = el('div', 'v2-hud-pill v2-step-hud v2-external-hud');
+      const title = el('span', '', '对比图 · ' + preview.name);
+      title.title = preview.name;
+      const system = el('button', 'v2-hud-btn', '系统预览打开');
+      system.type = 'button';
+      system.onclick = () => this.store.openTerminalLink(preview.path, {external: true}).catch(err =>
+        this.store.emitChange('toast', {level: 'error', text: '打开链接失败：' + (err?.message || err)}));
+      const close = el('button', 'v2-hud-btn', 'Esc 返回画布');
+      close.type = 'button';
+      close.onclick = () => {
+        this.store.clearExternalPreview();
+        this.root.focus({preventScroll: true});
+      };
+      pill.append(title, system, close);
+      this.overlayHud.append(pill);
+      return;
+    }
     const img = this.store.activeImage();
 
     const stepId = this.store.activeStepNodeId;
@@ -1101,6 +1164,11 @@ export class VisionStage {
     ctx.fillRect(0, 0, w, h);
 
     if (!this._displayFrame()?.bitmap) {
+      ctx.restore();
+      return;
+    }
+    if (this.externalFrame?.bitmap) {
+      this._paintSingleSurface(ctx, this.externalFrame.bitmap, this.camera, 0, null, false);
       ctx.restore();
       return;
     }

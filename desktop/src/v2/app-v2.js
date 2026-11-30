@@ -98,6 +98,9 @@ async function boot() {
 
   ghosttyPane = new GhosttyPane({
     store,
+    onOpenExternalLink: (uri, opts) => store.openTerminalLink(uri, opts).then(r => {
+      if (r?.text) store.emitChange('toast', {level: r.ok ? 'info' : 'warn', text: r.text});
+    }).catch(err => store.emitChange('toast', {level: 'error', text: '打开链接失败：' + (err?.message || err)})),
     onHoverToken: tok => {
       if (!tok) {
         stage.setHoverHighlight(null);
@@ -278,6 +281,16 @@ async function boot() {
   window.addEventListener('compositionend', () => { store.activity.composition = false; });
   window.addEventListener('blur', () => { store.activity.windowActive = false; });
   window.addEventListener('focus', () => { store.activity.windowActive = true; });
+
+  window.addEventListener('keydown', e => {
+    if (e.key !== 'Escape' || e.isComposing || store.activity.composition ||
+        (!store.externalPreview && !store.externalPreviewRequest) ||
+        store.projection !== 'stage' || palette.isOpen()) return;
+    e.preventDefault();
+    e.stopPropagation();
+    store.clearExternalPreview();
+    stage.root.focus({preventScroll: true});
+  }, {capture: true});
 
   window.addEventListener('keydown', e => {
     if (store.activity.composition || e.isComposing) return;
