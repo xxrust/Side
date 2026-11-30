@@ -516,7 +516,7 @@ export class ProjectionHost {
     this.titleEl.textContent = 'ACCEPTANCE  │  WORKSPACE';
     this._keys([
       ['s', '保存', () => this._command('/save')],
-      ['c', '压缩工作区', () => this._command('/compact')],
+      ['c', '压缩工作区', () => this._command('/gc')],
       ['r', '全图集回归', () => this._command('/batch')],
     ]);
     const frame = el('dl', 'v2-tui-workspace');
@@ -534,12 +534,19 @@ export class ProjectionHost {
   }
 }
 
+// AgentCV slash commands accepted by the palette without their own catalog entry.
+const PALETTE_LOCAL_COMMANDS = new Set([
+  '/new', '/stage', '/view', '/flow', '/onto', '/stats', '/acceptance',
+  '/define', '/implement', '/verify', '/pin', '/unpin', '/focus', '/cv-help',
+]);
+
 export class CommandPalette {
-  constructor({store, onFocusTerminal, onOpenExternalGhostty, onToggleFilmstrip}) {
+  constructor({store, onFocusTerminal, onOpenExternalGhostty, onToggleFilmstrip, onRunTerminalCommand}) {
     this.store = store;
     this.onFocusTerminal = onFocusTerminal;
     this.onOpenExternalGhostty = onOpenExternalGhostty;
     this.onToggleFilmstrip = onToggleFilmstrip;
+    this.onRunTerminalCommand = onRunTerminalCommand;
 
     this.backdrop = el('div', 'v2-palette-backdrop');
     this.backdrop.hidden = true;
@@ -611,7 +618,7 @@ export class CommandPalette {
   _catalog() {
     const cmds = [
       {title: '/open 打开 .agentcv 项目', hint: 'CLI', run: () => this.store.executeSlashCommand('/open')},
-      {title: '/new 新建空白项目', hint: 'CLI', run: () => this.store.executeSlashCommand('/new')},
+      {title: '/new-project 新建空白项目', hint: 'CLI', run: () => this.store.executeSlashCommand('/new-project')},
       {title: '/save 保存当前工作区', hint: '⌘S', run: () => this.store.executeSlashCommand('/save')},
       {title: '/run 单件试算', hint: 'Python/Rust', run: () => this.store.executeSlashCommand('/run')},
       {title: '/batch 全图集回归实算', hint: 'Python/Rust', run: () => this.store.executeSlashCommand('/batch')},
@@ -619,7 +626,7 @@ export class CommandPalette {
       {title: '/ontology 展开项目本体规格', hint: '⌘O', run: () => this.store.setProjection('ontology')},
       {title: '/matrix 展开全图集实算矩阵', hint: '⌘4', run: () => this.store.setProjection('matrix')},
       {title: '/history 展开验收与版本历史', hint: '⌘5', run: () => this.store.setProjection('history')},
-      {title: '/compact 压缩并清理孤儿资产', hint: 'Storage', run: () => this.store.executeSlashCommand('/compact')},
+      {title: '/gc 清理孤儿资产并压缩工作区', hint: 'Storage', run: () => this.store.executeSlashCommand('/gc')},
       {title: '显隐样本胶片条', hint: '⌘B', run: () => this.onToggleFilmstrip?.()},
       {title: '在外部 Ghostty.app 打开当前会话', hint: 'Ghostty', run: () => this.onOpenExternalGhostty?.()},
       {title: '聚焦 Ghostty 终端', hint: '⌘J', run: () => this.onFocusTerminal?.()},
@@ -677,15 +684,22 @@ export class CommandPalette {
   }
 
   async _execute(clicked) {
-    const raw = this.input.value.trim();
+    const raw = this.input.value;
+    const query = raw.trim();
     const selected = clicked || this.items[this.selectedIdx];
-    const command = raw.toLowerCase().split(/\s+/, 1)[0];
-    const exact = raw.startsWith('/') && this._catalog().some(item => item.title.split(' ', 1)[0].toLowerCase() === command);
-    const runRaw = !clicked && raw.startsWith('/') && (exact || !selected || /\s/.test(raw));
+    const command = query.toLowerCase().split(/\s+/, 1)[0];
+    const local = command.startsWith('/') && (
+      PALETTE_LOCAL_COMMANDS.has(command) || this._catalog().some(item => item.title.split(' ', 1)[0] === command)
+    );
+    const completesCommand = selected?.title.split(' ', 1)[0].startsWith(command);
+    const runRaw = !clicked && command.startsWith('/') && (local || !completesCommand || /\s/.test(query));
     if (!runRaw && !selected) return;
     this.close();
     try {
-      const result = await (runRaw ? this.store.executeSlashCommand(raw) : selected.run());
+      const run = runRaw
+        ? (local ? this.store.executeSlashCommand(query) : this.onRunTerminalCommand(raw))
+        : selected.run();
+      const result = await run;
       if (result?.text) this.store.emitChange('toast', {level: result.ok === false ? 'warn' : 'info', text: result.text});
     } catch (error) {
       this.store.emitChange('toast', {level: 'error', text: error.message});

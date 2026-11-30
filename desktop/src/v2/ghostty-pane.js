@@ -5,7 +5,7 @@
  * - In Tauri desktop mode: attached to a real POSIX PTY (`ghostty_pty.rs`) running `codex` / `agy` / `claude` / `zsh`
  *   with AgentCV's local loopback MCP bridge (`agentcv-mcp.mjs`) auto-wired, plus 1-click pop-out to external `/Applications/Ghostty.app`.
  * - In Browser/QA preview mode: runs the exact same real `ghostty-web` WASM terminal with an interactive local ANSI CLI
- *   executing `/new`, `/open`, `/save`, `/run`, `/graph`, `/ontology`, `/matrix`, `/history`, `/focus`, and visual co-annotation demos.
+ *   executing `/new-project`, `/open`, `/save`, `/run`, `/graph`, `/ontology`, `/matrix`, `/history`, `/focus`, and visual co-annotation demos.
  * - Bidirectional Visual <-> Ghostty links:
  *     Stage -> Ghostty: `injectToken()` pastes `@roi:未焊_23#1` via bracketed paste straight into PTY.
  *     Ghostty -> Stage: Custom `ILinkProvider` turns `[img:...]`, `[roi:...]`, `[overlay:...]`, `[diff:a|b]`, `[node:...]`
@@ -54,7 +54,7 @@ const queryDecoder = new TextDecoder('latin1');
 
 const COMPANION_COMMANDS = new Map([
   ['/open', [' [路径]', '打开 .agentcv 项目']],
-  ['/new', [' [名称]', '新建空白项目']],
+  ['/new-project', [' [名称]', '新建空白视觉项目']],
   ['/save', ['', '保存当前工作区']],
   ['/run', ['', '单件试算']],
   ['/batch', ['', '全图集回归实算']],
@@ -253,6 +253,23 @@ export class GhosttyPane {
         return false;
       }
       return ev.metaKey || ev.ctrlKey;
+    });
+
+    // Forward SGR mouse wheel to full-screen TUI apps (e.g. codex alt-screen) instead of Up/Down history keys.
+    this.term.attachCustomWheelEventHandler?.(ev => {
+      if (!isTauri() || !this.pty || this.pty.exited) return false;
+      const wasmTerm = this.term?.wasmTerm;
+      if (!wasmTerm?.hasMouseTracking?.()) return false;
+      if (!ev.deltaY) return true;
+      const rect = this.termHost.getBoundingClientRect();
+      const cols = Math.max(1, this.term.cols || 80);
+      const rows = Math.max(1, this.term.rows || 28);
+      const col = Math.min(cols, Math.max(1, Math.floor(((ev.clientX - rect.left) / Math.max(1, rect.width)) * cols) + 1));
+      const row = Math.min(rows, Math.max(1, Math.floor(((ev.clientY - rect.top) / Math.max(1, rect.height)) * rows) + 1));
+      const code = ev.deltaY < 0 ? 64 : 65;
+      const steps = Math.min(5, Math.max(1, Math.round(Math.abs(ev.deltaY) / 36)));
+      this._writePty(`\x1b[<${code};${col};${row}M`.repeat(steps));
+      return true;
     });
 
     // Bidirectional Ghostty -> Vision Stage clickable token provider
@@ -512,7 +529,8 @@ export class GhosttyPane {
     if (cwd) env.AGENTCV_PROJECT_PATH = cwd;
 
     if (profile === 'codex' && cli.codex) {
-      const args = ['--no-alt-screen'];
+      // Run Codex in its native full-screen alt-screen TUI so the prompt stays anchored at the bottom.
+      const args = [];
       if (cwd) args.push('-C', cwd);
       if (bridge.mcpScript && cli.node) {
         args.push(
@@ -624,6 +642,19 @@ export class GhosttyPane {
 
   focus() {
     this.term?.textarea?.focus({preventScroll: true});
+  }
+
+  sendTerminalCommand(line) {
+    this.focus();
+    if (isTauri()) {
+      if (!this.pty || this.pty.exited) throw new Error('终端会话未运行');
+      this._writePty(`${line}\r`);
+      this._resetPtyDraft();
+      return;
+    }
+    if (this.localLine) this._handleLocalInput('\x15');
+    this._handleLocalInput(line);
+    return this._handleLocalInput('\r');
   }
 
   containsFocus() {
@@ -739,6 +770,8 @@ export class GhosttyPane {
       const strip = el('div', 'v2-ghostty-slash-strip');
       strip.setAttribute('role', 'group');
       strip.setAttribute('aria-label', 'AgentCV 命令');
+      const options = el('div', 'v2-ghostty-slash-options');
+      options.append(el('span', 'v2-ghostty-slash-label', 'AgentCV:'));
       for (const [name, [args, description]] of matches) {
         const btn = el('button', '', name);
         btn.type = 'button';
@@ -758,8 +791,9 @@ export class GhosttyPane {
             this._handleLocalInput('\r');
           }
         };
-        strip.append(btn);
+        options.append(btn);
       }
+      strip.append(options, el('div', 'v2-ghostty-slash-note', 'Codex 原生命令（/model /compact /mcp /new 等）直接回车执行'));
       this.dock.append(strip);
     }
     for (const chip of chips) {

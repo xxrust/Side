@@ -43,7 +43,7 @@ async function boot() {
 
   const cmdBtn = el('button', 'v2-cmd-pill', '⌘K');
   cmdBtn.type = 'button';
-  cmdBtn.title = '命令板 (/open, /new, /save, /run, /graph, /ontology)';
+  cmdBtn.title = '命令板 (/open, /new-project, /save, /run, /graph, /ontology)';
   rightBar.append(excBtn, cmdBtn);
   header.append(crumbEl, stepBtn, rightBar);
 
@@ -97,6 +97,10 @@ async function boot() {
 
   const palette = new CommandPalette({
     store,
+    onRunTerminalCommand: line => {
+      if (terminalHidden) toggleTerminalVisibility(false);
+      return ghosttyPane.sendTerminalCommand(line);
+    },
     onFocusTerminal: () => {
       if (terminalHidden) toggleTerminalVisibility(false);
       ghosttyPane.focus();

@@ -338,15 +338,18 @@ button, select, input {
   cursor: pointer;
 }
 
-/* 24px Optical Telemetry Bar */
+/* 26px Optical Telemetry Bar */
 .v2-telemetry {
   height: 26px;
   min-height: 26px;
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
-  padding: 0 8px;
+  gap: 6px;
+  padding: 0 6px;
+  white-space: nowrap;
+  overflow-x: auto;
+  scrollbar-width: none;
   background: var(--bg-surface);
   border-top: 1px solid var(--border);
   user-select: none;
@@ -354,24 +357,37 @@ button, select, input {
 
 .v2-tel-group {
   display: flex;
+  flex: none;
   align-items: center;
-  gap: 4px;
+  gap: 3px;
+}
+.v2-tel-group:first-child {
+  flex: 0 1 auto;
+  min-width: 120px;
+}
+.v2-tel-group + .v2-tel-group {
+  border-left: 1px solid var(--border);
+  padding-left: 6px;
 }
 
 .v2-tel-mono {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
   font-family: var(--font-mono);
   font-variant-numeric: tabular-nums;
   font-size: 11px;
   color: var(--text-secondary);
-  padding: 0 4px;
+  padding: 0 2px;
 }
+.v2-tel-mono:last-child { flex: none; }
 .v2-tel-dim { color: var(--text-muted); }
 
 .v2-tel-btn {
   background: transparent;
   border: 1px solid transparent;
   border-radius: 2px;
-  padding: 1px 5px;
+  padding: 1px 3px;
   font-family: var(--font-mono);
   font-size: 11px;
   color: var(--text-muted);
@@ -389,6 +405,22 @@ button, select, input {
 .v2-layer-btn[data-layer="L1"].is-active { color: var(--amber); border-color: rgba(234, 179, 8, 0.45); }
 .v2-layer-btn[data-layer="L2"].is-active { color: var(--cyan); border-color: rgba(56, 189, 248, 0.45); }
 .v2-layer-btn[data-layer="L3"].is-active { color: var(--emerald); border-color: rgba(52, 211, 153, 0.45); }
+.v2-layer-btn[data-layer="L4"].is-active { color: var(--text-secondary); border-color: rgba(148, 163, 184, 0.45); }
+.v2-layer-btn::before {
+  content: "";
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  margin-right: 4px;
+  vertical-align: 1px;
+  border: 1px solid currentColor;
+  border-radius: 50%;
+  opacity: 0.65;
+}
+.v2-layer-btn.is-active::before {
+  background: currentColor;
+  opacity: 1;
+}
 .v2-tel-accent {
   color: var(--amber);
   border-color: rgba(234, 179, 8, 0.4);
@@ -397,6 +429,7 @@ button, select, input {
 
 /* ── 4. True Ghostty Terminal Pane ── */
 .v2-ghostty-pane {
+  position: relative;
   min-width: 260px;
   min-height: 160px;
   display: flex;
@@ -489,21 +522,38 @@ button, select, input {
 }
 
 .v2-ghostty-dock {
+  position: absolute;
+  top: 28px;
+  left: 0;
+  right: 0;
+  z-index: 12;
   display: flex;
   flex-wrap: wrap;
   gap: 6px;
   padding: 5px 8px;
-  background: var(--bg-elevated);
-  border-top: 1px solid var(--border);
+  border-top: 0;
+  border-bottom: 1px solid var(--border-strong);
+  background: rgba(17, 22, 31, 0.96);
+  backdrop-filter: blur(4px);
 }
 
 .v2-ghostty-dock .v2-ghostty-slash-strip {
-  display: flex;
   flex: 1 0 100%;
   min-width: 0;
+}
+
+.v2-ghostty-slash-options {
+  display: flex;
+  align-items: center;
   gap: 4px;
   overflow-x: auto;
   scrollbar-width: thin;
+}
+
+.v2-ghostty-slash-label,
+.v2-ghostty-slash-note {
+  color: var(--text-muted);
+  font: 10px/14px var(--font-mono);
 }
 
 .v2-ghostty-dock .v2-ghostty-slash-strip button {

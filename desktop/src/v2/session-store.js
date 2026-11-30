@@ -767,6 +767,7 @@ export class SessionStore extends EventTarget {
     const argStr = parts.slice(1).join(' ').trim();
 
     switch (cmd) {
+      case 'new-project':
       case 'new':
         return this.newProject(argStr || '新视觉项目');
       case 'open':
@@ -830,14 +831,15 @@ export class SessionStore extends EventTarget {
           text: `${this.projectTitle} | 图像 ${(this.project.data.images || []).length} 张 | 当前 ${img?.name || '无'} | 人类标注 ${marks.length} 个 | 未决异常 ${ex.total}`,
         };
       }
+      case 'cv-help':
       case 'help':
       default:
         return {
           ok: true,
           text: [
             'AgentCV v2 CLI 指令（无需任何顶部按钮）：',
-            '  /new [名称]     新建项目        /open [路径]   打开 .agentcv 项目',
-            '  /save           保存工作区      /compact       清理孤儿资产并压缩',
+            '  /new-project [名称]  新建项目   /open [路径]   打开 .agentcv 项目',
+            '  /save           保存工作区      /gc            清理孤儿资产并压缩',
             '  /run            单件试算        /batch         全图集回归实算',
             '  /graph (⌘G)     全屏流程图      /ontology (⌘O) 项目本体规格',
             '  /matrix (⌘4)    样本精度矩阵    /history (⌘5)  版本与验收历史',

@@ -52,7 +52,7 @@ export class VisionStage {
       <div class="v2-reticle">
         <div class="v2-reticle-mark"></div>
         <p class="v2-reticle-title">拖入图像或 <code>.agentcv</code> 项目</p>
-        <p class="v2-reticle-sub">或在右侧 Ghostty 终端执行 <code>/open</code> · <code>/new</code> · <code>⌘K</code></p>
+        <p class="v2-reticle-sub">或在右侧 Ghostty 终端执行 <code>/open</code> · <code>/new-project</code> · <code>⌘K</code></p>
       </div>
     `;
     this.canvasWrap.append(this.emptyState);
@@ -66,7 +66,7 @@ export class VisionStage {
     this.filmstrip.hidden = true;
     this.filmstripVisible = false;
 
-    // 24px optical telemetry hairline
+    // 26px optical telemetry hairline
     this.telemetry = el('footer', 'v2-telemetry');
     this.root.append(this.canvasWrap, this.filmstrip, this.telemetry);
 
@@ -106,9 +106,15 @@ export class VisionStage {
 
     const toolGroup = el('div', 'v2-tel-group');
     this.toolButtons = {};
-    for (const [id, label, key] of [['select', '选', 'V'], ['rect', '框', 'R'], ['polygon', '多边', 'P'], ['line', '测', 'L']]) {
-      const b = el('button', 'v2-tel-btn', `${key} ${label}`);
+    for (const [id, label, title] of [
+      ['select', '选择', '选择标注 (快捷键 V)'],
+      ['rect', '框选', '矩形框标注 (快捷键 R)'],
+      ['polygon', '多边形', '多边形轮廓标注 (快捷键 P)'],
+      ['line', '测距', '两点像素测距 (快捷键 L)'],
+    ]) {
+      const b = el('button', 'v2-tel-btn', label);
       b.type = 'button';
+      b.title = title;
       b.dataset.tool = id;
       b.onclick = () => this.setTool(id);
       this.toolButtons[id] = b;
@@ -117,10 +123,15 @@ export class VisionStage {
 
     const layerGroup = el('div', 'v2-tel-group');
     this.layerButtons = {};
-    for (const [id, key, title] of [['L1', '1', '人类标注'], ['L2', '2', 'Agent 叠层'], ['L3', '3', '算法实算'], ['L4', '4', '派生栅格']]) {
-      const b = el('button', 'v2-tel-btn v2-layer-btn', `${id}`);
+    for (const [id, label, title] of [
+      ['L1', '人工', '显示/隐藏人工标注层 (快捷键 1)'],
+      ['L2', 'Agent', '显示/隐藏 Agent 叠层 (快捷键 2)'],
+      ['L3', '算法', '显示/隐藏算法实算矢量层 (快捷键 3)'],
+      ['L4', '掩膜', '显示/隐藏派生栅格/掩膜/卷帘层 (快捷键 4)'],
+    ]) {
+      const b = el('button', 'v2-tel-btn v2-layer-btn', label);
       b.type = 'button';
-      b.title = `${title}（快捷键 ${key}）`;
+      b.title = title;
       b.dataset.layer = id;
       b.onclick = () => this.toggleLayer(id);
       this.layerButtons[id] = b;
@@ -128,33 +139,34 @@ export class VisionStage {
     }
 
     const rightGroup = el('div', 'v2-tel-group');
-    this.quoteBtn = el('button', 'v2-tel-btn v2-tel-accent', 'Q 引用到终端');
+    this.quoteBtn = el('button', 'v2-tel-btn v2-tel-accent');
     this.quoteBtn.type = 'button';
+    this.quoteBtn.title = '将选中标注或原图引用到右侧终端 (快捷键 Q)';
     this.quoteBtn.hidden = true;
     this.quoteBtn.onclick = () => this.quoteSelectedOrImage();
 
-    this.pinBtn = el('button', 'v2-tel-btn', 'Pin');
+    this.pinBtn = el('button', 'v2-tel-btn', '锁定');
     this.pinBtn.type = 'button';
-    this.pinBtn.title = '锁定当前视口基准图（跳转新图时自动开新标签）';
+    this.pinBtn.title = '锁定当前视口基准图（跳转新图时自动开对照视图）';
     this.pinBtn.onclick = () => {
       this.store.pinned = !this.store.pinned;
       this.store.emitChange('pin-changed', {pinned: this.store.pinned});
       this._syncTelemetryButtons();
     };
 
-    const fitBtn = el('button', 'v2-tel-btn', 'F');
+    const fitBtn = el('button', 'v2-tel-btn', '适屏');
     fitBtn.type = 'button';
-    fitBtn.title = '适屏 (F)';
+    fitBtn.title = '缩放适配画布 (快捷键 F)';
     fitBtn.onclick = () => this.fit();
 
     const actualBtn = el('button', 'v2-tel-btn', '1:1');
     actualBtn.type = 'button';
-    actualBtn.title = '原像素 1:1 (0)';
+    actualBtn.title = '原始像素 1:1 (快捷键 0)';
     actualBtn.onclick = () => this.zoomActual();
 
     const stripBtn = el('button', 'v2-tel-btn', '图集');
     stripBtn.type = 'button';
-    stripBtn.title = '显隐样本胶片条 (⌘B)';
+    stripBtn.title = '显隐底部样本胶片条 (快捷键 ⌘B)';
     stripBtn.onclick = () => this.toggleFilmstrip();
 
     rightGroup.append(this.quoteBtn, this.pinBtn, fitBtn, actualBtn, stripBtn);
@@ -167,17 +179,17 @@ export class VisionStage {
       b.classList.toggle('is-active', this.tool === id);
     }
     for (const [id, b] of Object.entries(this.layerButtons)) {
-      b.classList.toggle('is-active', Boolean(this.store.layerVisibility[id]));
+      const visible = Boolean(this.store.layerVisibility[id]);
+      b.classList.toggle('is-active', visible);
+      b.setAttribute('aria-pressed', String(visible));
     }
     this.pinBtn.classList.toggle('is-active', Boolean(this.store.pinned));
     const img = this.store.activeImage();
     this.quoteBtn.hidden = !img;
-    if (this.selectedMarkId && img) {
-      const m = this.store.getHumanMarks(img.id).find(x => x.id === this.selectedMarkId);
-      this.quoteBtn.textContent = m ? `Q 引用 #${m.number}` : 'Q 引用原图';
-    } else {
-      this.quoteBtn.textContent = 'Q 引用原图';
-    }
+    const mark = this.selectedMarkId && img
+      ? this.store.getHumanMarks(img.id).find(x => x.id === this.selectedMarkId)
+      : null;
+    this.quoteBtn.textContent = mark ? `引用 #${mark.number}` : '引用原图';
   }
 
   _bindStore() {
