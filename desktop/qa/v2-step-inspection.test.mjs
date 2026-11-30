@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import {createRequire} from 'node:module';
 import {ProjectionHost} from '../src/v2/projections.js';
 import {SessionStore, V2_MCP_TOOLS} from '../src/v2/session-store.js';
 import {VisionStage} from '../src/v2/vision-stage.js';
@@ -498,19 +499,26 @@ class ProjectionElement extends EventTarget {
   scrollIntoView() {}
 }
 
-function graphFixture(t) {
+function projectionDocument() {
   const doc = new EventTarget();
-  doc.createElement = tag => new ProjectionElement(tag);
-  doc.createElementNS = (_, tag) => new ProjectionElement(tag);
+  doc.createElement = tag => Object.assign(new ProjectionElement(tag), {ownerDocument: doc});
+  doc.createElementNS = (_, tag) => doc.createElement(tag);
   doc.createTextNode = text => new ProjectionElement('#text', text);
   doc.createDocumentFragment = () => new ProjectionElement('#fragment');
-  const previous = Object.getOwnPropertyDescriptor(globalThis, 'document');
-  Object.defineProperty(globalThis, 'document', {configurable: true, value: doc});
-  t.after(() => {
-    if (previous) Object.defineProperty(globalThis, 'document', previous);
-    else delete globalThis.document;
-  });
+  return doc;
+}
 
+function setTestGlobal(t, name, value) {
+  const previous = Object.getOwnPropertyDescriptor(globalThis, name);
+  Object.defineProperty(globalThis, name, {configurable: true, value});
+  t.after(() => {
+    if (previous) Object.defineProperty(globalThis, name, previous);
+    else delete globalThis[name];
+  });
+}
+
+function graphFixture(t, doc = projectionDocument()) {
+  setTestGlobal(t, 'document', doc);
   const store = new SessionStore();
   store.project.data.images = [{id: 'a', name: 'a.bmp'}, {id: 'b', name: 'b.bmp'}];
   store.project.data.activeId = 'a';
@@ -568,7 +576,11 @@ test('Module Info shows the active image results, toggles numbered source, and r
   assert.equal(projectionElements(host.body, 'v2-flow-svg').length, 0);
   assert.equal(projectionElements(host.body, 'v2-module-info').length, 1);
   assert.match(host.body.textContent, /焊缝检测.*band.*SUCCEEDED.*19\.3 ms/);
-  assert.match(host.body.textContent, /L1 检测逻辑与参数阈值[\s\S]*判定。[\s\S]*环带完整[\s\S]*limits\.score/);
+  const [l1, l2, docLayer] = projectionElements(host.body, 'v2-node-layer');
+  assert.match(l1.textContent, /L1 参数阈值与边界前提.*环带完整.*limits\.score/);
+  assert.doesNotMatch(l1.textContent, /判定。/);
+  assert.match(docLayer.textContent, /节点设计文档与交互图解.*判定。/);
+  assert.equal(docLayer.parent, l2.parent.parent);
   assert.match(host.body.textContent, /L2 本图实测对照 · a\.bmp.*12\.5%.*coverage: PASS.*contrast: FAIL/);
   assert.doesNotMatch(host.body.textContent, /L3 |复制代码/);
   assert.equal(scroll.mock.callCount(), 0);
@@ -605,6 +617,132 @@ test('Module Info shows the active image results, toggles numbered source, and r
   assert.equal(store.projection, 'stage');
   assert.equal(store.activeStepNodeId, 'band');
   assert.equal(host.graphInspectorNodeId, null);
+});
+
+function illustratedGraphFixture(t) {
+  const require = createRequire(import.meta.url);
+  const {JSDOM} = require('../../qa/node_modules/jsdom');
+  const {window} = new JSDOM();
+  window.Element.prototype.scrollIntoView = () => {};
+  t.after(() => window.close());
+  setTestGlobal(t, 'window', window);
+  const fixture = graphFixture(t, window.document);
+  const node = fixture.store.project.purposeScheme.operatorGraph.nodes.find(node => node.id === 'band');
+  node.description = '备用说明';
+  node.documentation = [
+    '# 焊缝判定原理',
+    '根据**亮带占比**判定。 [测量说明](https://example.com/measurement)',
+    '```html\n<button data-node-animation>切换图解</button><script>document.body.dataset.ready = "yes"</script>\n```',
+    '```svg\n<svg viewBox="0 0 40 40"><circle cx="20" cy="20" r="8"/></svg>\n```',
+  ].join('\n\n');
+  window.document.body.append(fixture.host.root);
+  return {...fixture, window};
+}
+
+test('Module Info renders Markdown and sandboxed HTML and SVG figures in the browser', t => {
+  const {host, key, window} = illustratedGraphFixture(t);
+  const openLink = t.mock.method(window, 'open', () => {});
+  key('Enter');
+  const layer = host.body.querySelector('.v2-module-info > .v2-module-doc-layer');
+  assert.equal(layer.previousElementSibling.className, 'v2-node-layers');
+  const body = layer.querySelector('.v2-module-doc-body');
+  assert.equal(body.querySelector('.markdown-body h1').textContent, '焊缝判定原理');
+  assert.match(body.querySelector('p').textContent, /^根据亮带占比判定。/);
+  assert.equal(body.querySelector('p strong').textContent, '亮带占比');
+  assert.doesNotMatch(host.body.textContent, /备用说明|切换图解|<button|```|^#/);
+  assert.equal(body.querySelector('pre, script, svg, button'), null);
+
+  const figures = [...body.querySelectorAll('.node-document-figure iframe')];
+  assert.equal(figures.length, 2);
+  assert.ok(figures.every(frame => frame.getAttribute('sandbox') === 'allow-scripts'));
+  assert.ok(figures.every(frame => frame.getAttribute('referrerpolicy') === 'no-referrer'));
+  assert.match(figures[0].srcdoc, /<button data-node-animation="">切换图解<\/button>/);
+  assert.match(figures[0].srcdoc, /<script>document\.body\.dataset\.ready/);
+  assert.equal(figures[1].dataset.format, 'svg');
+  assert.match(figures[1].srcdoc, /<svg/);
+  assert.deepEqual([...layer.querySelectorAll('header button')].map(button => button.textContent),
+    ['动画模式', '在浏览器打开', '导出 HTML']);
+  body.querySelector('a').click();
+  assert.deepEqual(openLink.mock.calls[0].arguments, ['https://example.com/measurement', '_blank', 'noopener']);
+});
+
+test('Module Info releases loaded Tauri previews on close and pending previews after render re-entry', async t => {
+  const {store, host, key, window} = illustratedGraphFixture(t);
+  setTestGlobal(t, 'isTauri', true);
+  const pending = [];
+  const invoke = t.mock.fn((command, args) => {
+    if (command === 'create_visual_preview') {
+      return new Promise(resolve => pending.push(resolve));
+    }
+    return Promise.resolve();
+  });
+  window.__TAURI_INTERNALS__ = {invoke};
+  const settle = () => new Promise(resolve => setImmediate(resolve));
+  const prepare = id => ({id, url: `agentcv-preview://localhost/${id}`});
+  const calls = command => invoke.mock.calls.filter(call => call.arguments[0] === command)
+    .map(call => call.arguments[1]);
+
+  key('Enter');
+  const [oldHtml, oldSvg] = host.body.querySelectorAll('iframe');
+  assert.equal(oldHtml.getAttribute('sandbox'), 'allow-scripts');
+  assert.equal(oldHtml.hasAttribute('srcdoc'), false);
+  assert.match(calls('create_visual_preview')[0].document, /data-node-animation/);
+  assert.match(calls('create_visual_preview')[1].document, /<svg/);
+  pending[0](prepare('old-html'));
+  await settle();
+  assert.equal(oldHtml.src, prepare('old-html').url);
+
+  store.emitChange('run-completed');
+  assert.deepEqual(calls('release_visual_preview'), [{id: 'old-html'}]);
+  for (const [index, id] of [[1, 'old-svg'], [2, 'current-html'], [3, 'current-svg']]) pending[index](prepare(id));
+  await settle();
+  assert.equal(oldSvg.hasAttribute('src'), false);
+  assert.deepEqual([...host.body.querySelectorAll('iframe')].map(frame => frame.src),
+    ['current-html', 'current-svg'].map(id => prepare(id).url));
+  assert.deepEqual(calls('release_visual_preview'), [{id: 'old-html'}, {id: 'old-svg'}]);
+  host.body.querySelector('.markdown-body a').click();
+  assert.deepEqual(calls('open_auth_url'), [{url: 'https://example.com/measurement'}]);
+  const [animate, open, save] = host.body.querySelectorAll('.v2-module-doc-head button');
+  for (const button of [animate, open, save]) await button.onclick();
+  const [animation, article] = calls('open_node_article');
+  assert.equal(animation.print, false);
+  assert.match(animation.document, /<body><button data-node-animation/);
+  assert.equal(article.print, false);
+  assert.match(article.document, /<main>[\s\S]*<h1>焊缝判定原理<\/h1>/);
+  assert.equal(calls('save_node_article')[0].document, article.document);
+
+  key('Escape');
+  assert.equal(host.body.querySelector('iframe'), null);
+  assert.deepEqual(calls('release_visual_preview').map(({id}) => id),
+    ['old-html', 'old-svg', 'current-html', 'current-svg']);
+});
+
+test('unmounting Module Info releases both ready and late Tauri previews', async t => {
+  const {host, key, window} = illustratedGraphFixture(t);
+  setTestGlobal(t, 'isTauri', true);
+  setTestGlobal(t, 'MutationObserver', window.MutationObserver);
+  const releases = [];
+  let finishSvg;
+  window.__TAURI_INTERNALS__ = {invoke: async (command, args) => {
+    if (command === 'release_visual_preview') {
+      releases.push(args.id);
+    } else if (args.document.includes('<svg')) {
+      return new Promise(resolve => { finishSvg = resolve; });
+    } else {
+      return {id: 'html', url: 'agentcv-preview://localhost/html'};
+    }
+  }};
+  key('Enter');
+  await new Promise(resolve => setImmediate(resolve));
+  const [html, svg] = host.body.querySelectorAll('iframe');
+  assert.equal(html.src, 'agentcv-preview://localhost/html');
+  host.root.remove();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(releases, ['html']);
+  finishSvg({id: 'svg', url: 'agentcv-preview://localhost/svg'});
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(releases, ['html', 'svg']);
+  assert.equal(svg.hasAttribute('src'), false);
 });
 
 test('Module Info loads archived measurements for the active image without changing the stage step', async t => {

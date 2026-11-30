@@ -3,6 +3,9 @@ import {createInspectionRecords} from '../inspection-records.js';
 import {projectSchemeStatus} from '../purpose-project-status.js';
 import {buildCurrentSchemeFlow} from '../current-scheme-flow.js';
 import {understandingState, understandingEntries} from '../project-understanding.js';
+import {renderChatMarkdown} from '../chat-markdown.js';
+import {nodeDocumentation} from '../node-documentation.js';
+import {documentationVisual, buildNodeDocumentationPage, buildNodeAnimationPage} from '../node-documentation-page.js';
 import {formatQuoteToken} from './visual-ref-protocol.js';
 import {layoutFlowchart, mountFlowchart} from './tui-flowchart.js';
 
@@ -96,16 +99,6 @@ function slotNames(value) {
   return names.join(' · ') || '—';
 }
 
-function extractDocText(doc) {
-  if (!doc) return '';
-  if (typeof doc === 'string') {
-    const cleaned = doc.replace(/\r/g, '').trim();
-    if (!cleaned) return '';
-    return cleaned.replace(/^#+[ \t]+/gm, '');
-  }
-  return doc.summary || doc.description || doc.text || '';
-}
-
 function formatCompactValue(value) {
   if (value == null) return '—';
   if (typeof value === 'number') return Number.isInteger(value) ? String(value) : Number(value.toFixed(3)).toString();
@@ -187,6 +180,29 @@ function moduleValues(pairs) {
   return list;
 }
 
+function openModuleArticle(node, mode, doc) {
+  const html = mode === 'animate' ? buildNodeAnimationPage(node, {document: doc})
+    : buildNodeDocumentationPage(node, {document: doc});
+  const save = mode === 'save';
+  if (isTauri()) {
+    return save ? invoke('save_node_article', {document: html})
+      : invoke('open_node_article', {document: html, print: false});
+  }
+  const url = URL.createObjectURL(new Blob([html], {type: 'text/html;charset=utf-8'}));
+  try {
+    if (save) {
+      const link = doc.createElement('a');
+      link.href = url;
+      link.download = 'node-article.html';
+      link.click();
+    } else {
+      window.open(url, '_blank', 'noopener');
+    }
+  } finally {
+    setTimeout(() => URL.revokeObjectURL(url), 60000);
+  }
+}
+
 export class ProjectionHost {
   constructor({store, onQuoteToken, onExplainNode}) {
     this.store = store;
@@ -239,6 +255,7 @@ export class ProjectionHost {
   }
 
   render(requestedId) {
+    this.disposeGraphDocumentation?.();
     const view = this.store.projection;
     if (view !== this.view) {
       this._resetGraphInspector();
@@ -542,9 +559,12 @@ export class ProjectionHost {
 
     const layers = el('div', 'v2-node-layers');
     const l1 = el('section', 'v2-node-layer');
-    l1.append(el('h3', 'v2-node-layer-title', 'L1 检测逻辑与参数阈值'));
-    const docText = extractDocText(definition.documentation || node.documentation) || definition.description || node.reason || '';
-    if (docText) l1.append(el('div', 'v2-node-doc', docText));
+    l1.append(el('h3', 'v2-node-layer-title', 'L1 参数阈值与边界前提'));
+    const docNode = {...definition, title: node.title || id, documentation: definition.documentation ?? node.documentation};
+    const docText = nodeDocumentation(docNode).text;
+    const hasDocumentation = Boolean(docText.trim());
+    const description = !hasDocumentation && (definition.description || node.reason);
+    if (description) l1.append(el('div', 'v2-module-description', description));
     const boundaries = (definition.justification?.boundaries || []).map(b => b.condition).filter(Boolean);
     if (boundaries.length) {
       const list = el('ul', 'v2-node-boundaries');
@@ -553,7 +573,7 @@ export class ProjectionHost {
     }
     const params = flattenParams(definition.parameters);
     if (params.length) l1.append(moduleValues(params));
-    else if (!docText && !boundaries.length) {
+    else if (!hasDocumentation && !description && !boundaries.length) {
       l1.append(el('div', 'v2-tui-muted', node.details?.[0]?.join(' · ') || '尚无模块文档或参数'));
     }
 
@@ -579,6 +599,7 @@ export class ProjectionHost {
     showMeasurements(run);
     layers.append(l1, l2);
     pane.append(header, portStrip, layers);
+    if (hasDocumentation) pane.append(this._renderModuleDocumentation(docNode, docText));
     updateCode();
     this.titleEl.hidden = true;
     this.body.append(pane);
@@ -605,6 +626,81 @@ export class ProjectionHost {
     keyHints(this.footer, [...actions, ['Esc', '返回流程图', close]]);
   }
 
+  _renderModuleDocumentation(node, text) {
+    const section = el('section', 'v2-node-layer v2-module-doc-layer');
+    const header = el('header', 'v2-node-detail-head v2-module-doc-head');
+    const toolbar = el('div', 'v2-node-detail-actions');
+    const body = el('div', 'v2-module-doc-body');
+    const doc = body.ownerDocument;
+    const actions = [];
+    if (/\bdata-node-animation(?:\s|=|>)/.test(text)) actions.push(['动画模式', 'animate']);
+    actions.push(['在浏览器打开', 'open'], ['导出 HTML', 'save']);
+    for (const [label, mode] of actions) {
+      const button = el('button', 'v2-tui-hint', label);
+      button.type = 'button';
+      button.onclick = async () => {
+        button.disabled = true;
+        try {
+          await openModuleArticle(node, mode, doc);
+        } catch (error) {
+          this.store.emitChange('toast', {level: 'error', text: error.message || String(error)});
+        } finally {
+          button.disabled = false;
+        }
+      };
+      toolbar.append(button);
+    }
+    header.append(el('h3', 'v2-node-layer-title', '节点设计文档与交互图解'), toolbar);
+    section.append(header, body);
+
+    const previewIds = [];
+    const release = id => invoke('release_visual_preview', {id}).catch(() => {});
+    let observer;
+    let disposed = false;
+    const dispose = () => {
+      if (disposed) return;
+      disposed = true;
+      observer?.disconnect();
+      for (const id of previewIds.splice(0)) release(id);
+      this.disposeGraphDocumentation = null;
+    };
+    this.disposeGraphDocumentation = dispose;
+    body.append(renderChatMarkdown(text, {
+      document: doc,
+      openLink: url => isTauri() ? invoke('open_auth_url', {url}) : window.open(url, '_blank', 'noopener'),
+      renderVisual: metadata => {
+        const visual = documentationVisual(metadata, {document: doc});
+        visual.figure.className = 'node-document-figure';
+        if (isTauri()) {
+          invoke('create_visual_preview', {document: visual.html}).then(({id, url}) => {
+            if (disposed) return release(id);
+            previewIds.push(id);
+            visual.frame.src = url;
+          }).catch(error => {
+            if (!disposed) visual.figure.textContent = `图解未能载入：${error.message || String(error)}`;
+          });
+        } else {
+          visual.frame.srcdoc = visual.html;
+        }
+        return visual.figure;
+      },
+    }));
+    if (typeof globalThis.MutationObserver === 'function') {
+      queueMicrotask(() => {
+        if (disposed) return;
+        if (!section.isConnected) {
+          dispose();
+          return;
+        }
+        observer = new globalThis.MutationObserver(() => {
+          if (!section.isConnected) dispose();
+        });
+        observer.observe(doc.documentElement, {childList: true, subtree: true});
+      });
+    }
+    return section;
+  }
+
   _readGraphInspectorRun(imageId, nodeId) {
     if (!isTauri() || this.store.liveWorkpieceResults.has(imageId)) return null;
     const matches = unit => unit?.imageIds?.includes(imageId) || unit?.imageId === imageId;
@@ -618,6 +714,7 @@ export class ProjectionHost {
   }
 
   _resetGraphInspector() {
+    this.disposeGraphDocumentation?.();
     this.graphInspectorNodeId = null;
     this.graphCodeOpen = false;
   }
