@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {SessionStore} from '../src/v2/session-store.js';
+import {SessionStore, V2_MCP_TOOLS} from '../src/v2/session-store.js';
 import {VisionStage} from '../src/v2/vision-stage.js';
 import {captureWorkpieceArtifactPixels} from '../src/workpiece-live-state.js';
 
@@ -40,6 +40,9 @@ test('annotate_overlay normalizes mixed coordinate formats and reveals L2 on the
     {geometry: {kind: 'measure', from: a, to: [15, 19]}},
     {kind: 'polygon', points: [a, b, [10, 23]]},
     {kind: 'point', point: [5, 9]},
+    {kind: 'circle', center: a, r: 4.5},
+    {kind: 'circle', cx: 5, cy: 9, radius: 4.5},
+    {geometry: {kind: 'circle', x: 5, y: 9, radius: 4.5}},
   ]);
   assert.equal(JSON.parse(response.content[0].text).disposition, 'APPLY');
   assert.equal(store.layerVisibility.L2, true);
@@ -56,9 +59,211 @@ test('annotate_overlay normalizes mixed coordinate formats and reveals L2 on the
     {kind: 'measure', ends: [a, b]},
     {kind: 'polygon', vertices: [a, b, c]},
     {kind: 'point', p: a},
+    {kind: 'circle', center: a, r: 4.5},
+    {kind: 'circle', center: a, r: 4.5},
+    {kind: 'circle', center: a, r: 4.5},
   ]);
+  const schema = V2_MCP_TOOLS.find(tool => tool.name === 'annotate_overlay').inputSchema.properties.shapes.items.properties;
+  assert.ok(schema.kind.enum.includes('circle'));
+  assert.ok(schema.center.anyOf.some(form => form.type === 'object'));
+  assert.equal(schema.r.type, 'number');
+  assert.equal(schema.radius.type, 'number');
   await assert.rejects(annotate(store, [{kind: 'polyline', vertices: [a, a]}]), /INVALID_GEOMETRY/);
+  await assert.rejects(annotate(store, [{kind: 'circle', center: a, r: -1}]), /INVALID_GEOMETRY/);
   assert.equal(store.getVisibleAgentTurns('a')[0].turn, turn);
+});
+
+function drawingStage() {
+  const store = overlayStore();
+  const events = new Map();
+  const noop = () => {};
+  const stage = Object.assign(Object.create(VisionStage.prototype), {
+    store, primaryFrame: {width: 1024, height: 1024}, camera: {scale: 2, x: 20, y: 10}, tool: 'select',
+    root: {focus: noop},
+    canvas: {
+      style: {}, clientWidth: 950, clientHeight: 720,
+      getBoundingClientRect: () => ({left: 11, top: 33, width: 950}),
+      addEventListener: (name, callback) => events.set(name, callback),
+    },
+    canvasWrap: {addEventListener: noop},
+    _syncTelemetryButtons: noop, _renderHud: noop, _updateCursorProbe: noop, paint: noop,
+    onRequestFocusTerminal: () => assert.fail('an active path should retain keyboard focus'),
+  });
+  stage._bindEvents();
+  const key = (value, shiftKey = false) => stage.handleStageKeydown({key: value, shiftKey, preventDefault: noop});
+  const pointer = (type, x, y, shiftKey = false) => {
+    const screen = stage.sourceToScreen(x, y);
+    events.get(type)({button: 0, pointerId: 1, clientX: screen.x + 11, clientY: screen.y + 33, shiftKey});
+  };
+  const click = (x, y, shiftKey) => {
+    pointer('pointerdown', x, y, shiftKey);
+    pointer('pointerup', x, y, shiftKey);
+  };
+  return {store, stage, key, pointer, click};
+}
+
+test('point clicks select a mark, support Shift batching, and quote immediately', () => {
+  const {store, stage, key, click} = drawingStage();
+  key('k');
+  click(-5, 10);
+  assert.equal(store.getHumanMarks('a').length, 0);
+  click(5.5, 9, true);
+  assert.equal(stage.tool, 'point');
+  click(30, 30);
+  const [first, second] = store.getHumanMarks('a');
+  assert.deepEqual(first.geometry, {kind: 'point', p: {x: 5.5, y: 9}});
+  assert.deepEqual(second.geometry, {kind: 'point', p: {x: 30, y: 30}});
+  assert.equal(stage.selectedMarkId, second.id);
+  assert.equal(stage.tool, 'select');
+  let token;
+  stage.onQuoteToken = value => { token = value; };
+  key('q');
+  assert.match(token, /#2$/);
+});
+
+test('polyline editing commits three open vertices and deduplicates the last double-click', () => {
+  const {store, stage, key, click, pointer} = drawingStage();
+  key('k');
+  click(5, 5);
+  key('e');
+  click(20, 40);
+  click(50, 40);
+  click(60, 70);
+  key('Backspace');
+  assert.equal(stage.draft.vertices.length, 2);
+  assert.equal(store.getHumanMarks('a').length, 1);
+  click(50, 70);
+  key('Enter');
+  assert.deepEqual(store.getHumanMarks('a')[1].geometry, {
+    kind: 'polyline', vertices: [{x: 20, y: 40}, {x: 50, y: 40}, {x: 50, y: 70}],
+  });
+  assert.equal(stage.tool, 'select');
+  assert.equal(store.activity.geometryDraft, false);
+
+  key('e');
+  click(100, 100);
+  key('Enter');
+  assert.equal(stage.draft.vertices.length, 1);
+  key('Delete');
+  assert.equal(stage.draft, null);
+  click(100, 100);
+  click(110, 115);
+  click(111, 116);
+  pointer('dblclick', 111, 116, true);
+  assert.deepEqual(store.getHumanMarks('a')[2].geometry, {
+    kind: 'polyline', vertices: [{x: 100, y: 100}, {x: 110, y: 115}],
+  });
+  assert.equal(stage.tool, 'polyline');
+  click(130, 130);
+  key('Escape');
+  assert.equal(stage.draft, null);
+  assert.equal(store.getHumanMarks('a').length, 3);
+});
+
+test('circle and line drags use source pixels, final pointer position, and a two-pixel minimum', () => {
+  const {store, stage, key, pointer} = drawingStage();
+  key('c');
+  pointer('pointerdown', 80, 60);
+  pointer('pointerup', 81, 60);
+  assert.equal(store.getHumanMarks('a').length, 0);
+  assert.equal(stage.tool, 'circle');
+  pointer('pointerdown', 80, 60);
+  pointer('pointermove', 82, 64);
+  pointer('pointerup', 86, 68, true);
+  assert.equal(stage.tool, 'circle');
+  assert.deepEqual(store.getHumanMarks('a')[0].geometry, {kind: 'circle', center: {x: 80, y: 60}, r: 10});
+  key('l');
+  pointer('pointerdown', 200, 100);
+  pointer('pointerup', 202, 100);
+  assert.deepEqual(store.getHumanMarks('a')[1].geometry, {kind: 'line', ends: [{x: 200, y: 100}, {x: 202, y: 100}]});
+  assert.equal(stage.tool, 'select');
+});
+
+test('canvas drafts paint open path vertices, a dashed radius and source-pixel measurements', () => {
+  const {stage, key, pointer, click} = drawingStage();
+  const noop = () => {};
+  const calls = [];
+  const ctx = {
+    save: noop, restore: noop, drawImage: noop, beginPath: noop, moveTo: noop, stroke: noop,
+    fillRect: noop, measureText: () => ({width: 60}),
+    closePath: () => calls.push(['close']),
+    fill: () => calls.push(['fill']),
+    lineTo: (x, y) => calls.push(['line', x, y]),
+    arc: (x, y, r) => calls.push(['arc', x, y, r]),
+    setLineDash: dash => calls.push(['dash', ...dash]),
+    fillText: badge => calls.push(['badge', badge]),
+  };
+  const paint = () => stage._paintSingleSurface(ctx, stage.primaryFrame, stage.camera, 0, 'a', true, true);
+
+  key('e');
+  click(10, 10);
+  click(20, 10);
+  pointer('pointermove', 20, 15);
+  paint();
+  assert.deepEqual(calls.filter(([type]) => type === 'line'), [['line', 60, 30], ['line', 60, 40]]);
+  assert.deepEqual(calls.filter(([type]) => type === 'arc'), [['arc', 40, 30, 2], ['arc', 60, 30, 2]]);
+  assert.equal(calls.some(([type]) => type === 'close'), false);
+  assert.deepEqual(calls.at(-1), ['badge', '15.0 px']);
+
+  calls.length = 0;
+  key('c');
+  pointer('pointerdown', 80, 60);
+  pointer('pointermove', 86, 68);
+  paint();
+  assert.deepEqual(calls[0], ['arc', 180, 130, 20]);
+  assert.deepEqual(calls.at(-2), ['dash', 3, 3]);
+  assert.deepEqual(calls.at(-1), ['badge', 'R 10.0 px']);
+  pointer('pointercancel', 86, 68);
+  assert.equal(stage.draft, null);
+
+  calls.length = 0;
+  key('l');
+  pointer('pointerdown', 60, 60);
+  pointer('pointermove', 70, 50);
+  paint();
+  assert.deepEqual(calls.at(-1), ['badge', '14.1 px · -45.0°']);
+  pointer('pointerup', 70, 50);
+  paint();
+  assert.deepEqual(calls.at(-1), ['badge', '#1']);
+});
+
+test('human and Agent hit testing uses the actual shapes at the current zoom', async () => {
+  const {store, stage} = drawingStage();
+  const cases = [
+    [{kind: 'point', p: {x: 40, y: 40}}, {x: 45, y: 40}, {x: 44, y: 44}],
+    [{kind: 'circle', center: {x: 100, y: 100}, r: 20}, {x: 124, y: 100}, {x: 120, y: 120}],
+    [{kind: 'polyline', vertices: [{x: 200, y: 200}, {x: 240, y: 200}, {x: 240, y: 240}]}, {x: 236, y: 220}, {x: 220, y: 220}],
+    [{kind: 'line', ends: [{x: 300, y: 300}, {x: 340, y: 340}]}, {x: 320, y: 323}, {x: 300, y: 340}],
+    [{kind: 'rect', min: {x: 350, y: 300}, max: {x: 370, y: 340}}, {x: 360, y: 320}, {x: 375, y: 320}],
+    [{kind: 'polygon', vertices: [{x: 400, y: 300}, {x: 440, y: 300}, {x: 400, y: 340}]}, {x: 420, y: 303}, {x: 440, y: 340}],
+  ];
+  await annotate(store, cases.map(([geometry]) => geometry));
+  for (const [geometry, hit, miss] of cases) {
+    const mark = store.addHumanMark('a', geometry);
+    assert.equal(stage._hitTestHumanMark('a', hit), mark);
+    assert.equal(stage._hitTestHumanMark('a', miss), null);
+    assert.deepEqual(stage._hitTestAgentShape('a', hit)?.shape.geometry, geometry);
+    assert.equal(stage._hitTestAgentShape('a', miss), null);
+  }
+});
+
+test('select drags move a mark with a new revision and undo restores its original quote', () => {
+  const {store, key, pointer, click} = drawingStage();
+  key('k');
+  click(25, 35);
+  const before = store.getHumanMarks('a')[0];
+  pointer('pointerdown', 25, 35);
+  pointer('pointermove', 40, 45);
+  assert.equal(store.getHumanMarks('a')[0], before);
+  pointer('pointerup', 40, 45);
+  const after = store.getHumanMarks('a')[0];
+  assert.deepEqual(after.geometry.p, {x: 40, y: 45});
+  assert.equal(after.number, before.number);
+  assert.notEqual(after.uri, before.uri);
+  assert.ok(store.undo());
+  assert.equal(store.getHumanMarks('a')[0], before);
+  assert.ok(store.redo());
+  assert.equal(store.getHumanMarks('a')[0], after);
 });
 
 test('overlay and ROI jumps focus a line without reselecting the image or leaving the step', async () => {

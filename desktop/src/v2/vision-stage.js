@@ -3,7 +3,7 @@
  *
  * - Default 1-Up full-bleed optical viewport (zero wasted empty output pane).
  * - Non-destructive L0 -> L4 -> L3 -> L2 -> L1 canvas pipeline.
- * - Direct L1 human drawing (R rect, P polygon, L line/measure, V select, Q quote to Ghostty).
+ * - Direct L1 human drawing with source-pixel geometry and Q to quote to Ghostty.
  * - L2 Agent turn-scoped overlays (100% active / 20% prev ghost / archived) + Adopt to L1.
  * - L3 Algorithm vector_overlay (Emerald/Crimson) + L4 BLEND (45%) & CURTAIN (50% wipe).
  * - SPLIT 2-Up comparison (only when 2 distinct subjects or unregistered warp) + PiP Loupe + Edge Locator.
@@ -11,7 +11,67 @@
  */
 
 import {formatQuoteToken} from './visual-ref-protocol.js';
-import {computeBounds} from './co-annotation-router.js';
+import {isValidGeometry} from './co-annotation-router.js';
+
+const ANNOTATION_TOOLS = [
+  ['select', '选择', '选择/移动/删除标注', 'v'],
+  ['point', '点', '单击标定关键点/角点/微缺陷中心', 'k'],
+  ['line', '直线', '两点拖拽标定直边并测距/倾角', 'l'],
+  ['polyline', '折线', '逐点标定非闭合边缘/裂纹，双击或回车完成', 'e'],
+  ['rect', '框选', '拖拽矩形框圈定 ROI 区域', 'r'],
+  ['polygon', '多边形', '逐点标定闭合轮廓，双击或回车完成', 'p'],
+  ['circle', '圆', '圆心拖拽半径标定孔/焊球/圆角', 'c'],
+];
+
+function distance(a, b) {
+  return Math.hypot(a.x - b.x, a.y - b.y);
+}
+
+function hitsGeometry(g, pt, scale) {
+  if (!isValidGeometry(g)) return false;
+  const pad = 8 / scale;
+  if (g.kind === 'point') return distance(pt, g.p) <= 10 / scale;
+  if (g.kind === 'circle') return distance(pt, g.center) <= g.r + pad;
+  if (g.kind === 'rect') {
+    return pt.x >= g.min.x - pad && pt.x <= g.max.x + pad &&
+      pt.y >= g.min.y - pad && pt.y <= g.max.y + pad;
+  }
+  const path = g.vertices || g.ends;
+  const closed = g.kind === 'polygon';
+  let inside = false;
+  for (let i = closed ? 0 : 1; i < path.length; i++) {
+    const a = path.at(i - 1), b = path[i];
+    const dx = b.x - a.x, dy = b.y - a.y;
+    const lengthSquared = dx * dx + dy * dy;
+    const t = lengthSquared ? Math.min(1, Math.max(0, ((pt.x - a.x) * dx + (pt.y - a.y) * dy) / lengthSquared)) : 0;
+    if (Math.hypot(pt.x - a.x - t * dx, pt.y - a.y - t * dy) <= pad) return true;
+    if (closed && (a.y > pt.y) !== (b.y > pt.y) && pt.x < a.x + (pt.y - a.y) * dx / dy) inside = !inside;
+  }
+  return inside;
+}
+
+function dragGeometry({kind, start, end}) {
+  if (kind === 'rect') {
+    return {
+      kind,
+      min: {x: Math.min(start.x, end.x), y: Math.min(start.y, end.y)},
+      max: {x: Math.max(start.x, end.x), y: Math.max(start.y, end.y)},
+    };
+  }
+  return kind === 'circle' ? {kind, center: start, r: distance(start, end)} : {kind, ends: [start, end]};
+}
+
+function translateGeometry(g, from, to) {
+  const move = p => ({x: p.x + (to.x - from.x), y: p.y + (to.y - from.y)});
+  switch (g.kind) {
+    case 'point': return {...g, p: move(g.p)};
+    case 'circle': return {...g, center: move(g.center)};
+    case 'rect': return {...g, min: move(g.min), max: move(g.max)};
+    case 'polygon':
+    case 'polyline': return {...g, vertices: g.vertices.map(move)};
+    default: return {...g, ends: g.ends.map(move)};
+  }
+}
 
 const COLOR = Object.freeze({
   bg: '#090b0e',
@@ -100,11 +160,12 @@ export class VisionStage {
     this.ctx = this.canvas.getContext('2d');
     this.camera = {x: 0, y: 0, scale: 1, fitted: true};
     this.rightCamera = {x: 0, y: 0, scale: 1, fitted: true};
-    this.tool = 'select'; // 'select' | 'rect' | 'polygon' | 'line'
+    this.tool = 'select';
     this.selectedMarkId = null;
     this.selectedAgentShape = null;
     this.hoverHighlight = null; // transient hover preview from Ghostty link
     this.draft = null;
+    this.markDrag = null;
     this.panDrag = null;
     this.curtainDrag = false;
     this.spaceDown = false;
@@ -138,15 +199,10 @@ export class VisionStage {
 
     const toolGroup = el('div', 'v2-tel-group');
     this.toolButtons = {};
-    for (const [id, label, title] of [
-      ['select', '选择', '选择标注 (快捷键 V)'],
-      ['rect', '框选', '矩形框标注 (快捷键 R)'],
-      ['polygon', '多边形', '多边形轮廓标注 (快捷键 P)'],
-      ['line', '测距', '两点像素测距 (快捷键 L)'],
-    ]) {
+    for (const [id, label, title, key] of ANNOTATION_TOOLS) {
       const b = el('button', 'v2-tel-btn', label);
       b.type = 'button';
-      b.title = title;
+      b.title = `${title} (快捷键 ${key.toUpperCase()})`;
       b.dataset.tool = id;
       b.onclick = () => this.setTool(id);
       this.toolButtons[id] = b;
@@ -209,6 +265,7 @@ export class VisionStage {
   _syncTelemetryButtons() {
     for (const [id, b] of Object.entries(this.toolButtons)) {
       b.classList.toggle('is-active', this.tool === id);
+      b.setAttribute('aria-pressed', String(this.tool === id));
     }
     for (const [id, b] of Object.entries(this.layerButtons)) {
       const visible = Boolean(this.store.layerVisibility[id]);
@@ -242,12 +299,14 @@ export class VisionStage {
       });
     };
     this.store.addEventListener('project-loaded', () => {
+      this._clearDrawing();
       this.camera.fitted = true;
       this.selectedMarkId = null;
       this.selectedAgentShape = null;
       refresh();
     });
     this.store.addEventListener('image-selected', () => {
+      this._clearDrawing();
       this.camera.fitted = true;
       this.selectedMarkId = null;
       this.selectedAgentShape = null;
@@ -268,8 +327,7 @@ export class VisionStage {
     this.store.addEventListener('run-completed', () => refresh());
     this.store.addEventListener('step-changed', () => {
       this.camera.fitted = true;
-      this.draft = null;
-      this.store.activity.geometryDraft = false;
+      this._clearDrawing();
       this.selectedAgentShape = null;
       refresh();
     });
@@ -279,8 +337,7 @@ export class VisionStage {
       if (preview) {
         this.externalReturnCamera ??= {...this.camera};
         this.camera.fitted = true;
-        this.draft = null;
-        this.store.activity.geometryDraft = false;
+        this._clearDrawing();
       } else if (this.externalReturnCamera) {
         this.camera = this.externalReturnCamera;
         this.externalReturnCamera = null;
@@ -408,11 +465,16 @@ export class VisionStage {
 
   setTool(tool) {
     this.tool = tool;
-    this.draft = null;
-    this.store.activity.geometryDraft = false;
+    this._clearDrawing();
     this._syncTelemetryButtons();
     this.canvas.style.cursor = tool === 'select' ? 'default' : 'crosshair';
     this.paint();
+  }
+
+  _clearDrawing() {
+    this.draft = null;
+    this.markDrag = null;
+    this.store.activity.geometryDraft = false;
   }
 
   toggleLayer(layerId) {
@@ -477,7 +539,8 @@ export class VisionStage {
   }
 
   _canMarkAt(sx) {
-    if (this.store.externalPreview) return false;
+    if (this.store.externalPreview || !this.primaryFrame) return false;
+    if (this._stageMode() === 'SPLIT' && sx >= this._paneBox('left').w) return false;
     if (!this.stepFrame) return true;
     if (this._stepSplit()) return sx < this._paneBox('left').w;
     return this._stepMatchesOriginal();
@@ -575,6 +638,13 @@ export class VisionStage {
     };
   }
 
+  _clampSource(pt) {
+    return {
+      x: Math.max(0, Math.min(this.primaryFrame.width, pt.x)),
+      y: Math.max(0, Math.min(this.primaryFrame.height, pt.y)),
+    };
+  }
+
   sourceToScreen(ix, iy, cam = this.camera, offsetX = 0) {
     return {
       x: offsetX + cam.x + ix * cam.scale,
@@ -662,13 +732,13 @@ export class VisionStage {
 
     this.canvas.addEventListener('pointerdown', e => {
       this.root.focus();
-      if (!this._displayFrame()) return;
+      if (!this._displayFrame() || this.store.activity.pointerCapture) return;
       const rect = this.canvas.getBoundingClientRect();
       const sx = e.clientX - rect.left;
       const sy = e.clientY - rect.top;
 
       // Curtain / Split divider drag
-      if (this.store.activeStepNodeId == null && ['CURTAIN', 'SPLIT'].includes(this._stageMode())) {
+      if (e.button === 0 && this.store.activeStepNodeId == null && ['CURTAIN', 'SPLIT'].includes(this._stageMode())) {
         const divX = rect.width * (this.store.layout.divider ?? 0.5);
         if (Math.abs(sx - divX) <= 10) {
           this.curtainDrag = true;
@@ -707,42 +777,29 @@ export class VisionStage {
 
       if (e.button !== 0) return;
       const pt = this.screenToSource(sx, sy);
-      const clamped = {
-        x: Math.max(0, Math.min(this.primaryFrame.width, pt.x)),
-        y: Math.max(0, Math.min(this.primaryFrame.height, pt.y)),
-      };
-
-      if (this.tool === 'rect') {
-        this.draft = {kind: 'rect', start: clamped, end: clamped};
-        this.store.activity.geometryDraft = true;
-        this.store.activity.pointerCapture = true;
-        this.canvas.setPointerCapture?.(e.pointerId);
-        this.paint();
-        return;
-      }
-
-      if (this.tool === 'line') {
-        this.draft = {kind: 'measure', start: clamped, end: clamped};
-        this.store.activity.geometryDraft = true;
-        this.store.activity.pointerCapture = true;
-        this.canvas.setPointerCapture?.(e.pointerId);
-        this.paint();
-        return;
-      }
-
-      if (this.tool === 'polygon') {
-        if (!this.draft || this.draft.kind !== 'polygon') {
-          this.draft = {kind: 'polygon', vertices: [clamped], cursor: clamped};
-          this.store.activity.geometryDraft = true;
-        } else {
-          // Close polygon if clicking near first vertex
-          const first = this.draft.vertices[0];
-          if (this.draft.vertices.length >= 3 && Math.hypot((clamped.x - first.x) * this.camera.scale, (clamped.y - first.y) * this.camera.scale) < 12) {
-            this._commitPolygonDraft();
-          } else {
-            this.draft.vertices.push(clamped);
-          }
+      const clamped = this._clampSource(pt);
+      if (this.tool !== 'select') {
+        if (pt.x < 0 || pt.y < 0 || pt.x >= this.primaryFrame.width || pt.y >= this.primaryFrame.height) return;
+        if (this.tool === 'point') {
+          this._commitMark({kind: 'point', p: clamped}, e.shiftKey);
+          return;
         }
+
+        if (this.tool === 'polygon' || this.tool === 'polyline') {
+          this.draft ??= {kind: this.tool, vertices: [], cursor: null};
+          const {vertices} = this.draft;
+          if (this.tool === 'polygon' && vertices.length >= 3 && distance(clamped, vertices[0]) * this.camera.scale < 12) {
+            this._commitPathDraft(e.shiftKey);
+            return;
+          }
+          vertices.push(clamped);
+          this.draft.cursor = null;
+        } else {
+          this.draft = {kind: this.tool, start: clamped, end: clamped, pointerId: e.pointerId};
+          this.store.activity.pointerCapture = true;
+          this.canvas.setPointerCapture?.(e.pointerId);
+        }
+        this.store.activity.geometryDraft = true;
         this.paint();
         return;
       }
@@ -750,10 +807,13 @@ export class VisionStage {
       // Select a human mark or drag-pan when no Agent shape was hit.
       const img = this.store.activeImage();
       if (img) {
-        const hitMark = this._hitTestHumanMark(img.id, clamped);
+        const hitMark = this._hitTestHumanMark(img.id, pt);
         if (hitMark) {
           this.selectedMarkId = hitMark.id;
           this.selectedAgentShape = null;
+          this.markDrag = {mark: hitMark, start: pt, geometry: hitMark.geometry, pointerId: e.pointerId};
+          this.store.activity.pointerCapture = true;
+          this.canvas.setPointerCapture?.(e.pointerId);
           this._syncTelemetryButtons();
           this._renderHud();
           this.paint();
@@ -796,68 +856,95 @@ export class VisionStage {
       const pt = {x: (sx - offsetX - cam.x) / cam.scale, y: (sy - cam.y) / cam.scale};
       this._updateCursorProbe(pt, frame);
 
-      if (this.draft) {
-        const original = this.screenToSource(sx, sy);
-        const clamped = {
-          x: Math.max(0, Math.min(this.primaryFrame.width, original.x)),
-          y: Math.max(0, Math.min(this.primaryFrame.height, original.y)),
-        };
-        if (this.draft.kind === 'polygon') this.draft.cursor = clamped;
+      if (this.markDrag && this.markDrag.pointerId === e.pointerId) {
+        this._updateMarkDrag(this.screenToSource(sx, sy));
+        this.paint();
+      } else if (this.draft && (this.draft.vertices || this.draft.pointerId === e.pointerId)) {
+        const clamped = this._clampSource(this.screenToSource(sx, sy));
+        if (this.draft.vertices) this.draft.cursor = clamped;
         else this.draft.end = clamped;
         this.paint();
       }
     });
 
-    this.canvas.addEventListener('pointerup', () => {
+    this.canvas.addEventListener('pointerup', e => {
+      const drag = this.markDrag || (this.draft?.start && this.draft);
+      if (drag && (e.button !== 0 || e.pointerId !== drag.pointerId)) return;
+      const rect = this.canvas.getBoundingClientRect();
+      const pt = this.screenToSource(e.clientX - rect.left, e.clientY - rect.top);
+      const wasPanning = this.panDrag || this.curtainDrag;
       this.curtainDrag = false;
       this.panDrag = null;
       this.store.activity.pointerCapture = false;
-      if (this.draft && (this.draft.kind === 'rect' || this.draft.kind === 'measure')) {
-        const img = this.store.activeImage();
-        if (img) {
-          if (this.draft.kind === 'rect') {
-            const minX = Math.min(this.draft.start.x, this.draft.end.x);
-            const minY = Math.min(this.draft.start.y, this.draft.end.y);
-            const maxX = Math.max(this.draft.start.x, this.draft.end.x);
-            const maxY = Math.max(this.draft.start.y, this.draft.end.y);
-            if (maxX - minX >= 2 && maxY - minY >= 2) {
-              const mark = this.store.addHumanMark(img.id, {kind: 'rect', min: {x: minX, y: minY}, max: {x: maxX, y: maxY}});
-              this.selectedMarkId = mark?.id || null;
-              this.setTool('select');
-            }
-          } else if (this.draft.kind === 'measure') {
-            if (Math.hypot(this.draft.end.x - this.draft.start.x, this.draft.end.y - this.draft.start.y) >= 2) {
-              const mark = this.store.addHumanMark(img.id, {kind: 'measure', ends: [this.draft.start, this.draft.end]});
-              this.selectedMarkId = mark?.id || null;
-              this.setTool('select');
-            }
-          }
+      if (wasPanning || !drag) return;
+      if (this.markDrag) {
+        this._updateMarkDrag(pt);
+        const {mark, geometry} = this.markDrag;
+        this.markDrag = null;
+        if (geometry !== mark.geometry) this.store.moveHumanMark(mark.imageId, mark.id, geometry);
+      } else {
+        const geom = dragGeometry({...drag, end: this._clampSource(pt)});
+        const size = geom.kind === 'rect' ? Math.min(geom.max.x - geom.min.x, geom.max.y - geom.min.y)
+          : geom.kind === 'circle' ? geom.r : distance(...geom.ends);
+        if (size >= 2) {
+          this._commitMark(geom, e.shiftKey);
+          return;
         }
-        this.draft = null;
-        this.store.activity.geometryDraft = false;
-        this._syncTelemetryButtons();
-        this._renderHud();
-        this.paint();
+        this._clearDrawing();
       }
+      this.paint();
     });
 
-    this.canvas.addEventListener('dblclick', () => {
-      if (this.draft?.kind === 'polygon' && this.draft.vertices.length >= 3) {
-        this._commitPolygonDraft();
+    const cancelPointer = () => {
+      if (!this.store.activity.pointerCapture) return;
+      const wasDrawing = this.markDrag || this.draft?.start;
+      this.curtainDrag = false;
+      this.panDrag = null;
+      this.store.activity.pointerCapture = false;
+      if (wasDrawing) this._clearDrawing();
+      this.paint();
+    };
+    this.canvas.addEventListener('pointercancel', cancelPointer);
+    this.canvas.addEventListener('lostpointercapture', cancelPointer);
+
+    this.canvas.addEventListener('dblclick', e => {
+      if (e.button !== 0 || !this.draft?.vertices) return;
+      const {vertices} = this.draft;
+      const rect = this.canvas.getBoundingClientRect();
+      const pt = this.screenToSource(e.clientX - rect.left, e.clientY - rect.top);
+      if (vertices.length >= 2 && distance(pt, vertices.at(-1)) * this.camera.scale <= 1 &&
+          distance(vertices.at(-2), vertices.at(-1)) * this.camera.scale <= 3) {
+        vertices.pop();
       }
+      if (!this._commitPathDraft(e.shiftKey)) this.paint();
     });
 
     this.canvas.addEventListener('contextmenu', e => e.preventDefault());
   }
 
-  _commitPolygonDraft() {
+  _updateMarkDrag(pt) {
+    const {mark, start} = this.markDrag;
+    this.markDrag.geometry = distance(start, pt) * this.camera.scale >= 3
+      ? translateGeometry(mark.geometry, start, pt)
+      : mark.geometry;
+  }
+
+  _commitPathDraft(keepTool) {
+    const {kind, vertices} = this.draft;
+    const geometry = {kind, vertices: [...vertices]};
+    if (!isValidGeometry(geometry)) return false;
+    return this._commitMark(geometry, keepTool);
+  }
+
+  _commitMark(geometry, keepTool) {
     const img = this.store.activeImage();
-    if (!img || !this.draft || this.draft.vertices.length < 3) return;
-    const mark = this.store.addHumanMark(img.id, {kind: 'polygon', vertices: [...this.draft.vertices]});
-    this.selectedMarkId = mark?.id || null;
-    this.draft = null;
-    this.store.activity.geometryDraft = false;
-    this.setTool('select');
+    if (!img) return false;
+    const mark = this.store.addHumanMark(img.id, geometry);
+    this.selectedMarkId = mark.id;
+    this.selectedAgentShape = null;
+    this._renderHud();
+    this.setTool(keepTool ? this.tool : 'select');
+    return true;
   }
 
   _updateCursorProbe(pt, frame) {
@@ -877,48 +964,20 @@ export class VisionStage {
   }
 
   _hitTestHumanMark(imageId, pt) {
+    if (!this.store.layerVisibility.L1) return null;
     const marks = this.store.getHumanMarks(imageId);
     for (let i = marks.length - 1; i >= 0; i--) {
-      const b = computeBounds([marks[i]]);
-      if (!b) continue;
-      const pad = 8 / Math.max(0.1, this.camera.scale);
-      if (pt.x >= b.minX - pad && pt.x <= b.maxX + pad && pt.y >= b.minY - pad && pt.y <= b.maxY + pad) {
-        return marks[i];
-      }
+      if (hitsGeometry(marks[i].geometry, pt, this.camera.scale)) return marks[i];
     }
     return null;
   }
 
   _hitTestAgentShape(imageId, pt) {
     if (!this.store.layerVisibility.L2) return null;
-    const pad = 8 / Math.max(0.1, this.camera.scale);
-    const turns = this.store.getVisibleAgentTurns(imageId);
-    for (const {turn, visibility} of turns) {
+    for (const {turn, visibility} of this.store.getVisibleAgentTurns(imageId)) {
       if (!visibility.interactive) continue;
-      for (const s of turn.shapes || []) {
-        const b = computeBounds([s]);
-        if (!b) continue;
-        if (pt.x < b.minX - pad || pt.x > b.maxX + pad || pt.y < b.minY - pad || pt.y > b.maxY + pad) continue;
-        const g = s.geometry;
-        const path = g.kind === 'polyline' || g.kind === 'polygon' ? g.vertices : g.ends;
-        if (path) {
-          const closed = g.kind === 'polygon';
-          let inside = false;
-          let near = false;
-          for (let i = closed ? 0 : 1; i < path.length; i++) {
-            const a = path.at(i - 1), b = path[i];
-            const dx = b.x - a.x, dy = b.y - a.y;
-            const lengthSquared = dx * dx + dy * dy;
-            const t = lengthSquared ? Math.min(1, Math.max(0, ((pt.x - a.x) * dx + (pt.y - a.y) * dy) / lengthSquared)) : 0;
-            if (Math.hypot(pt.x - a.x - t * dx, pt.y - a.y - t * dy) <= pad) {
-              near = true;
-              break;
-            }
-            if (closed && (a.y > pt.y) !== (b.y > pt.y) && pt.x < a.x + (pt.y - a.y) * dx / dy) inside = !inside;
-          }
-          if (!near && !inside) continue;
-        }
-        return {turnId: turn.turnId, shape: s};
+      for (const shape of turn.shapes || []) {
+        if (hitsGeometry(shape.geometry, pt, this.camera.scale)) return {turnId: turn.turnId, shape};
       }
     }
     return null;
@@ -953,10 +1012,12 @@ export class VisionStage {
       e.preventDefault();
       return true;
     }
-    if (k === 'r') { this.setTool('rect'); e.preventDefault(); return true; }
-    if (k === 'p') { this.setTool('polygon'); e.preventDefault(); return true; }
-    if (k === 'l') { this.setTool('line'); e.preventDefault(); return true; }
-    if (k === 'v') { this.setTool('select'); e.preventDefault(); return true; }
+    const tool = ANNOTATION_TOOLS.find(([, , , key]) => key === k);
+    if (tool) {
+      this.setTool(tool[0]);
+      e.preventDefault();
+      return true;
+    }
     if (k === 'f') { this.fit(); e.preventDefault(); return true; }
     if (k === '0') { this.zoomActual(); e.preventDefault(); return true; }
     if (k === '1') { this.toggleLayer('L1'); e.preventDefault(); return true; }
@@ -968,6 +1029,13 @@ export class VisionStage {
     if (k === ']') { this.store.stepImage(1); e.preventDefault(); return true; }
     if (k === 'w' && this.store.layout.mode === 'CURTAIN') {
       this.store.layout.divider = this.store.layout.divider > 0.6 ? 0.5 : 0.75;
+      this.paint();
+      e.preventDefault();
+      return true;
+    }
+    if ((k === 'backspace' || k === 'delete') && this.draft?.vertices) {
+      this.draft.vertices.pop();
+      if (this.draft.vertices.length === 0) this._clearDrawing();
       this.paint();
       e.preventDefault();
       return true;
@@ -985,10 +1053,10 @@ export class VisionStage {
       return true;
     }
     if (k === 'escape') {
-      if (this.draft) {
-        this.draft = null;
-        this.store.activity.geometryDraft = false;
+      if (this.draft || this.markDrag) {
+        this._clearDrawing();
         this.paint();
+        e.preventDefault();
         return true;
       }
       if (this.store.exitComparison()) return true;
@@ -1003,8 +1071,8 @@ export class VisionStage {
       return false;
     }
     if (k === 'enter') {
-      if (this.draft?.kind === 'polygon' && this.draft.vertices.length >= 3) {
-        this._commitPolygonDraft();
+      if (this.draft?.vertices) {
+        this._commitPathDraft(e.shiftKey);
         e.preventDefault();
         return true;
       }
@@ -1279,7 +1347,8 @@ export class VisionStage {
       for (const mark of marks) {
         const selected = this.selectedMarkId === mark.id;
         const hovered = this.hoverHighlight?.kind === 'roi' && this.hoverHighlight?.number === mark.number;
-        this._paintGeometry(ctx, mark.geometry, cam, offsetX, {
+        const geometry = isPrimary && this.markDrag?.mark.id === mark.id ? this.markDrag.geometry : mark.geometry;
+        this._paintGeometry(ctx, geometry, cam, offsetX, {
           stroke: COLOR.l1Stroke,
           fill: selected || hovered ? 'rgba(234, 179, 8, 0.20)' : COLOR.l1Fill,
           dashed: false,
@@ -1293,26 +1362,16 @@ export class VisionStage {
 
     // Active drawing draft
     if (isPrimary && this.draft) {
-      let geom = null;
-      if (this.draft.kind === 'rect') {
-        geom = {
-          kind: 'rect',
-          min: {x: Math.min(this.draft.start.x, this.draft.end.x), y: Math.min(this.draft.start.y, this.draft.end.y)},
-          max: {x: Math.max(this.draft.start.x, this.draft.end.x), y: Math.max(this.draft.start.y, this.draft.end.y)},
-        };
-      } else if (this.draft.kind === 'measure') {
-        geom = {kind: 'measure', ends: [this.draft.start, this.draft.end]};
-      } else if (this.draft.kind === 'polygon') {
-        geom = {kind: 'polygon', vertices: [...this.draft.vertices, this.draft.cursor].filter(Boolean)};
-      }
-      if (geom) {
-        this._paintGeometry(ctx, geom, cam, offsetX, {
-          stroke: '#facc15',
-          fill: 'rgba(250, 204, 21, 0.12)',
-          dashed: false,
-          lineWidth: 1.5,
-        });
-      }
+      const {kind, vertices, cursor, end} = this.draft;
+      const geom = vertices ? {kind, vertices} : dragGeometry(this.draft);
+      this._paintGeometry(ctx, geom, cam, offsetX, {
+        stroke: '#facc15',
+        fill: 'rgba(250, 204, 21, 0.12)',
+        lineWidth: 1.5,
+        draft: true,
+        cursor,
+        radiusEnd: kind === 'circle' ? end : null,
+      });
     }
   }
 
@@ -1343,10 +1402,11 @@ export class VisionStage {
     ctx.save();
     ctx.fillStyle = style.fill || 'transparent';
     const lineWidth = style.lineWidth || 1.25;
+    const casing = style.casing || (g.kind === 'point' ? 'rgba(9, 11, 14, 0.90)' : null);
     const stroke = () => {
-      if (style.casing) {
+      if (casing) {
         ctx.setLineDash([]);
-        ctx.strokeStyle = style.casing;
+        ctx.strokeStyle = casing;
         ctx.lineWidth = lineWidth + 2;
         ctx.stroke();
       }
@@ -1356,6 +1416,18 @@ export class VisionStage {
       ctx.stroke();
     };
     const toScreen = ({x, y}) => this.sourceToScreen(x, y, cam, offsetX);
+    const dot = (p, radius, color) => {
+      ctx.beginPath();
+      ctx.arc(p.x, p.y, radius, 0, 2 * Math.PI);
+      ctx.fillStyle = color;
+      ctx.fill();
+    };
+    const crosshair = (p, arm) => {
+      ctx.beginPath();
+      ctx.moveTo(p.x - arm, p.y); ctx.lineTo(p.x + arm, p.y);
+      ctx.moveTo(p.x, p.y - arm); ctx.lineTo(p.x, p.y + arm);
+      stroke();
+    };
 
     let anchorPt = null;
     let endpoints = null;
@@ -1376,12 +1448,14 @@ export class VisionStage {
       stroke();
       endpoints = [p0, p1];
       anchorPt = {x: (p0.x + p1.x) / 2, y: (p0.y + p1.y) / 2};
-      if (!badge && !style.casing) {
+      if (style.draft || (!badge && !style.casing && g.kind === 'measure')) {
         const [a, b] = g.ends;
-        badge = `${Math.hypot(b.x - a.x, b.y - a.y).toFixed(1)} px`;
+        badge = `${distance(a, b).toFixed(1)} px`;
+        if (style.draft) badge += ` · ${(Math.atan2(b.y - a.y, b.x - a.x) * 180 / Math.PI).toFixed(1)}°`;
       }
-    } else if ((g.kind === 'polygon' || g.kind === 'polyline') && g.vertices?.length >= 2) {
-      const path = g.vertices.map(toScreen);
+    } else if ((g.kind === 'polygon' || g.kind === 'polyline') && g.vertices?.length) {
+      const vertices = style.cursor ? [...g.vertices, style.cursor] : g.vertices;
+      const path = vertices.map(toScreen);
       ctx.beginPath();
       path.forEach((p, i) => {
         if (i === 0) ctx.moveTo(p.x, p.y);
@@ -1392,27 +1466,49 @@ export class VisionStage {
         ctx.fill();
       }
       stroke();
-      if (g.kind === 'polyline') endpoints = [path[0], path.at(-1)];
-      anchorPt = g.kind === 'polyline' ? path[Math.floor(path.length / 2)] : path[0];
+      if (g.kind === 'polyline') {
+        for (const p of path.slice(0, g.vertices.length)) {
+          if (style.casing) dot(p, 3, style.casing);
+          dot(p, 2, style.stroke);
+        }
+        anchorPt = path[Math.floor(g.vertices.length / 2)];
+        if (style.draft) {
+          const length = vertices.reduce((total, p, i) => i === 0 ? total : total + distance(vertices[i - 1], p), 0);
+          badge = `${length.toFixed(1)} px`;
+        }
+      } else {
+        anchorPt = path[0];
+      }
+    } else if (g.kind === 'circle' && g.center && Number.isFinite(g.r) && g.r >= 0) {
+      const center = toScreen(g.center);
+      const radius = g.r * cam.scale;
+      ctx.beginPath();
+      ctx.arc(center.x, center.y, radius, 0, 2 * Math.PI);
+      ctx.fill();
+      stroke();
+      crosshair(center, 2.5);
+      anchorPt = {x: center.x, y: center.y - radius};
+      if (style.radiusEnd) {
+        const end = toScreen(style.radiusEnd);
+        ctx.beginPath();
+        ctx.moveTo(center.x, center.y);
+        ctx.lineTo(end.x, end.y);
+        ctx.setLineDash([3, 3]);
+        ctx.stroke();
+        badge = `R ${g.r.toFixed(1)} px`;
+      }
     } else if (g.kind === 'point' && g.p) {
       const p = toScreen(g.p);
-      ctx.beginPath();
-      ctx.moveTo(p.x - 7, p.y); ctx.lineTo(p.x + 7, p.y);
-      ctx.moveTo(p.x, p.y - 7); ctx.lineTo(p.x, p.y + 7);
-      stroke();
+      crosshair(p, 8);
+      dot(p, 3.5, casing);
+      dot(p, 2.5, style.stroke);
       anchorPt = p;
     }
 
     if (style.casing && endpoints) {
-      for (const {x, y} of endpoints) {
-        ctx.beginPath();
-        ctx.arc(x, y, 2.5, 0, 2 * Math.PI);
-        ctx.fillStyle = style.casing;
-        ctx.fill();
-        ctx.beginPath();
-        ctx.arc(x, y, 1.5, 0, 2 * Math.PI);
-        ctx.fillStyle = style.stroke;
-        ctx.fill();
+      for (const p of endpoints) {
+        dot(p, 2.5, style.casing);
+        dot(p, 1.5, style.stroke);
       }
     }
 

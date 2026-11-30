@@ -141,7 +141,13 @@ function geometryBox(g) {
     return {minX: g.min.x, minY: g.min.y, maxX: g.max.x, maxY: g.max.y};
   }
   if (g.kind === 'point') {
-    return {minX: g.p.x, minY: g.p.y, maxX: g.p.x + 1, maxY: g.p.y + 1};
+    if (!g.p || !Number.isFinite(g.p.x) || !Number.isFinite(g.p.y)) return null;
+    return {minX: g.p.x - 1, minY: g.p.y - 1, maxX: g.p.x + 1, maxY: g.p.y + 1};
+  }
+  if (g.kind === 'circle') {
+    const {center, r} = g;
+    if (!center || !Number.isFinite(center.x) || !Number.isFinite(center.y) || !Number.isFinite(r) || r <= 0) return null;
+    return {minX: center.x - r, minY: center.y - r, maxX: center.x + r, maxY: center.y + r};
   }
   if (g.kind === 'line' || g.kind === 'measure') {
     return {

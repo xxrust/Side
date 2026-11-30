@@ -10,6 +10,7 @@ import {
   isValidGeometry,
   LAYER_KIND,
 } from '../src/v2/co-annotation-router.js';
+import {planLazyPixelPayload} from '../src/v2/visual-ref-protocol.js';
 
 const IMG_A = {assetId: 'img-a', revision: 'sha-a', frame: 0, cameraId: 'cam0', width: 2048, height: 1536};
 const IMG_B = {assetId: 'img-b', revision: 'sha-b', frame: 0, cameraId: 'cam0', width: 2048, height: 1536};
@@ -34,6 +35,46 @@ const BASE_VIEWPORT = {
   paneWidth: 960,
   paneHeight: 720,
 };
+
+test('the six shared primitives validate and contribute source bounds', () => {
+  const a = {x: 10, y: 20}, b = {x: 30, y: 50}, c = {x: 40, y: 10};
+  const cases = [
+    [{kind: 'point', p: a}, [10, 20, 11, 21], {p: {x: Infinity, y: 20}}],
+    [{kind: 'line', ends: [a, b]}, [10, 20, 30, 50], {ends: [a, a]}],
+    [{kind: 'polyline', vertices: [a, b, c]}, [10, 10, 40, 50], {vertices: [a]}],
+    [{kind: 'rect', min: a, max: b}, [10, 20, 30, 50], {max: a}],
+    [{kind: 'polygon', vertices: [a, b, c]}, [10, 10, 40, 50], {vertices: [a, b]}],
+    [{kind: 'circle', center: a, r: 5.5}, [4.5, 14.5, 15.5, 25.5], {r: 0}],
+  ];
+  for (const [geometry, bounds, invalid] of cases) {
+    assert.equal(isValidGeometry(geometry), true, geometry.kind);
+    assert.equal(isValidGeometry({...geometry, ...invalid}), false, geometry.kind);
+    const {minX, minY, maxX, maxY} = computeBounds([{geometry}]);
+    assert.deepEqual([minX, minY, maxX, maxY], bounds, geometry.kind);
+  }
+  assert.equal(isValidGeometry({kind: 'circle', center: a, r: Infinity}), false);
+  assert.equal(isValidGeometry({kind: 'circle', center: {x: 10, y: NaN}, r: 5}), false);
+});
+
+test('point, circle and polyline marks produce padded native crops', () => {
+  const geometries = [
+    {kind: 'point', p: {x: 100, y: 200}},
+    {kind: 'circle', center: {x: 8, y: 280}, r: 20},
+    {kind: 'polyline', vertices: [{x: 120, y: 130}, {x: 180, y: 160}, {x: 155, y: 230}]},
+  ];
+  const expected = [
+    {x: 83, y: 183, width: 34, height: 34},
+    {x: 0, y: 244, width: 44, height: 72},
+    {x: 104, y: 114, width: 92, height: 132},
+  ];
+  const marks = geometries.map((geometry, i) => ({id: `m${i + 1}`, number: i + 1, geometry}));
+  const plan = planLazyPixelPayload(IMG_A, marks);
+  assert.equal(plan.ok, true);
+  assert.deepEqual(plan.geometryManifest.map(mark => mark.cropOrigin), expected);
+  assert.deepEqual(plan.crops.filter(crop => crop.kind === 'roi-crop'), expected.map((crop, i) => ({
+    ...crop, kind: 'roi-crop', label: `#${i + 1}`, markNumbers: [i + 1], tileIndex: 0,
+  })));
+});
 
 test('polyline bounds include every vertex and validation requires two distinct finite points', () => {
   const first = {x: 4, y: 9};

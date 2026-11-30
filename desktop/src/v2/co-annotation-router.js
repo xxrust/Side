@@ -80,6 +80,8 @@ export function isValidGeometry(geom) {
   switch (geom.kind) {
     case 'point':
       return pt(geom.p);
+    case 'circle':
+      return pt(geom.center) && finite(geom.r) && geom.r > 0;
     case 'line':
     case 'measure':
       return Array.isArray(geom.ends) && geom.ends.length === 2 && pt(geom.ends[0]) && pt(geom.ends[1]) &&
@@ -93,7 +95,7 @@ export function isValidGeometry(geom) {
       return vertices.every(pt) && vertices.some(p => p.x !== first.x || p.y !== first.y);
     }
     case 'polygon':
-      return Array.isArray(geom.vertices) && geom.vertices.length >= 3 && geom.vertices.every(pt);
+      return Array.isArray(geom.vertices) && geom.vertices.length >= 3 && Array.from(geom.vertices).every(pt);
     default:
       return false;
   }
@@ -114,6 +116,9 @@ export function computeBounds(shapes = []) {
     if (g.kind === 'point' && g.p) {
       push(g.p.x, g.p.y);
       push(g.p.x + 1, g.p.y + 1);
+    } else if (g.kind === 'circle' && isValidGeometry(g)) {
+      push(g.center.x - g.r, g.center.y - g.r);
+      push(g.center.x + g.r, g.center.y + g.r);
     } else if ((g.kind === 'line' || g.kind === 'measure') && Array.isArray(g.ends)) {
       push(g.ends[0]?.x, g.ends[0]?.y);
       push(g.ends[1]?.x, g.ends[1]?.y);

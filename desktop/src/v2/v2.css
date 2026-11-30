@@ -507,7 +507,7 @@ button, select, input {
   background: transparent;
   border: 1px solid transparent;
   border-radius: 2px;
-  padding: 1px 3px;
+  padding: 1px 2px;
   font-family: var(--font-mono);
   font-size: 11px;
   color: var(--text-muted);

@@ -25,6 +25,7 @@ import {createNativeSessionExecutor} from '../native-session-bridge.js';
 import {
   decidePresentation,
   computeBounds,
+  isValidGeometry,
   computeTurnVisibility,
   sameImageRef,
   LAYER_KIND,
@@ -188,6 +189,8 @@ function normalizeAgentGeometry(shape) {
       return {kind, vertices: points(g.vertices ?? g.points)};
     case 'point':
       return {kind, p: point(g.p ?? g.point ?? g)};
+    case 'circle':
+      return {kind, center: point(g.center ?? (g.cx != null || g.cy != null ? [g.cx, g.cy] : g)), r: g.r ?? g.radius};
     default:
       return {kind};
   }
@@ -221,7 +224,7 @@ export const V2_MCP_TOOLS = [
   },
   {
     name: 'annotate_overlay',
-    description: '在指定原图上添加洋红色 L2 Agent 矢量标注（rect、line、measure、polyline、polygon、point）或派生对比视图。',
+    description: '在指定原图上添加洋红色 L2 Agent 矢量标注（rect、line、polyline、polygon、circle、point、measure）或派生对比视图。',
     inputSchema: {
       type: 'object',
       properties: {
@@ -235,10 +238,17 @@ export const V2_MCP_TOOLS = [
             properties: {
               id: {type: 'string'},
               label: {type: 'string'},
-              kind: {type: 'string', enum: ['rect', 'polygon', 'polyline', 'line', 'point', 'measure']},
+              kind: {type: 'string', enum: ['rect', 'line', 'polyline', 'polygon', 'circle', 'point', 'measure']},
               min: agentPointSchema,
               max: agentPointSchema,
               p: agentPointSchema,
+              center: agentPointSchema,
+              r: {type: 'number'},
+              radius: {type: 'number'},
+              cx: {type: 'number'},
+              cy: {type: 'number'},
+              x: {type: 'number'},
+              y: {type: 'number'},
               ends: {type: 'array', items: agentPointSchema},
               vertices: {type: 'array', items: agentPointSchema},
               points: {type: 'array', items: agentPointSchema},
@@ -692,6 +702,28 @@ export class SessionStore extends EventTarget {
     return true;
   }
 
+  moveHumanMark(imageId, markId, geometry) {
+    const img = this.findImage(imageId);
+    if (!img || !isValidGeometry(geometry)) return false;
+    const list = [...this.getHumanMarks(img.id)];
+    const index = list.findIndex(mark => mark.id === markId);
+    const before = list[index];
+    if (!before || before.geometry.kind !== geometry.kind) return false;
+    const ref = this.imageRefOf(img);
+    const revision = uid();
+    const mark = {...before, geometry, revision, uri: canonicalUri('roi', {
+      assetId: ref.assetId, imageRev: ref.revision, frame: ref.frame, markId: `m${before.number}`, markRev: revision,
+    })};
+    list[index] = mark;
+    this.humanMarks.set(img.id, list);
+    this.undoStack.push({kind: 'move', imageId: img.id, index, before, mark});
+    this.redoStack = [];
+    this.intentEpoch++;
+    this.project.dirty = true;
+    this.emitChange('marks-changed', {imageId: img.id, mark});
+    return true;
+  }
+
   adoptAgentShapeToL1(imageId, shape) {
     if (!shape?.geometry) return null;
     return this.addHumanMark(imageId, structuredClone(shape.geometry), shape.label ? `${shape.label}（采纳）` : '采纳标注');
@@ -706,6 +738,11 @@ export class SessionStore extends EventTarget {
     } else if (op.kind === 'delete') {
       list.splice(op.index, 0, op.mark);
       this.humanMarks.set(op.imageId, list);
+    } else if (op.kind === 'move') {
+      list[op.index] = op.before;
+      this.humanMarks.set(op.imageId, list);
+      this.intentEpoch++;
+      this.project.dirty = true;
     }
     this.redoStack.push(op);
     this.emitChange('marks-changed', {imageId: op.imageId});
@@ -721,6 +758,11 @@ export class SessionStore extends EventTarget {
       this.humanMarks.set(op.imageId, list);
     } else if (op.kind === 'delete') {
       this.humanMarks.set(op.imageId, list.filter(m => m.id !== op.mark.id));
+    } else if (op.kind === 'move') {
+      list[op.index] = op.mark;
+      this.humanMarks.set(op.imageId, list);
+      this.intentEpoch++;
+      this.project.dirty = true;
     }
     this.undoStack.push(op);
     this.emitChange('marks-changed', {imageId: op.imageId});
