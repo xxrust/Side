@@ -27,23 +27,40 @@ async function boot() {
 
   // ── 1. Ultra-thin 28px Hairline Header (Management by Exception: ZERO CRUD buttons) ──
   const header = el('header', 'v2-header');
-  const crumbEl = el('div', 'v2-crumb');
+  const prevImgBtn = el('button', 'v2-step-pill v2-nav-btn', '‹');
+  const crumbEl = el('button', 'v2-crumb v2-crumb-btn');
+  const nextImgBtn = el('button', 'v2-step-pill v2-nav-btn', '›');
   const leftBar = el('div', 'v2-head-left');
   const actions = el('div', 'v2-head-actions');
   const verdictBtn = el('button', 'v2-step-pill v2-verdict-pill');
   const runCurrentBtn = el('button', 'v2-step-pill', '▶ 运行本图');
-  const runBatchBtn = el('button', 'v2-step-pill', '▶▶ 跑全图集');
+  const runNextBtn = el('button', 'v2-step-pill', '▶| 跑下一张');
+  const runBatchBtn = el('button', 'v2-step-pill', '▶▶ 连续运行');
   const stepBtn = el('button', 'v2-step-pill', '流程图');
   const resultsBtn = el('button', 'v2-step-pill', '结果矩阵');
-  for (const button of [verdictBtn, runCurrentBtn, runBatchBtn, stepBtn, resultsBtn]) button.type = 'button';
+  for (const button of [prevImgBtn, crumbEl, nextImgBtn, verdictBtn, runCurrentBtn, runNextBtn, runBatchBtn, stepBtn, resultsBtn]) {
+    button.type = 'button';
+  }
+  prevImgBtn.title = '切换到上一张原图 ([)';
+  prevImgBtn.setAttribute('aria-label', '上一张原图');
+  nextImgBtn.title = '切换到下一张原图 (])';
+  nextImgBtn.setAttribute('aria-label', '下一张原图');
+  crumbEl.title = '点击展开/收起样本图集胶片条 (⌘B)';
+  prevImgBtn.onclick = () => store.stepImage(-1);
+  nextImgBtn.onclick = () => store.stepImage(1);
   verdictBtn.onclick = () => store.setProjection('matrix', store.activeImage()?.id);
+  runCurrentBtn.title = '在当前干净原图 (L0) 上执行实算（不含标注涂鸦）';
+  runNextBtn.title = '切换到下一张待检原图并立即实算';
+  runBatchBtn.title = '连续运行全图集，并实时在画布上逐张切换原图显示结果';
   stepBtn.title = '展开全屏方案流程图 (⌘G)';
   stepBtn.onclick = () => store.setProjection(store.projection === 'graph' ? 'stage' : 'graph');
   resultsBtn.onclick = () => store.setProjection(store.projection === 'matrix' ? 'stage' : 'matrix');
 
   async function runWithToast(scope, options) {
     try {
-      const result = await store.runInspection(scope, options);
+      const result = scope === 'next'
+        ? await store.runNextImage(options)
+        : await store.runInspection(scope, options);
       store.emitChange('toast', {level: result.ok ? 'info' : 'warn', text: result.text});
     } catch (error) {
       store.emitChange('toast', {level: 'error', text: `实算失败：${error.message || error}`});
@@ -51,9 +68,13 @@ async function boot() {
   }
 
   runCurrentBtn.onclick = () => runWithToast('current');
-  runBatchBtn.onclick = () => runWithToast('dataset');
-  leftBar.append(crumbEl, verdictBtn);
-  actions.append(runCurrentBtn, runBatchBtn, stepBtn, resultsBtn);
+  runNextBtn.onclick = () => runWithToast('next');
+  runBatchBtn.onclick = () => {
+    if (store.busy && store.runScope === 'dataset') store.stopInspection();
+    else runWithToast('dataset');
+  };
+  leftBar.append(prevImgBtn, crumbEl, nextImgBtn, verdictBtn);
+  actions.append(runCurrentBtn, runNextBtn, runBatchBtn, stepBtn, resultsBtn);
 
   const rightBar = el('div', 'v2-head-right');
   const excBtn = el('button', 'v2-exc-pill');
@@ -84,6 +105,7 @@ async function boot() {
       ghosttyPane.focus();
     },
   });
+  crumbEl.onclick = () => stage.toggleFilmstrip();
 
   const projections = new ProjectionHost({
     store,
@@ -223,15 +245,25 @@ async function boot() {
       ? `${store.projectTitle}${dirtyMark}  /  ${img.name}  (${idx}/${imgs.length})`
       : `${store.projectTitle}${dirtyMark}`;
 
+    const hasNav = imgs.length > 1;
+    prevImgBtn.hidden = !hasNav;
+    nextImgBtn.hidden = !hasNav;
+    prevImgBtn.disabled = !hasNav;
+    nextImgBtn.disabled = !hasNav;
+
     const hasSteps = Boolean(store.project.purposeScheme?.operatorGraph?.nodes?.length);
     actions.hidden = !hasSteps;
+    const isDatasetRunning = store.busy && store.runScope === 'dataset';
     runCurrentBtn.disabled = store.busy || !img;
-    runBatchBtn.disabled = store.busy || !imgs.length;
+    runNextBtn.disabled = store.busy || imgs.length < 2;
+    runNextBtn.hidden = imgs.length < 2;
+    runBatchBtn.disabled = (store.busy && !isDatasetRunning) || !imgs.length;
+    runBatchBtn.classList.toggle('is-stop', isDatasetRunning);
     runCurrentBtn.textContent = store.runScope === 'current' ? '运行中…' : '▶ 运行本图';
     const progress = store.runProgress;
-    runBatchBtn.textContent = store.runScope === 'dataset'
-      ? `全图集 ${progress?.processed ?? 0}/${progress?.total ?? imgs.length}`
-      : '▶▶ 跑全图集';
+    runBatchBtn.textContent = isDatasetRunning
+      ? `■ 停止 (${progress?.processed ?? 0}/${progress?.total ?? imgs.length})`
+      : '▶▶ 连续运行';
     for (const [button, view] of [[stepBtn, 'graph'], [resultsBtn, 'matrix']]) {
       const active = store.projection === view;
       button.classList.toggle('is-active', active);

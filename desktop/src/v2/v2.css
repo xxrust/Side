@@ -86,6 +86,41 @@ button, select, input {
   overflow: hidden;
   text-overflow: ellipsis;
 }
+.v2-crumb-btn {
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 3px;
+  padding: 2px 4px;
+  cursor: pointer;
+  min-width: 0;
+  text-align: left;
+}
+.v2-crumb-btn:hover {
+  color: var(--text-primary);
+  background: var(--bg-hover);
+  border-color: var(--border);
+}
+.v2-nav-btn {
+  flex: none;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 13px;
+  line-height: 1;
+  color: var(--text-secondary);
+}
+.v2-step-pill.is-stop {
+  color: var(--crimson);
+  border-color: rgba(248, 113, 113, 0.45);
+  background: rgba(248, 113, 113, 0.10);
+}
+.v2-step-pill.is-stop:hover {
+  background: rgba(248, 113, 113, 0.20);
+  border-color: var(--crimson);
+}
 
 .v2-step-pill {
   background: transparent;
@@ -368,6 +403,25 @@ button, select, input {
 }
 .v2-hud-btn:disabled { opacity: 0.5; cursor: default; }
 
+.v2-hud-pill.v2-hud-run {
+  border-color: rgba(52, 211, 153, 0.45);
+}
+.v2-hud-btn.v2-hud-amber {
+  border-color: rgba(234, 179, 8, 0.48);
+  color: var(--amber);
+}
+.v2-hud-btn.v2-hud-amber:hover {
+  border-color: var(--amber);
+  background: rgba(234, 179, 8, 0.14);
+}
+.v2-hud-btn.v2-hud-danger {
+  border-color: rgba(248, 113, 113, 0.5);
+  color: var(--crimson);
+}
+.v2-hud-btn.v2-hud-danger:hover {
+  border-color: var(--crimson);
+  background: rgba(248, 113, 113, 0.16);
+}
 .v2-hud-pill.v2-hud-cyan,
 .v2-hud-pill.v2-hud-agent {
   border-color: rgba(244, 114, 182, 0.65);
@@ -521,6 +575,33 @@ button, select, input {
   color: var(--text-primary);
   border-color: var(--border-strong);
   background: var(--bg-elevated);
+}
+.v2-tool-group {
+  gap: 2px;
+}
+.v2-tool-icon-btn {
+  width: 22px;
+  height: 20px;
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 3px;
+}
+.v2-tool-icon-btn.is-active {
+  color: var(--amber);
+  border-color: rgba(234, 179, 8, 0.48);
+  background: rgba(234, 179, 8, 0.12);
+}
+.v2-tool-icon {
+  width: 14px;
+  height: 14px;
+  display: block;
+  pointer-events: none;
+}
+.v2-layer-btn.is-muted-by-run {
+  opacity: 0.55;
+  border-style: dashed;
 }
 .v2-layer-btn[data-layer="L1"].is-active { color: var(--amber); border-color: rgba(234, 179, 8, 0.45); }
 .v2-layer-btn[data-layer="L2"].is-active { color: var(--magenta); border-color: rgba(244, 114, 182, 0.45); }

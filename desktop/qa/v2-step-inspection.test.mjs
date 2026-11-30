@@ -512,3 +512,72 @@ test('run-completed CustomEvent never poisons camera with NaN in VisionStage', a
   stage.focusSourceBounds(new CustomEvent('run-completed'));
   assert.equal(stage.camera.scale, 0.7);
 });
+
+test('inspection view separates annotated board from clean original run, live-follows batch units, and returns cleanly', () => {
+  const store = new SessionStore();
+  store.project.data.images = [
+    {id: 'ref', name: 'template.bmp', width: 512, height: 512},
+    {id: 'i1', name: 'ok_01.bmp', width: 512, height: 512},
+    {id: 'i2', name: 'ng_02.bmp', width: 512, height: 512},
+    {id: 'i3', name: 'ok_03.bmp', width: 512, height: 512},
+  ];
+  store.project.data.purposeScheme = {execution: {referenceInputs: {template: 'ref'}}};
+  store.project.data.activeId = 'i2';
+  store.addHumanMark('i2', {kind: 'line', ends: [{x: 10, y: 20}, {x: 100, y: 20}]});
+  store.setActiveStep('02a');
+  store.externalPreview = {name: 'cmp.png', path: '/tmp/cmp.png', dataURL: png};
+  store.layout = {mode: 'SPLIT', divider: 0.5, opacity: 0.45, rightImageId: 'i1', raster: null, contactIds: null};
+
+  // Next eligible original skips fixed reference input and advances off the annotated image
+  assert.deepEqual(store.getEligibleInspectionImages().map(i => i.id), ['i1', 'i2', 'i3']);
+  assert.equal(store.nextInspectionImage(1)?.id, 'i3');
+
+  // Starting a batch run exits external preview & comparison, remembers annotated board, mutes draft marks, and switches to clean L0+L3
+  store._beginInspectionView({batch: true});
+  assert.equal(store.externalPreview, null);
+  assert.equal(store.layout.mode, 'IN_PLACE');
+  assert.equal(store.inspectionCleanView, true);
+  assert.equal(store.activeStepNodeId, null);
+  assert.equal(store.lastAnnotatedImageId, 'i2');
+  assert.equal(store.getHumanMarks('i2').length, 1);
+
+  // Batch live streaming follows each completed unit across original images
+  const followEpoch = store.navEpoch;
+  const tracker = {lastImageId: null, displayedId: null, lastPaintAt: 0};
+  const first = store._followBatchUnit({status: 'RUNNING', processed: 1, total: 3, units: [{imageIds: ['i1']}]}, followEpoch, tracker);
+  assert.equal(first, 'i1');
+  assert.equal(store.activeImage().id, 'i1');
+
+  // If user manually switches image mid-batch, stream respects manual focus and stops hijacking
+  store.selectImage('i3', {fromUser: true});
+  const blocked = store._followBatchUnit({status: 'RUNNING', processed: 2, total: 3, units: [{imageIds: ['i2']}]}, followEpoch, tracker);
+  assert.equal(blocked, null);
+  assert.equal(store.activeImage().id, 'i3');
+
+  // One-click return jumps back to annotated board image and restores L1/L2 visibility
+  const returned = store.returnToAnnotatedImage();
+  assert.equal(returned?.id, 'i2');
+  assert.equal(store.activeImage().id, 'i2');
+  assert.equal(store.inspectionCleanView, false);
+});
+
+test('VisionStage mutes L1/L2 hit-testing during clean inspection view and restores on drawing tool or layer toggle', () => {
+  const {store, stage, key} = drawingStage();
+  const mark = store.addHumanMark('a', {kind: 'point', p: {x: 40, y: 40}});
+  assert.equal(stage._hitTestHumanMark('a', {x: 40, y: 40}), mark);
+
+  store.setInspectionCleanView(true);
+  assert.equal(stage._hitTestHumanMark('a', {x: 40, y: 40}), null);
+
+  // Toggling L1 while in clean inspection view restores L1 in a single click
+  stage.toggleLayer('L1');
+  assert.equal(store.inspectionCleanView, false);
+  assert.equal(store.layerVisibility.L1, true);
+  assert.equal(stage._hitTestHumanMark('a', {x: 40, y: 40}), mark);
+
+  // Switching to any drawing tool also exits clean inspection view immediately
+  store.setInspectionCleanView(true);
+  key('l');
+  assert.equal(store.inspectionCleanView, false);
+  assert.equal(stage.tool, 'line');
+});

@@ -15,13 +15,27 @@ import {isValidGeometry} from './co-annotation-router.js';
 
 const ANNOTATION_TOOLS = [
   ['select', '选择', '选择/移动/删除标注', 'v'],
-  ['point', '点', '单击标定关键点/角点/微缺陷中心', 'k'],
+  ['point', '点', '单击标定关键点/角点/圆心/微缺陷中心', 'k'],
   ['line', '直线', '两点拖拽标定直边并测距/倾角', 'l'],
   ['polyline', '折线', '逐点标定非闭合边缘/裂纹，双击或回车完成', 'e'],
-  ['rect', '框选', '拖拽矩形框圈定 ROI 区域', 'r'],
+  ['rect', '矩形框', '拖拽矩形框圈定 ROI 区域', 'r'],
   ['polygon', '多边形', '逐点标定闭合轮廓，双击或回车完成', 'p'],
   ['circle', '圆', '圆心拖拽半径标定孔/焊球/圆角', 'c'],
 ];
+
+const TOOL_ICON_SVG = {
+  select: '<path d="m6 3.5 12 7.8-5.6 1.3-2.5 5.9Z"/>',
+  point: '<path d="M12 3v5M12 16v5M3 12h5M16 12h5"/><circle cx="12" cy="12" r="2.1" fill="currentColor" stroke="none"/>',
+  line: '<path d="M6.6 17.4 17.4 6.6"/><circle cx="5.2" cy="18.8" r="2"/><circle cx="18.8" cy="5.2" r="2"/>',
+  polyline: '<path d="M4 17.5 9.5 7.5 15 14.5 20 6"/><circle cx="4" cy="17.5" r="1.7" fill="currentColor" stroke="none"/><circle cx="9.5" cy="7.5" r="1.7" fill="currentColor" stroke="none"/><circle cx="15" cy="14.5" r="1.7" fill="currentColor" stroke="none"/><circle cx="20" cy="6" r="1.7" fill="currentColor" stroke="none"/>',
+  rect: '<rect x="4" y="5.5" width="16" height="13" rx="1.2"/>',
+  polygon: '<path d="M12 3.5 20 9.2 17 19.5H7L4 9.2Z" fill="currentColor" fill-opacity="0.16" stroke="none"/><path d="M12 3.5 20 9.2 17 19.5H7L4 9.2Z"/>',
+  circle: '<circle cx="12" cy="12" r="7.8"/><circle cx="12" cy="12" r="1.5" fill="currentColor" stroke="none"/>',
+};
+
+function toolGlyph(id) {
+  return `<svg class="v2-tool-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">${TOOL_ICON_SVG[id] || ''}</svg>`;
+}
 
 function distance(a, b) {
   return Math.hypot(a.x - b.x, a.y - b.y);
@@ -197,12 +211,14 @@ export class VisionStage {
     const leftGroup = el('div', 'v2-tel-group');
     leftGroup.append(this.coordEl, this.pixelEl, this.zoomEl);
 
-    const toolGroup = el('div', 'v2-tel-group');
+    const toolGroup = el('div', 'v2-tel-group v2-tool-group');
     this.toolButtons = {};
     for (const [id, label, title, key] of ANNOTATION_TOOLS) {
-      const b = el('button', 'v2-tel-btn', label);
+      const b = el('button', 'v2-tel-btn v2-tool-icon-btn');
       b.type = 'button';
-      b.title = `${title} (快捷键 ${key.toUpperCase()})`;
+      b.innerHTML = toolGlyph(id);
+      b.title = `${label} · ${title} (快捷键 ${key.toUpperCase()})`;
+      b.setAttribute('aria-label', `${label} (${key.toUpperCase()})`);
       b.dataset.tool = id;
       b.onclick = () => this.setTool(id);
       this.toolButtons[id] = b;
@@ -267,9 +283,12 @@ export class VisionStage {
       b.classList.toggle('is-active', this.tool === id);
       b.setAttribute('aria-pressed', String(this.tool === id));
     }
+    const cleanInspection = Boolean(this.store.inspectionCleanView);
     for (const [id, b] of Object.entries(this.layerButtons)) {
-      const visible = Boolean(this.store.layerVisibility[id]);
+      const mutedByRun = cleanInspection && (id === 'L1' || id === 'L2');
+      const visible = Boolean(this.store.layerVisibility[id]) && !mutedByRun;
       b.classList.toggle('is-active', visible);
+      b.classList.toggle('is-muted-by-run', mutedByRun && Boolean(this.store.layerVisibility[id]));
       b.setAttribute('aria-pressed', String(visible));
     }
     this.pinBtn.classList.toggle('is-active', Boolean(this.store.pinned));
@@ -323,6 +342,22 @@ export class VisionStage {
         this.filmstripVisible = true;
       }
       refresh(d?.camera === 'FIT_TARGET' ? d.targetBounds : null);
+    });
+    this.store.addEventListener('run-progress', e => {
+      if (e.detail?.streamedImageId) {
+        this._clearDrawing();
+        this.camera.fitted = true;
+        this.selectedMarkId = null;
+        this.selectedAgentShape = null;
+        refresh();
+      } else if (e.detail?.scope === 'dataset') {
+        this._renderHud();
+      }
+    });
+    this.store.addEventListener('inspection-view-changed', () => {
+      this._syncTelemetryButtons();
+      this._renderHud();
+      this.paint();
     });
     this.store.addEventListener('run-completed', () => refresh());
     this.store.addEventListener('step-changed', () => {
@@ -465,6 +500,9 @@ export class VisionStage {
 
   setTool(tool) {
     this.tool = tool;
+    if (tool !== 'select' && this.store.inspectionCleanView) {
+      this.store.setInspectionCleanView(false);
+    }
     this._clearDrawing();
     this._syncTelemetryButtons();
     this.canvas.style.cursor = tool === 'select' ? 'default' : 'crosshair';
@@ -478,7 +516,12 @@ export class VisionStage {
   }
 
   toggleLayer(layerId) {
-    this.store.layerVisibility[layerId] = !this.store.layerVisibility[layerId];
+    if ((layerId === 'L1' || layerId === 'L2') && this.store.inspectionCleanView) {
+      this.store.inspectionCleanView = false;
+      this.store.layerVisibility[layerId] = true;
+    } else {
+      this.store.layerVisibility[layerId] = !this.store.layerVisibility[layerId];
+    }
     this._syncTelemetryButtons();
     this._renderHud();
     this.paint();
@@ -964,7 +1007,7 @@ export class VisionStage {
   }
 
   _hitTestHumanMark(imageId, pt) {
-    if (!this.store.layerVisibility.L1) return null;
+    if (!this.store.layerVisibility.L1 || this.store.inspectionCleanView) return null;
     const marks = this.store.getHumanMarks(imageId);
     for (let i = marks.length - 1; i >= 0; i--) {
       if (hitsGeometry(marks[i].geometry, pt, this.camera.scale)) return marks[i];
@@ -973,7 +1016,7 @@ export class VisionStage {
   }
 
   _hitTestAgentShape(imageId, pt) {
-    if (!this.store.layerVisibility.L2) return null;
+    if (!this.store.layerVisibility.L2 || this.store.inspectionCleanView) return null;
     for (const {turn, visibility} of this.store.getVisibleAgentTurns(imageId)) {
       if (!visibility.interactive) continue;
       for (const shape of turn.shapes || []) {
@@ -1115,7 +1158,19 @@ export class VisionStage {
     const img = this.store.activeImage();
 
     const stepId = this.store.activeStepNodeId;
-    if (img && stepId != null && !this.stepFrame) {
+    const isBatchRunning = this.store.busy && this.store.runScope === 'dataset';
+    if (isBatchRunning) {
+      const progress = this.store.runProgress;
+      const total = progress?.total ?? this.store.getEligibleInspectionImages().length;
+      const processed = progress?.processed ?? 0;
+      const pill = el('div', 'v2-hud-pill v2-step-hud v2-hud-run');
+      pill.append(el('span', '', `连续运行中 · 正在检视原图 (${processed}/${total})`));
+      const stopBtn = el('button', 'v2-hud-btn v2-hud-danger', '■ 停止');
+      stopBtn.type = 'button';
+      stopBtn.onclick = () => this.store.stopInspection();
+      pill.append(stopBtn);
+      this.overlayHud.append(pill);
+    } else if (img && stepId != null && !this.stepFrame) {
       const step = this.store.getSchemeSteps().find(item => item.id === stepId);
       const view = this.store.getStepViewForImage(img.id, stepId);
       const vectors = this.store.layerVisibility.L3 && this.store.getAlgorithmOverlayForImage(img.id, stepId);
@@ -1134,6 +1189,53 @@ export class VisionStage {
         pill.append(run);
       }
       this.overlayHud.append(pill);
+    } else if (!this.store.busy && img && (this.store.inspectionCleanView || this.store.batchRunSummary)) {
+      const marksCount = this.store.getHumanMarks(img.id).length;
+      const turnsCount = (this.store.agentTurns.get(img.id) || []).length;
+      const lastAnnotated = this.store.getLastAnnotatedImage();
+      const summary = this.store.batchRunSummary;
+      const showReturn = lastAnnotated && lastAnnotated.id !== img.id;
+      const showOverlayToggle = this.store.inspectionCleanView && (marksCount > 0 || turnsCount > 0);
+      const showIssueJump = summary?.firstIssueImageId && summary.firstIssueImageId !== img.id;
+      if (summary || showReturn || showOverlayToggle) {
+        const pill = el('div', 'v2-hud-pill v2-step-hud v2-hud-run');
+        const labelText = summary
+          ? `${summary.cancelled ? '连续运行已中止' : '连续运行完成'} ${summary.processed}/${summary.total}` +
+            `${summary.mismatched ? ` · ${summary.mismatched}不符` : ''}${summary.faults ? ` · ${summary.faults}故障` : ''}`
+          : '原图实算视角（已暂隐草稿标注）';
+        pill.append(el('span', '', labelText));
+        if (showIssueJump) {
+          const issueBtn = el('button', 'v2-hud-btn', '看首个不符');
+          issueBtn.type = 'button';
+          issueBtn.onclick = () => this.store.selectImage(summary.firstIssueImageId, {fromUser: true});
+          pill.append(issueBtn);
+        }
+        if (showOverlayToggle) {
+          const showMarks = el('button', 'v2-hud-btn', marksCount ? `叠加标注 (${marksCount})` : '叠加标注');
+          showMarks.type = 'button';
+          showMarks.onclick = () => this.store.setInspectionCleanView(false);
+          pill.append(showMarks);
+        }
+        if (showReturn) {
+          const shortName = lastAnnotated.name.length > 18 ? lastAnnotated.name.slice(0, 17) + '…' : lastAnnotated.name;
+          const backBtn = el('button', 'v2-hud-btn v2-hud-amber', `↩ 回到标注图 · ${shortName}`);
+          backBtn.type = 'button';
+          backBtn.title = `返回最近标注的图像 ${lastAnnotated.name} 并恢复标注层显示`;
+          backBtn.onclick = () => this.store.returnToAnnotatedImage();
+          pill.append(backBtn);
+        }
+        if (summary) {
+          const dismiss = el('button', 'v2-hud-btn', '×');
+          dismiss.type = 'button';
+          dismiss.title = '关闭提示';
+          dismiss.onclick = () => {
+            this.store.batchRunSummary = null;
+            this._renderHud();
+          };
+          pill.append(dismiss);
+        }
+        this.overlayHud.append(pill);
+      }
     }
 
     // Comparison exit pill (SPLIT / CURTAIN / BLEND)
@@ -1337,12 +1439,12 @@ export class VisionStage {
     }
 
     // L2: Agent Turn Overlays (with 100% active / 20% prev ghost / archived)
-    if (this.store.layerVisibility.L2) {
+    if (this.store.layerVisibility.L2 && !this.store.inspectionCleanView) {
       this._paintAgentOverlays(ctx, imageId, cam, offsetX);
     }
 
     // L1: Human Ground-Truth Marks (Amber solid hairline + #n badge)
-    if (this.store.layerVisibility.L1) {
+    if (this.store.layerVisibility.L1 && !this.store.inspectionCleanView) {
       const marks = this.store.getHumanMarks(imageId);
       for (const mark of marks) {
         const selected = this.selectedMarkId === mark.id;
@@ -1652,7 +1754,7 @@ export class VisionStage {
     ctx.imageSmoothingEnabled = false;
     ctx.drawImage(activeFrame.bitmap, sx, sy, srcSpan, srcSpan, pos.x, pos.y, size, size);
     const imageId = this.store.activeImage()?.id;
-    if (imageId && this.store.layerVisibility.L2) {
+    if (imageId && this.store.layerVisibility.L2 && !this.store.inspectionCleanView) {
       ctx.save();
       ctx.beginPath();
       ctx.rect(pos.x, pos.y, size, size);

@@ -337,6 +337,7 @@ export class SessionStore extends EventTarget {
     this.agentTurns = new Map(); // imageId -> TurnLayer[]
     this.activeTurnByImage = new Map(); // imageId -> turnId
     this.pinnedTurnIds = new Set();
+    this.lastAnnotatedImageId = null;
     this.layerVisibility = {L1: true, L2: true, L3: true, L4: true};
 
     // Presentation & Anti-Hijack state
@@ -383,6 +384,9 @@ export class SessionStore extends EventTarget {
     this.liveWorkpieceResults = new Map();
     this.archivedStep = null;
     this.runProgress = null;
+    this.runAbortController = null;
+    this.inspectionCleanView = false;
+    this.batchRunSummary = null;
   }
 
   _wireWorkspaceStorage(project = this.project) {
@@ -490,6 +494,12 @@ export class SessionStore extends EventTarget {
     }
     if (this.humanMarks.size) this.layerVisibility.L1 = true;
     if (this.agentTurns.size) this.layerVisibility.L2 = true;
+    const activeId = this.activeImage()?.id;
+    const markedImages = images.filter(img => this.getHumanMarks(img.id).length > 0);
+    this.lastAnnotatedImageId = (activeId && this.getHumanMarks(activeId).length)
+      ? activeId
+      : (markedImages.at(-1)?.id || null);
+    this.inspectionCleanView = false;
     this.setCodexSessionId(snapshot.codexSessionId);
     this.emitChange('marks-changed');
     this.emitChange('step-changed', {nodeId: this.activeStepNodeId});
@@ -655,6 +665,76 @@ export class SessionStore extends EventTarget {
     return this.selectImage(next.id, {fromUser: true});
   }
 
+  setInspectionCleanView(enabled) {
+    const next = Boolean(enabled);
+    if (this.inspectionCleanView === next) return false;
+    this.inspectionCleanView = next;
+    this.emitChange('inspection-view-changed', {clean: next});
+    return true;
+  }
+
+  getLastAnnotatedImage() {
+    const imgs = this.project.data?.images || [];
+    const hasBoardContent = id => this.getHumanMarks(id).length > 0 || (this.agentTurns.get(id) || []).length > 0;
+    if (this.lastAnnotatedImageId && hasBoardContent(this.lastAnnotatedImageId)) {
+      const hit = imgs.find(i => i.id === this.lastAnnotatedImageId);
+      if (hit) return hit;
+    }
+    return [...imgs].reverse().find(i => this.getHumanMarks(i.id).length > 0) ||
+      [...imgs].reverse().find(i => (this.agentTurns.get(i.id) || []).length > 0) || null;
+  }
+
+  returnToAnnotatedImage() {
+    const img = this.getLastAnnotatedImage();
+    if (!img) return null;
+    this.inspectionCleanView = false;
+    this.batchRunSummary = null;
+    if (this.activeImage()?.id !== img.id) {
+      this.selectImage(img.id, {fromUser: true});
+    } else {
+      this.clearExternalPreview();
+      this.emitChange('inspection-view-changed', {clean: false});
+    }
+    return img;
+  }
+
+  getEligibleInspectionImages() {
+    const imgs = this.project.data?.images || [];
+    const refs = new Set(Object.values(this.project.purposeScheme?.execution?.referenceInputs || {}));
+    const eligible = refs.size ? imgs.filter(i => !refs.has(i.id)) : imgs;
+    return eligible.length ? eligible : imgs;
+  }
+
+  nextInspectionImage(delta = 1) {
+    const list = this.getEligibleInspectionImages();
+    if (!list.length) return null;
+    const activeId = this.activeImage()?.id;
+    const idx = list.findIndex(i => i.id === activeId);
+    const nextIdx = idx < 0 ? 0 : (idx + delta + list.length) % list.length;
+    return list[nextIdx];
+  }
+
+  async runNextImage(options = {}) {
+    if (this.busy) return {ok: false, text: '当前已有检测任务正在运行'};
+    const next = this.nextInspectionImage(1);
+    if (!next) return {ok: false, text: '当前项目暂无可运行原图'};
+    const current = this.activeImage();
+    if (current && (this.getHumanMarks(current.id).length || (this.agentTurns.get(current.id) || []).length)) {
+      this.lastAnnotatedImageId = current.id;
+    }
+    if (current?.id !== next.id) {
+      this.selectImage(next.id, {fromUser: true});
+    }
+    return this.runInspection('current', options);
+  }
+
+  stopInspection() {
+    if (!this.runAbortController) return false;
+    this.runAbortController.abort();
+    this.emitChange('toast', {level: 'info', text: '正在停止连续运行（当前工件完成后停下）…'});
+    return true;
+  }
+
   /**
    * L1 Human Mark CRUD (monotonic #n, human-exclusive, undoable).
    */
@@ -680,6 +760,8 @@ export class SessionStore extends EventTarget {
     };
     const list = [...this.getHumanMarks(img.id), mark];
     this.humanMarks.set(img.id, list);
+    this.lastAnnotatedImageId = img.id;
+    this.inspectionCleanView = false;
     this.undoStack.push({kind: 'add', imageId: img.id, mark});
     this.redoStack = [];
     this.intentEpoch++;
@@ -716,6 +798,8 @@ export class SessionStore extends EventTarget {
     })};
     list[index] = mark;
     this.humanMarks.set(img.id, list);
+    this.lastAnnotatedImageId = img.id;
+    this.inspectionCleanView = false;
     this.undoStack.push({kind: 'move', imageId: img.id, index, before, mark});
     this.redoStack = [];
     this.intentEpoch++;
@@ -1018,7 +1102,10 @@ export class SessionStore extends EventTarget {
         this.agentTurns.set(baseImg.id, list);
         if (applied) {
           this.activeTurnByImage.set(baseImg.id, turnEntry.turnId);
-          if (turnEntry.shapes.length) this.layerVisibility.L2 = true;
+          if (turnEntry.shapes.length) {
+            this.layerVisibility.L2 = true;
+            this.inspectionCleanView = false;
+          }
         }
       }
     }
@@ -1221,6 +1308,7 @@ export class SessionStore extends EventTarget {
     this.agentTurns.clear();
     this.activeTurnByImage.clear();
     this.pinnedTurnIds.clear();
+    this.lastAnnotatedImageId = null;
     this.pendingChips = [];
     this.layout = {mode: 'IN_PLACE', divider: 0.5, opacity: 0.45, rightImageId: null, raster: null, contactIds: null};
     this.accessory = {kind: 'NONE'};
@@ -1279,6 +1367,42 @@ export class SessionStore extends EventTarget {
     return {ok: true, path: savedPath, text: `项目已保存至 ${savedPath}`};
   }
 
+  _beginInspectionView({batch = false} = {}) {
+    const current = this.activeImage();
+    if (current && (this.getHumanMarks(current.id).length || (this.agentTurns.get(current.id) || []).length)) {
+      this.lastAnnotatedImageId = current.id;
+    }
+    this.clearExternalPreview();
+    this.exitComparison();
+    this.batchRunSummary = null;
+    this.layerVisibility.L3 = true;
+    this.setInspectionCleanView(true);
+    if (batch && this.activeStepNodeId != null) {
+      this.setActiveStep(null);
+    }
+  }
+
+  _followBatchUnit(progress, followNavEpoch, tracker) {
+    const lastUnit = progress?.units?.at(-1);
+    const unitIds = lastUnit?.imageIds || [];
+    for (const imageId of unitIds) {
+      this.liveWorkpieceResults.delete(imageId);
+    }
+    const finishedId = unitIds[0];
+    if (!finishedId || this.navEpoch !== followNavEpoch || !this.findImage(finishedId)) return null;
+    tracker.lastImageId = finishedId;
+    const now = performance.now();
+    const isFinal = (progress.total != null && progress.processed >= progress.total) || progress.status !== 'RUNNING';
+    if (finishedId !== tracker.displayedId && (isFinal || now - tracker.lastPaintAt >= 75)) {
+      tracker.displayedId = finishedId;
+      tracker.lastPaintAt = now;
+      this.project.data.activeId = finishedId;
+      this.activeStepArtifactId = null;
+      return finishedId;
+    }
+    return null;
+  }
+
   async runInspection(scope = 'current', {focusNodeId} = {}) {
     if (!isTauri()) return {ok: false, text: '浏览器预览模式无法执行 Python/Rust 实算，请在桌面版 AgentCV.app 中运行'};
     if (this.busy) return {ok: false, text: '当前已有检测任务正在运行'};
@@ -1292,6 +1416,11 @@ export class SessionStore extends EventTarget {
       return {ok: false, text: '当前项目尚无已编译方案节点，请在终端让 Agent 建立方案'};
     }
     const isCurrentProject = () => this.project === project && project.epoch === epoch;
+    this._beginInspectionView({batch});
+    const followNavEpoch = this.navEpoch;
+    const batchTracker = {lastImageId: null, displayedId: null, lastPaintAt: 0};
+    const controller = new AbortController();
+    this.runAbortController = controller;
     const started = performance.now();
     this.busy = true;
     this.runScope = scope;
@@ -1317,21 +1446,21 @@ export class SessionStore extends EventTarget {
         ? await runDatasetScheme(project, execute, {
           ...(!batch && {units: [{id: img.id, imageIds: [img.id]}]}),
           executeSession,
+          signal: controller.signal,
           fileBackedInputs: true,
           artifactMode: batch ? 'inspection' : 'inline',
           artifactRetention: batch ? DEFAULT_BATCH_ARTIFACT_RETENTION : {...DEFAULT_BATCH_ARTIFACT_RETENTION, mode: 'all'},
           onProgress: progress => {
             if (!isCurrentProject()) return;
+            let streamedImageId = null;
             if (batch) {
               this.runProgress = progress;
-              for (const imageId of progress.units?.at(-1)?.imageIds || []) {
-                this.liveWorkpieceResults.delete(imageId);
-              }
+              streamedImageId = this._followBatchUnit(progress, followNavEpoch, batchTracker);
             } else {
               const entry = project.data.datasetExecutions.at(-1);
               if (entry?.id === progress.id) entry.inspectionScope = 'current';
             }
-            this.emitChange('run-progress', {scope, ...progress});
+            this.emitChange('run-progress', {scope, ...progress, streamedImageId});
           },
         })
         : await runPurposeScheme(project, execute);
@@ -1339,10 +1468,23 @@ export class SessionStore extends EventTarget {
 
       let text;
       if (batch) {
-        const {processed, total, matched, mismatched, faults} = this.getDatasetSummary();
+        if (batchTracker.lastImageId && this.navEpoch === followNavEpoch && this.findImage(batchTracker.lastImageId)) {
+          this.project.data.activeId = batchTracker.lastImageId;
+          this.activeStepArtifactId = null;
+        }
+        const summary = this.getDatasetSummary();
+        const {processed, total, matched, mismatched, faults} = summary;
+        const latestExec = (project.data.datasetExecutions || []).findLast(entry => entry.inspectionScope !== 'current');
+        const issueUnit = latestExec?.units?.find(u =>
+          regressionOf(u) === 'MISMATCH' || (u.execution?.status || u.execution) === 'FAULT' || u.finalExit === 'FAULT');
+        const cancelled = latestExec?.status === 'CANCELLED' || controller.signal.aborted;
+        this.batchRunSummary = {
+          processed, total, matched, mismatched, faults, cancelled,
+          firstIssueImageId: issueUnit?.imageIds?.[0] || issueUnit?.imageId || null,
+        };
         const faultText = result.execution ? `故障 ${faults}`
           : `节点故障 ${result.runs.filter(run => run.execution?.status === 'FAULT' || run.status !== 'SUCCEEDED').length}`;
-        text = `全图集实算完成：${processed}/${total} · 相符 ${matched} · 不符 ${mismatched} · ${faultText}`;
+        text = `${cancelled ? '连续运行已中止' : '连续运行完成'}：${processed}/${total} · 相符 ${matched} · 不符 ${mismatched} · ${faultText}`;
       } else {
         const runs = result.runs.filter(run => runMatchesImage(run, img.id));
         const record = result.execution?.units.find(unit => unitMatchesImage(unit, img.id)) ||
@@ -1363,7 +1505,7 @@ export class SessionStore extends EventTarget {
         }
         const verdict = this.getImageVerdict(img.id);
         const elapsed = record?.timing?.totalMs ?? performance.now() - started;
-        text = `本图实算完成：${verdict?.categoryTitle || '无判定'} · ${elapsed.toFixed(1)} ms`;
+        text = `本图实算完成（原图输入）：${verdict?.categoryTitle || '无判定'} · ${elapsed.toFixed(1)} ms`;
       }
       this.runProgress = null;
       this.emitChange('run-completed', {scope, result});
@@ -1372,6 +1514,7 @@ export class SessionStore extends EventTarget {
       if (isCurrentProject()) this.emitChange('run-completed', {scope, error});
       throw error;
     } finally {
+      if (this.runAbortController === controller) this.runAbortController = null;
       this.runProgress = null;
       this.runScope = null;
       this.busy = false;
@@ -1451,8 +1594,12 @@ export class SessionStore extends EventTarget {
         return this.saveProject();
       case 'run':
         return this.runInspection('current');
+      case 'next':
+        return this.runNextImage();
       case 'batch':
         return this.runInspection('dataset');
+      case 'stop':
+        return {ok: this.stopInspection(), text: this.runAbortController ? '已请求停止连续运行' : '当前没有运行中的任务'};
       case 'stage':
       case 'view':
         return {...this.setProjection('stage'), text: '已返回主视觉画布'};
@@ -1566,6 +1713,7 @@ export class SessionStore extends EventTarget {
           if (this.activeImage()?.id !== imgId) this.selectImage(imgId, {fromUser: true});
           this.activeTurnByImage.set(imgId, hit.turnId);
           this.layerVisibility.L2 = true;
+          this.inspectionCleanView = false;
           this.accessory = {kind: 'NONE'};
           this.projection = 'stage';
           const targetBounds = computeBounds(hit.shapes);
@@ -1584,6 +1732,7 @@ export class SessionStore extends EventTarget {
       if (!img) return {ok: false, text: `未找到图像：${namePart}`};
       let focusBounds = null;
       if (anchorPart) {
+        this.inspectionCleanView = false;
         const num = Number(anchorPart);
         const hMark = Number.isInteger(num) ? this.getHumanMarks(img.id).find(m => m.number === num) : null;
         const aShape = (this.agentTurns.get(img.id) || []).flatMap(t => t.shapes).find(s => s.id === anchorPart || s.label === anchorPart);
