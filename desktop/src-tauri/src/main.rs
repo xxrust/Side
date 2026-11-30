@@ -37,6 +37,7 @@ fn acquire_instance_lock(path: &Path) -> Result<(), std::io::Error> {
 mod workspace;
 mod git_workspace;
 mod cv_runtime;
+mod rust_operator;
 mod background_command;
 mod native_cv;
 mod two_boundary;
@@ -467,6 +468,7 @@ fn main() {
             app_session::complete_app_exit,
             cv_runtime::cv_runtime_info,
             cv_runtime::execute_cv_algorithm,
+            rust_operator::compile_rust_operator,
             cv_runtime::prepare_inspection_runtime,
             cv_runtime::prepare_inspection_programs,
             cv_runtime::execute_inspection_session,

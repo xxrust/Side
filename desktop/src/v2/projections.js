@@ -173,7 +173,8 @@ function parameterStructs(parameters, justification, ontology) {
     const entity = entities.get(key) || entities.get(key.replace(/prior$|model$|spec$/, ''));
     const physical = entity?.kind === 'objects' && (!entity.ontologyType || entity.ontologyType === 'PhysicalObject');
     const rule = /^(decision|thresholds|criteria|spec)$/.test(key);
-    const core = rule || physical;
+    const weldRing = key === 'lidweldring';
+    const core = key !== 'search' && (rule || physical || weldRing);
     let label = '内部求解';
     let tone = '';
     let hint = '';
@@ -183,7 +184,10 @@ function parameterStructs(parameters, justification, ontology) {
     } else if (rule) {
       label = key === 'thresholds' ? '判定门槛' : '判定规则';
       tone = 'decision';
-    } else if (entity) {
+    } else if (weldRing) {
+      label = '本体 · 焊缝环带（Lid）';
+      tone = 'ontology';
+    } else if (entity && key !== 'search') {
       label = `${ontologyStructLabels[entity.kind]} · ${entity.name}`;
       tone = 'ontology';
     }
@@ -288,10 +292,15 @@ function extractRunMetrics(run) {
   if (r.containedSupported != null) push('包含支持', r.containedSupported ? '是' : '否');
   if (r.modelClearance?.nominalPx != null) push('名义间隙', `${Number(r.modelClearance.nominalPx).toFixed(2)} px`);
   if (r.modelClearance?.candidateFamilyMinimumPx != null) push('候选簇最小间隙', `${Number(r.modelClearance.candidateFamilyMinimumPx).toFixed(2)} px`);
-  if (Number.isFinite(r.brightFrac)) push('焊缝亮带占比', `${(r.brightFrac * 100).toFixed(1)}%`);
-  if (Number.isFinite(r.minSideBrightFrac)) push('单边最小亮带', `${(r.minSideBrightFrac * 100).toFixed(1)}%`);
-  if (Number.isFinite(r.bandMean)) push('环带均值', r.bandMean.toFixed(1));
-  if (Number.isFinite(r.contrastDelta)) push('内外对比差 ΔI', r.contrastDelta.toFixed(1));
+  if (Number.isFinite(r.ringBrightFraction ?? r.brightFrac)) push('焊缝亮带占比', `${((r.ringBrightFraction ?? r.brightFrac) * 100).toFixed(1)}%`);
+  if (Number.isFinite(r.minSideBrightFraction ?? r.minSideBrightFrac)) push('单边最小亮带', `${((r.minSideBrightFraction ?? r.minSideBrightFrac) * 100).toFixed(1)}%`);
+  if (Number.isFinite(r.ringMean ?? r.bandMean)) push('环带均值', (r.ringMean ?? r.bandMean).toFixed(1));
+  if (Number.isFinite(r.interiorMedian)) push('内部中位数', r.interiorMedian.toFixed(1));
+  const b = r.workpieceBbox;
+  const bounds = Array.isArray(b) ? b : isParameterRecord(b) ? [b.x, b.y, b.w, b.h] : [];
+  push('工件框 workpieceBbox', bounds.length === 4 && bounds.every(Number.isFinite)
+    ? `${bounds[0]}, ${bounds[1]}, ${bounds[2]}×${bounds[3]} px` : b);
+  if (Number.isFinite(r.ringContrastDelta ?? r.contrastDelta)) push('内外对比差 ΔI', (r.ringContrastDelta ?? r.contrastDelta).toFixed(1));
   if (Number.isFinite(r.bandPixels)) push('环带像素数', r.bandPixels);
   if (!metrics.length) {
     for (const [k, v] of Object.entries(r)) {
@@ -642,7 +651,7 @@ export class ProjectionHost {
     const id = definition.id;
     const image = this.store.activeImage();
     const step = image && this.store.getStepViewForImage(image.id, id);
-    const run = step?.run;
+    let activeRun = step?.run;
     const state = step?.nodeState;
     const metadata = run => {
       const status = state?.status || run?.status || node.status || 'DECLARED';
@@ -654,7 +663,7 @@ export class ProjectionHost {
     const pane = el('article', 'v2-module-info');
     const header = el('header', 'v2-node-detail-head');
     const identity = el('div', '');
-    const meta = el('div', 'v2-module-meta', metadata(run));
+    const meta = el('div', 'v2-module-meta', metadata(activeRun));
     identity.append(el('h2', 'v2-module-title', node.title || id), meta);
     const buttons = el('div', 'v2-node-detail-actions');
     const button = (text, action, cls = '') => {
@@ -667,14 +676,16 @@ export class ProjectionHost {
     const showStep = () => this._showGraphStep(id);
     const explain = () => this._explainGraphNode(id);
     const close = () => { this._closeGraphInspector(); this.focus(); };
-    let codeLayer, copyButton;
+    let codeLayer, codeTitle, copyButton;
+    const sourceTitle = () => `L3 真实执行源码 · ${definition.language === 'rust' || activeRun?.language === 'rust' ? 'Rust (rust-dylib)' : 'Python'}`;
     const updateCode = (reveal = false) => {
       const open = this.graphCodeOpen && Boolean(definition.code);
       codeButton.textContent = open ? '收起源码 (c)' : '展开源码 (c)';
       codeButton.setAttribute('aria-expanded', String(open));
       if (open) {
         codeLayer = el('section', 'v2-node-layer');
-        codeLayer.append(el('h3', 'v2-node-layer-title', 'L3 真实执行源码（只读真值）'), buildNumberedCode(definition.code));
+        codeTitle = el('h3', 'v2-node-layer-title', sourceTitle());
+        codeLayer.append(codeTitle, buildNumberedCode(definition.code));
         pane.append(codeLayer);
         copyButton = el('button', 'v2-tui-hint', '复制代码');
         copyButton.type = 'button';
@@ -753,7 +764,7 @@ export class ProjectionHost {
         l2.append(el('div', 'v2-tui-muted', emptyText || (run ? '本图的模块运行暂无可显示的量测数据' : '本图暂无此模块的实算结果')));
       }
     };
-    showMeasurements(run);
+    showMeasurements(activeRun);
     layers.append(l1, l2);
     pane.append(header, portStrip, layers);
     if (hasDocumentation) pane.append(this._renderModuleDocumentation(docNode, docText));
@@ -761,11 +772,13 @@ export class ProjectionHost {
     this.titleEl.hidden = true;
     this.body.append(pane);
 
-    const archive = !run && image && this._readGraphInspectorRun(image.id, id);
+    const archive = !activeRun && image && this._readGraphInspectorRun(image.id, id);
     if (archive) {
       showMeasurements(null, '正在读取本图的实算记录…');
       archive.then(savedRun => {
         if (!this.body.contains(pane)) return;
+        activeRun = savedRun;
+        if (codeTitle) codeTitle.textContent = sourceTitle();
         meta.textContent = metadata(savedRun);
         showMeasurements(savedRun);
       }).catch(error => {

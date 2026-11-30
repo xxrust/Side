@@ -290,10 +290,10 @@ fn verify_artifact_bytes(result: &mut Value, directory: &Path, source_binding: &
 }
 fn verify_artifact_bytes_with_deferred(result: &mut Value, directory: &Path, source_binding: &Value, artifact_mode: &str,
     memory:Option<&mut std::collections::BTreeMap<String,Vec<u8>>>,scope:&str,run_id:&str,deferred:&[Value]) -> Result<Value, String> {
-    verify_artifact_bytes_with_capture(result,directory,source_binding,artifact_mode,memory,scope,run_id,deferred,&[])
+    verify_artifact_bytes_with_capture(result,directory,source_binding,artifact_mode,memory,scope,run_id,deferred,&[],&Default::default())
 }
 fn verify_artifact_bytes_with_capture(result: &mut Value, directory: &Path, source_binding: &Value, artifact_mode: &str,
-    mut memory:Option<&mut std::collections::BTreeMap<String,Vec<u8>>>,scope:&str,run_id:&str,deferred:&[Value],optional:&[Value]) -> Result<Value, String> {
+    mut memory:Option<&mut std::collections::BTreeMap<String,Vec<u8>>>,scope:&str,run_id:&str,deferred:&[Value],optional:&[Value],rust_rasters:&std::collections::BTreeSet<String>) -> Result<Value, String> {
     let mut stages=[0f64;5];
     let inspection = artifact_mode == "inspection";
     let inline = artifact_mode != "references" && !inspection;
@@ -427,7 +427,7 @@ fn verify_artifact_bytes_with_capture(result: &mut Value, directory: &Path, sour
                     }
                 }
             }
-            if from_memory && !is_image {
+            if from_memory && (!is_image || (raster && artifact["id"].as_str().is_some_and(|id|rust_rasters.contains(id)))) {
                 let retain_started=Instant::now();
                 let mime=artifact["mime"].as_str().unwrap_or("application/octet-stream");
                 artifact["memoryRef"]=crate::memory_resources::retain_verified(scope,run_id,artifact["id"].as_str().ok_or("产物识别无效")?,mime,verified)?;
@@ -490,8 +490,36 @@ fn execute_impl(script: PathBuf, request: Value) -> Result<Value, String> {
     execute_locked(script,request)
 }
 
+fn materialize_rust_upstream(request: &mut Value, directory: &Path) -> Result<(), String> {
+    let Some(upstream) = request.get_mut("upstream").and_then(Value::as_object_mut) else {
+        return Ok(());
+    };
+    for (index, input) in upstream.values_mut().enumerate() {
+        let artifact = &input["artifact"];
+        if artifact["type"] != "image" || artifact["mime"] != "image/bmp"
+            || !artifact["memoryRef"].is_object() || artifact.get("path").is_some()
+            || artifact["residentRaster"] == true
+        {
+            continue;
+        }
+        let reference = &artifact["memoryRef"];
+        if artifact["sha256"] != reference["sha256"] || artifact["id"] != reference["artifactId"]
+            || input["runId"] != reference["runId"]
+        {
+            return Err("上游内存图像身份不一致".into());
+        }
+        let bytes = crate::memory_resources::read(reference)?;
+        // The Python extension already verifies upstream files by digest.
+        let path = directory.join(format!("upstream-{index}.bmp"));
+        fs::write(&path, bytes.as_slice()).map_err(|error| error.to_string())?;
+        input["artifact"]["path"] = json!(path);
+    }
+    Ok(())
+}
+
 // Caller owns EXECUTION_LOCK for the entire workpiece, including all nodes.
 fn execute_locked(script: PathBuf, mut request: Value) -> Result<Value, String> {
+    if request["language"].as_str() == Some("rust") { return crate::rust_operator::execute(&request); }
     let native_started = Instant::now();
     if !request.is_object() { return Err("算法请求必须为 JSON object".into()); }
     let preview_limit=request.get("previewMaxDimension").map(|limit|limit.as_u64().filter(|n|(64..=4096).contains(n)).map(|n|n as usize).ok_or("显示预览尺寸限制无效")).transpose()?;
@@ -507,6 +535,7 @@ fn execute_locked(script: PathBuf, mut request: Value) -> Result<Value, String> 
         root.join("algorithm-runs")
     } else { runtime_root().join("cv-runs") };
     let (id, directory) = unique_directory(&base)?;
+    materialize_rust_upstream(&mut request, &directory)?;
     request["runId"] = json!(id);
     request["timeoutSeconds"] = json!(seconds);
     let identity_directory_ms=native_started.elapsed().as_secs_f64()*1000.;
@@ -523,6 +552,7 @@ fn execute_locked(script: PathBuf, mut request: Value) -> Result<Value, String> 
     let memory_scope=format!("{:x}",Sha256::digest(serde_json::to_vec(&json!({"plan":resident_key,"root":base,"session":request["runtimeSessionId"],
         "unit":if request["workpieceUnit"].is_object(){&request["workpieceUnit"]}else{&request["sourceBinding"]}})).map_err(|e|e.to_string())?));
     if memory_transport {request["runtimeMemoryScope"]=json!(memory_scope);}
+    let mut rust_rasters = std::collections::BTreeSet::new();
     if request["artifactMode"] == "inspection" {
         let plan = &request["runtimePlan"];
         let node = plan["nodeId"].as_str().ok_or("普通检测需要已编译节点")?;
@@ -531,7 +561,10 @@ fn execute_locked(script: PathBuf, mut request: Value) -> Result<Value, String> 
             for consumer in nodes {
                 if let Some(inputs) = consumer["inputs"].as_object() {
                     for input in inputs.values().filter(|input| input["nodeId"] == node) {
-                        if let Some(id) = input["artifactId"].as_str() { outputs.insert(id.to_owned()); }
+                        if let Some(id) = input["artifactId"].as_str() {
+                            outputs.insert(id.to_owned());
+                            if consumer["language"]=="rust" { rust_rasters.insert(id.to_owned()); }
+                        }
                     }
                 }
             }
@@ -684,7 +717,7 @@ fn execute_locked(script: PathBuf, mut request: Value) -> Result<Value, String> 
         request["expectedOutputs"].as_array().is_some_and(|outputs|outputs.iter().any(|output|output["id"]==**id&&output["dataContract"]==json!({"kind":"json"})))
     ).cloned().collect();
     let verification_stages=verify_artifact_bytes_with_capture(&mut result, &directory, &request["sourceBinding"], artifact_mode,
-        if memory_transport{resident_receipt.as_mut().map(|receipt|&mut receipt.artifacts)}else{None},&memory_scope,&id,&deferred,&optional_json)?;
+        if memory_transport{resident_receipt.as_mut().map(|receipt|&mut receipt.artifacts)}else{None},&memory_scope,&id,&deferred,&optional_json,&rust_rasters)?;
     let verification_ms = verify_started.elapsed().as_secs_f64() * 1000.0;
     let host_ms = started.elapsed().as_secs_f64() * 1000.0;
     if !result["execution"].is_object() { result["execution"] = json!({}); }
@@ -763,6 +796,10 @@ fn execute_locked(script: PathBuf, mut request: Value) -> Result<Value, String> 
 
 #[tauri::command]
 pub async fn prepare_inspection_runtime(app:tauri::AppHandle,request:Value)->Result<Value,String>{
+ if request["runtimePlan"]["definition"]["operatorGraph"]["nodes"].as_array().is_some_and(|nodes|
+     nodes.iter().all(|node|node["language"]=="rust"||node["nativePlan"].is_object())){
+  return Ok(json!({"ready":true,"coldStart":false,"preparationMs":0}));
+ }
  let script=runner(&app)?;
  tauri::async_runtime::spawn_blocking(move||{
   let _environment=ENVIRONMENT_LOCK.read().map_err(|e|e.to_string())?;
@@ -778,7 +815,6 @@ pub async fn prepare_inspection_runtime(app:tauri::AppHandle,request:Value)->Res
 #[tauri::command]
 pub async fn prepare_inspection_programs(app:tauri::AppHandle,request:Value)->Result<Value,String>{
  let command_started=Instant::now();
- let script=runner(&app)?;
  tauri::async_runtime::spawn_blocking(move||{
   let _environment=ENVIRONMENT_LOCK.read().map_err(|e|e.to_string())?;
   let _execution=EXECUTION_LOCK.lock().map_err(|e|e.to_string())?;
@@ -786,11 +822,12 @@ pub async fn prepare_inspection_programs(app:tauri::AppHandle,request:Value)->Re
   let plan_started=Instant::now();
   let plan=crate::resident_worker::resolve_plan(&request)?.ok_or("缺少准备方案")?;
   let nodes=plan.definition["operatorGraph"]["nodes"].as_array().ok_or("SESSION_NODES_REQUIRED")?;
-  let codes:Vec<String>=nodes.iter().filter(|node|!node["nativePlan"].is_object()).map(|node|node["code"].as_str().map(str::to_owned).ok_or("SESSION_CODE_REQUIRED")).collect::<Result<_,_>>()?;
+  let codes:Vec<String>=nodes.iter().filter(|node|!node["nativePlan"].is_object() && node["language"].as_str()!=Some("rust")).map(|node|node["code"].as_str().map(str::to_owned).ok_or("SESSION_CODE_REQUIRED")).collect::<Result<_,_>>()?;
   let root=runtime_root().join("cv-runs").join("resident").join(&plan.key);
   let plan_ms=plan_started.elapsed().as_secs_f64()*1000.;
   let worker_started=Instant::now();
-  let mut result=crate::resident_worker::prepare_programs(&plan.key,&script,&root,&codes,||clean_command(&python()?,&root))?;
+  let mut result=if codes.is_empty(){json!({"operation":"prepare-programs","ok":true,"prepared":0,"rejected":0,"compileMs":0,"preparationMs":0,"coldStart":false})}
+   else{crate::resident_worker::prepare_programs(&plan.key,&runner(&app)?,&root,&codes,||clean_command(&python()?,&root))?};
   let worker_ms=worker_started.elapsed().as_secs_f64()*1000.;
   result["commandTiming"]=json!({"queueMs":queue_ms,"planMs":plan_ms,"workerMs":worker_ms,"totalMs":command_started.elapsed().as_secs_f64()*1000.,"scope":"command entry through worker completion; queue includes setup and locks; compileMs/preparationMs are nested inside workerMs; IPC decoding and return delivery excluded"});
   Ok(result)
@@ -799,7 +836,11 @@ pub async fn prepare_inspection_programs(app:tauri::AppHandle,request:Value)->Re
 
 #[tauri::command]
 pub async fn execute_inspection_session(app: tauri::AppHandle, request: Value, progress:tauri::ipc::Channel<Value>) -> Result<tauri::ipc::Response,String> {
-    let queued=Instant::now();let script=runner(&app)?;
+    let queued=Instant::now();
+    let python_needed=request["nodes"].as_array().is_none_or(|nodes|nodes.iter().any(|node|{
+        let r=&node["request"];r["language"]!="rust"&&!r["nativePipeline"].is_object()
+    }));
+    let script=if python_needed{runner(&app)?}else{PathBuf::new()};
     let registration=crate::inspection_service::register(request["sessionId"].as_str().ok_or("SESSION_ID_REQUIRED")?)?;
     let input_gate=crate::inspection_input_gate::register(&request)?;
     tauri::async_runtime::spawn_blocking(move||{
@@ -897,6 +938,10 @@ pub fn cancel_inspection_session(session_id:String)->Result<bool,String>{crate::
 
 #[tauri::command]
 pub async fn execute_cv_algorithm(app: tauri::AppHandle, request: Value) -> Result<Value, String> {
+    if request["language"].as_str() == Some("rust") {
+        return tauri::async_runtime::spawn_blocking(move || crate::rust_operator::execute(&request))
+            .await.map_err(|error| error.to_string())?;
+    }
     let queued = Instant::now();
     let script = runner(&app)?;
     tauri::async_runtime::spawn_blocking(move || {
@@ -1001,7 +1046,7 @@ mod tests {
             if case==2{result["artifacts"][0]["sha256"]=json!("fake");}
             if case==3{memory.insert("optional".into(),b"{}".to_vec());}
             if case==4{result["artifacts"][0]["type"]=json!("image");}
-            let verdict=verify_artifact_bytes_with_capture(&mut result,&directory,&json!({"actual":true}),"inspection",Some(&mut memory),"scope","run",&[],&allowed);
+            let verdict=verify_artifact_bytes_with_capture(&mut result,&directory,&json!({"actual":true}),"inspection",Some(&mut memory),"scope","run",&[],&allowed,&Default::default());
             if case==0{assert!(verdict.is_ok());assert!(crate::artifact_capture::verified(&result["artifacts"][0]));assert_eq!(result["artifacts"][0]["source"],json!({"actual":true}));}
             else{assert!(verdict.is_err(),"case {case}");}
         }
@@ -1214,6 +1259,42 @@ mod resident_tests {
   let mut recovered=bind(input(),"result={'recovered':True}",&directory);recovered["artifactMode"]=json!("inspection");
   assert_eq!(execute_impl(script,recovered).unwrap()["result"]["recovered"],true);
   crate::resident_worker::invalidate();fs::remove_dir_all(directory).unwrap();
+ }
+ #[cfg(unix)]
+ #[test]
+ fn inspection_service_mixed_raster_transport_verifies_exact_bytes(){
+  let _memory=crate::memory_resources::TEST_LOCK.lock().unwrap();
+  let (_,directory)=unique_directory(&std::env::temp_dir().join("agentcv-mixed-tests")).unwrap();
+  let original="data:image/bmp;base64,Qk06AAAAAAAAADYAAAAoAAAAAQAAAAEAAAABABgAAAAAAAQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA==";
+  let images=json!([{"id":"image","width":1,"height":1,"dataUrl":original}]);
+  let code=r#"fn run(ctx: &mut Context) -> Result<(), String> {
+    ctx.save_image_gray("native-mask", "Native mask", 1, 1, vec![7]);
+    Ok(())
+  }"#;
+  let run=crate::rust_operator::execute(&json!({"code":code,"images":images,"runtimeSessionId":"mixed"})).unwrap();
+  assert_eq!(run["status"],"SUCCEEDED","{run}");
+  let native=&run["artifacts"][0];
+  let mut python=json!({"upstream":{"native":{"runId":run["runId"],"artifact":native}}});
+  materialize_rust_upstream(&mut python,&directory).unwrap();
+  let path=python["upstream"]["native"]["artifact"]["path"].as_str().unwrap();
+  assert_eq!(fs::read(path).unwrap(),*crate::memory_resources::read(&native["memoryRef"]).unwrap());
+
+  let raw=vec![12u8];
+  let hash=format!("{:x}",Sha256::digest(&raw));
+  let mut response=json!({"artifacts":[{"id":"python-mask","type":"image","mime":"application/octet-stream",
+   "width":1,"height":1,"channels":1,"dtype":"uint8","rasterEncoding":"raw-le","residentRaster":true,"sha256":hash,"bytes":1}]});
+  let mut frames=std::collections::BTreeMap::from([("python-mask".into(),raw)]);
+  verify_artifact_bytes_with_capture(&mut response,&directory,&json!({}),"inspection",
+   Some(&mut frames),"mixed","python-run",&[],&[], &std::collections::BTreeSet::from(["python-mask".into()])).unwrap();
+  let consumer=r#"fn run(ctx: &mut Context) -> Result<(), String> {
+    let pixel=ctx.upstream_images["python"].gray_at(0,0);
+    ctx.set_result_json(&JsonBuilder::object().field("observed",pixel).build());
+    Ok(())
+  }"#;
+  let run=crate::rust_operator::execute(&json!({"code":consumer,"images":images,
+   "upstream":{"python":{"runId":"python-run","artifact":response["artifacts"][0]}}})).unwrap();
+  fs::remove_dir_all(directory).unwrap();
+  assert_eq!(run["result"]["observed"],12,"{run}");
  }
  #[test]
  #[ignore="Explicit real 1000-unit native throughput and durable-save acceptance"]

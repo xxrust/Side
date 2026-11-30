@@ -1112,3 +1112,65 @@ test('VisionStage uses [ / ] wrap-around without binding ArrowLeft/ArrowRight an
   assert.equal(key('?'), true);
   assert.equal(toggled, 1);
 });
+
+test('MCP updates a single Rust operator and publishes the project edit', async t => {
+  const {store} = graphFixture(t);
+  const changes = t.mock.fn();
+  store.addEventListener('change', changes);
+  const {tools} = await store._handleMcpRequest({method: 'tools/list'});
+  assert.deepEqual(tools.find(tool => tool.name === 'compile_rust_operator').inputSchema.required, ['code']);
+  const update = args => store._handleMcpRequest({method: 'tools/call', params: {
+    name: 'update_scheme_node', arguments: {node_id: 'band', ...args},
+  }});
+  const node = store.project.purposeScheme.operatorGraph.nodes[1];
+  const inputs = structuredClone(node.inputs);
+  const code = 'fn run(_: &mut Context) -> Result<(), String> { Ok(()) }';
+  const reply = await update({code, parameters: {limit: 42}, documentation: '原生检测'});
+  assert.equal(JSON.parse(reply.content[0].text).language, 'rust');
+  assert.equal(node.code, code);
+  assert.deepEqual(node.parameters, {limit: 42});
+  assert.equal(node.documentation, '原生检测');
+  assert.equal(node.title, '焊缝检测');
+  assert.deepEqual(node.inputs, inputs);
+  assert.equal(store.project.dirty, true);
+  assert.ok(changes.mock.calls.some(({arguments: [event]}) => event.detail?.kind === 'scheme-node-updated'));
+  await assert.rejects(update({language: 'other', code: 'invalid'}), /language/);
+  assert.equal(node.code, code);
+  await update({language: 'python', code: 'result = 42'});
+  assert.equal(node.language, 'python');
+});
+
+test('Module Info shows all weld ring measurements and labels Rust source', t => {
+  const {store, host, key} = graphFixture(t);
+  const run = store.project.data.algorithmRuns[0];
+  run.language = 'rust';
+  run.result = {
+    ringBrightFraction: 0.81, minSideBrightFraction: 0.42, ringContrastDelta: 12.3,
+    ringMean: 55.5, interiorMedian: 43.2, workpieceBbox: [6, 7, 80, 90],
+  };
+  assert.equal(key('Enter'), true);
+  assert.equal(key('c'), true);
+  for (const text of ['81.0%', '42.0%', '12.3', '55.5', '43.2', 'workpieceBbox', 'L3 真实执行源码 · Rust (rust-dylib)']) {
+    assert.ok(host.body.textContent.includes(text), text);
+  }
+});
+
+test('MCP compile forwards the source to Tauri and surfaces compiler diagnostics', async t => {
+  const result = {ok: true, cached: true, compileMs: 0, sha256: 'abc'};
+  const invoke = t.mock.fn(async (name, {code}) => {
+    assert.equal(name, 'compile_rust_operator');
+    if (code === 'broken') throw 'error: expected expression\n --> operator.rs:2:13';
+    return result;
+  });
+  setTestGlobal(t, 'window', {__TAURI_INTERNALS__: {invoke}});
+  const store = new SessionStore();
+  const compile = code => store._handleMcpRequest({method: 'tools/call', params: {
+    name: 'compile_rust_operator', arguments: {code},
+  }});
+  const source = 'fn run(_: &mut Context) -> Result<(), String> { Ok(()) }';
+  assert.deepEqual(JSON.parse((await compile(source)).content[0].text), result);
+  assert.deepEqual(invoke.mock.calls[0].arguments.slice(0, 2), ['compile_rust_operator', {code: source}]);
+  const failed = await compile('broken');
+  assert.equal(failed.isError, true);
+  assert.match(failed.content[0].text, /operator\.rs:2:13/);
+});

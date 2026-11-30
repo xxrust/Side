@@ -280,8 +280,29 @@ export const V2_MCP_TOOLS = [
     inputSchema: {type: 'object', properties: {}},
   },
   {
+    name: 'compile_rust_operator',
+    description: '用本机 rustc 编译并检查 Rust 算子源码，返回源码行号诊断或缓存信息。入口为 fn run(ctx: &mut Context) -> Result<(), String>。Prelude 提供 ctx.image / images、param_*、upstream、JsonBuilder、set_result_json、add_boundary_check、save_json_artifact、save_image_gray / bgr、save_layers_json，以及阈值、形态学、连通域、轮廓和距离变换函数。',
+    inputSchema: {type: 'object', properties: {code: {type: 'string'}}, required: ['code']},
+  },
+  {
+    name: 'update_scheme_node',
+    description: '编辑当前方案内指定算子节点。提供 code 时默认 language: "rust"，Python 作为 fallback 可显式选择 language: "python"。保留未提供字段，并将项目标记为未保存。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        node_id: {type: 'string'},
+        language: {type: 'string', enum: ['rust', 'python']},
+        code: {type: 'string'},
+        parameters: {type: 'object'},
+        documentation: {type: 'string'},
+        title: {type: 'string'},
+      },
+      required: ['node_id'],
+    },
+  },
+  {
     name: 'run_inspection',
-    description: '执行当前方案的真实 Python/Rust 检测（scope: "current" 单件试算 或 "dataset" 全图集回归）。',
+    description: '执行当前方案的真实检测（scope: "current" 单件试算 或 "dataset" 全图集回归）。编写算子优先使用原生 Rust（language: "rust"），Python 作为 fallback。',
     inputSchema: {
       type: 'object',
       properties: {
@@ -1886,6 +1907,40 @@ export class SessionStore extends EventTarget {
     const args = params.arguments || {};
 
     switch (name) {
+      case 'compile_rust_operator': {
+        if (typeof args.code !== 'string' || !args.code.trim()) throw new Error('需要 Rust 算子源码');
+        try {
+          const result = await invoke('compile_rust_operator', {code: args.code});
+          return {content: [{type: 'text', text: JSON.stringify(result)}]};
+        } catch (error) {
+          return {isError: true, content: [{type: 'text', text: String(error?.message || error)}]};
+        }
+      }
+      case 'update_scheme_node': {
+        const project = this.project;
+        const node = project.purposeScheme?.operatorGraph?.nodes?.find(item => item.id === args.node_id);
+        if (!node) throw new Error(`找不到方案节点：${args.node_id || ''}`);
+        const patch = {};
+        for (const field of ['language', 'code', 'parameters', 'documentation', 'title']) {
+          if (args[field] !== undefined) patch[field] = args[field];
+        }
+        if ('code' in patch && !('language' in patch)) patch.language = 'rust';
+        if ('language' in patch && !['rust', 'python'].includes(patch.language)) throw new Error('language 须为 rust 或 python');
+        for (const field of ['code', 'documentation', 'title']) {
+          if (field in patch && typeof patch[field] !== 'string') throw new Error(`${field} 须为字符串`);
+        }
+        if ('parameters' in patch && (!patch.parameters || typeof patch.parameters !== 'object' || Array.isArray(patch.parameters))) {
+          throw new Error('parameters 须为对象');
+        }
+        if (Object.keys(patch).length) {
+          project.mutate('scheme_node_updated', () => {
+            Object.assign(node, structuredClone(patch));
+            project.stale('Purpose 方案改变');
+          }, {nodeId: node.id});
+          this.emitChange('scheme-node-updated', {nodeId: node.id});
+        }
+        return {content: [{type: 'text', text: JSON.stringify({ok: true, node_id: node.id, language: node.language || 'python'})}]};
+      }
       case 'reload_project': {
         const res = await this.reloadProject();
         return {content: [{type: 'text', text: JSON.stringify(res)}]};

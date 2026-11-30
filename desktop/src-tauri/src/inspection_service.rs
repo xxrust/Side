@@ -45,7 +45,8 @@ pub fn execute_with_commit(request:Value, mut extension:impl FnMut(Value)->Resul
   if !r.is_object()||prepared.insert(id,r).is_some(){return Err("SESSION_DUPLICATE_REQUEST".into());}
   if ["images","sourceBinding","workpieceUnit","referenceInputs","inputContext","compilation","runtimePlan","upstream","deferredJsonArtifactIds"].iter().any(|key|r.get(*key).is_some()){return Err("SESSION_SHARED_OVERRIDE".into());}
   if r["mode"]!="scheme"||r["code"]!=node["code"]||r["parameters"]!=node["parameters"]||r["expectedOutputs"]!=node["expected_outputs"]
-   ||r["nativePipeline"].is_object() != node["nativePlan"].is_object()
+   ||r.get("language")!=node.get("language")
+   ||r["nativePipeline"].is_object() != (node["nativePlan"].is_object() && node["language"]!="rust")
    ||r["nativePipeline"].is_object()&&r["nativePipeline"]["plan"]!=*node["nativePlan"].get("plan").unwrap_or(&node["nativePlan"]){return Err("SESSION_NODE_DEFINITION_MISMATCH".into());}
  }
  let shared=request["shared"].as_object().ok_or("SESSION_SHARED_REQUIRED")?;
@@ -72,13 +73,16 @@ pub fn execute_with_commit(request:Value, mut extension:impl FnMut(Value)->Resul
   for image in r["images"].as_array_mut().ok_or("SESSION_IMAGES_REQUIRED")?{
    if let Some(reference)=image["id"].as_str().and_then(|id|originals.get(id)){image["runtimeInput"]=reference.clone();}
   }
-  let mut run=if r["nativePipeline"].is_object(){execute_native(&r)?}else{extension(r)?};
+  let mut run=if r["language"]!="rust"&&r["nativePipeline"].is_object(){execute_native(&r)?}else{extension(r)?};
   if let Some(saved)=run.get("runtimePlanToken"){token=Some(saved.clone());}
   if let Some(resources)=run["runtimeInputResources"].as_array(){for reference in resources{if let Some(id)=reference["imageId"].as_str(){originals.insert(id.to_owned(),reference.clone());}}}
   run["schemeNodeId"]=json!(id);run["workpieceUnit"]=shared["workpieceUnit"].clone();run["referenceInputs"]=shared.get("referenceInputs").cloned().unwrap_or(Value::Null);
   if request.get("runEnvelopeBackend").is_some(){
    let envelope_started=Instant::now();
    crate::inspection_run::assemble(&mut run,prepared[id],&request["shared"],id)?;
+   // Preserve authored language and the source kind after legacy envelope assembly.
+   if let Some(language)=node.get("language"){run["language"]=language.clone();}
+   if node["language"]=="rust"{run["codeKind"]=json!("rust");}
    run["timing"]["native"]["runEnvelopeMs"]=json!(envelope_started.elapsed().as_secs_f64()*1000.);
   }
   let audit=crate::output_contract::audit(&run,node["expected_outputs"].as_array().ok_or("SESSION_OUTPUTS_REQUIRED")?,scheme,upstream);
@@ -220,6 +224,43 @@ mod tests{
   assert!(events.iter().enumerate().all(|(i,e)|e["sequence"]==i+1&&e["sessionId"]=="s"&&e["unitId"]=="u"));
   let mut changed=request;changed["nodes"][0]["request"]["sourceBinding"]=json!({});
   assert_eq!(execute(changed,|_|panic!("must not dispatch"),||false,|_|{}).unwrap_err(),"SESSION_SHARED_OVERRIDE");
+ }
+ #[cfg(unix)]
+ #[test]
+ fn rust_nodes_preserve_language_and_consume_verified_upstream_pixels(){
+  let _exclusive=crate::memory_resources::TEST_LOCK.lock().unwrap();
+  let producer=r#"fn run(ctx: &mut Context) -> Result<(), String> {
+    ctx.save_image_gray("mask", "Mask", 1, 1, vec![255]);
+    Ok(())
+  }"#;
+  let consumer=r#"fn run(ctx: &mut Context) -> Result<(), String> {
+    let pixel=ctx.upstream_images["mask"].gray_at(0,0);
+    ctx.set_result_json(&JsonBuilder::object().field("observed",pixel).build());
+    Ok(())
+  }"#;
+  let nodes=json!([
+   {"id":"producer","language":"rust","code":producer,"parameters":{},"expected_outputs":[{"id":"mask","type":"image"}]},
+   {"id":"consumer","language":"rust","code":consumer,"parameters":{},"expected_outputs":[],
+     "inputs":{"mask":{"nodeId":"producer","artifactId":"mask"}}}]);
+  let request=json!({"sessionId":"rust-session","executionId":"e","unitId":"u","fingerprint":"f",
+   "runEnvelopeBackend":crate::inspection_run::BACKEND,"evidenceAuditBackend":crate::inspection_evidence::BACKEND,
+   "shared":{"sourceBinding":{"images":[{"imageId":"image","width":1,"height":1}]},
+     "images":[{"id":"image","width":1,"height":1,"dataUrl":"data:image/bmp;base64,Qk06AAAAAAAAADYAAAAoAAAAAQAAAAEAAAABABgAAAAAAAQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=="}],
+     "workpieceUnit":{"id":"u"},"compilation":{"ok":true}},
+   "scheme":{"operatorGraph":{"nodes":nodes,"edges":[{"from":"producer","to":"consumer"}]}},
+   "nodes":nodes.as_array().unwrap().iter().map(|n|json!({"nodeId":n["id"],"request":{
+     "mode":"scheme","language":n["language"],"code":n["code"],"parameters":n["parameters"],
+     "expectedOutputs":n["expected_outputs"],"artifactMode":"inspection"}})).collect::<Vec<_>>()});
+  let mut changed=request.clone();changed["nodes"][0]["request"]["language"]=json!("python");
+  assert_eq!(execute(changed,|_|panic!("must reject before dispatch"),||false,|_|{}).unwrap_err(),"SESSION_NODE_DEFINITION_MISMATCH");
+  let result=execute(request,|r|crate::rust_operator::execute(&r),||false,|_|{}).unwrap();
+  assert_eq!(result["runs"][1]["result"]["observed"],255,"{result}");
+  for run in result["runs"].as_array().unwrap(){
+   assert_eq!(run["language"],"rust");
+   assert_eq!(run["codeKind"],"rust");
+   assert_eq!(run["executionBackend"],"rust-dylib");
+   assert_eq!(run["evidenceAudit"]["status"],"READY_FOR_REVIEW","{run}");
+  }
  }
  #[test]
  fn cancelled_registration_is_removed_on_drop(){
