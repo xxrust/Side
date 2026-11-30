@@ -96,10 +96,90 @@ function slotNames(value) {
   return names.join(' · ') || '—';
 }
 
+function extractDocText(doc) {
+  if (!doc) return '';
+  if (typeof doc === 'string') {
+    const cleaned = doc.replace(/\r/g, '').trim();
+    if (!cleaned) return '';
+    return cleaned.split(/\n{2,}/).slice(0, 3).map(p => p.replace(/^#+\s*/gm, '').trim()).filter(Boolean).join('\n');
+  }
+  return doc.summary || doc.description || doc.text || '';
+}
+
+function formatCompactValue(value) {
+  if (value == null) return '—';
+  if (typeof value === 'number') return Number.isInteger(value) ? String(value) : Number(value.toFixed(3)).toString();
+  if (typeof value === 'boolean') return value ? 'true' : 'false';
+  if (typeof value === 'string') return value.length > 48 ? value.slice(0, 47) + '…' : value;
+  if (Array.isArray(value)) {
+    const body = value.slice(0, 6).map(formatCompactValue).join(', ');
+    return `[${body}${value.length > 6 ? ', …' : ''}]`;
+  }
+  return '{…}';
+}
+
+function flattenParams(obj, prefix = '', out = []) {
+  if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return out;
+  for (const [key, value] of Object.entries(obj)) {
+    if (key === 'description' || key === 'scope') continue;
+    const path = prefix ? `${prefix}.${key}` : key;
+    if (value && typeof value === 'object' && !Array.isArray(value)) {
+      flattenParams(value, path, out);
+    } else {
+      out.push([path, formatCompactValue(value)]);
+    }
+    if (out.length >= 24) break;
+  }
+  return out;
+}
+
+function extractRunMetrics(run) {
+  if (!run?.result || typeof run.result !== 'object') return {metrics: [], checks: []};
+  const r = run.result;
+  const metrics = [];
+  const push = (label, value) => { if (value !== undefined && value !== null) metrics.push([label, formatCompactValue(value)]); };
+  if (Array.isArray(r.bbox) && r.bbox.length === 4) push('定位框 bbox', `${r.bbox[0]}, ${r.bbox[1]}, ${r.bbox[2]}×${r.bbox[3]} px`);
+  if (r.classificationHint != null) push('判定倾向', r.classificationHint);
+  if (r.skewSupported != null) push('越界支持', r.skewSupported ? '是' : '否');
+  if (r.containedSupported != null) push('包含支持', r.containedSupported ? '是' : '否');
+  if (r.modelClearance?.nominalPx != null) push('名义间隙', `${Number(r.modelClearance.nominalPx).toFixed(2)} px`);
+  if (r.modelClearance?.candidateFamilyMinimumPx != null) push('候选簇最小间隙', `${Number(r.modelClearance.candidateFamilyMinimumPx).toFixed(2)} px`);
+  if (Number.isFinite(r.brightFrac)) push('焊缝亮带占比', `${(r.brightFrac * 100).toFixed(1)}%`);
+  if (Number.isFinite(r.minSideBrightFrac)) push('单边最小亮带', `${(r.minSideBrightFrac * 100).toFixed(1)}%`);
+  if (Number.isFinite(r.bandMean)) push('环带均值', r.bandMean.toFixed(1));
+  if (Number.isFinite(r.contrastDelta)) push('内外对比差 ΔI', r.contrastDelta.toFixed(1));
+  if (Number.isFinite(r.bandPixels)) push('环带像素数', r.bandPixels);
+  if (!metrics.length) {
+    for (const [k, v] of Object.entries(r)) {
+      if (['boundaryChecks', 'scope', 'decisionTrials', 'candidateSummary', 'selectedModel', 'directionalSource', 'plausibleCandidateKeys'].includes(k)) continue;
+      if (v == null || (typeof v === 'object' && !Array.isArray(v))) continue;
+      push(k, v);
+      if (metrics.length >= 8) break;
+    }
+  }
+  const checks = Array.isArray(r.boundaryChecks) ? r.boundaryChecks : [];
+  return {metrics, checks};
+}
+
+function buildNumberedCode(code) {
+  const pre = el('pre', 'v2-code-view');
+  const lines = String(code || '').replace(/\r/g, '').split('\n');
+  const frag = document.createDocumentFragment();
+  for (let i = 0; i < lines.length; i++) {
+    const row = el('span', 'v2-code-line');
+    row.append(el('span', 'v2-code-ln', String(i + 1)), document.createTextNode(lines[i] + '\n'));
+    frag.append(row);
+  }
+  pre.append(frag);
+  return pre;
+}
+
 export class ProjectionHost {
-  constructor({store, onQuoteToken}) {
+  constructor({store, onQuoteToken, onExplainNode}) {
     this.store = store;
     this.onQuoteToken = onQuoteToken;
+    this.onExplainNode = onExplainNode;
+    this.graphCodeOpen = false;
     this.root = el('section', 'v2-projection');
     this.root.hidden = true;
     this.root.tabIndex = 0;
@@ -253,6 +333,8 @@ export class ProjectionHost {
     const actions = [
       ['f', '适屏', () => this.flowchart?.fit()],
       ['0', '1:1', () => this.flowchart?.actualSize()],
+      ['c', '源码', () => this._toggleGraphCode()],
+      ['e', '公式解释', () => this._explainActiveNode()],
       ['Enter', '检视', () => this.rows[this.active]?.enter?.()],
       ['q', '引用到终端', () => this._quote(this.rows[this.active]?.quote)],
     ];
@@ -323,18 +405,133 @@ export class ProjectionHost {
             const links = [...new Set(edges.filter(edge => edge[key] === node.id).flatMap(bindings))];
             return `${direction}  ${[names === '—' ? '' : names, ...links].filter(Boolean).join(' · ') || '—'}`;
           };
+          const activeImg = this.store.activeImage();
+          const stepView = activeImg && declared.has(id) ? this.store.getStepViewForImage(activeImg.id, id) : null;
+          const activeRun = stepView?.run || node.run || null;
+          const hasCode = Boolean(definition.code);
+
+          // Top summary header + Layer 3 & Agent triggers
+          const headBar = el('div', 'v2-node-detail-head');
+          const runDur = Number.isFinite(activeRun?.durationMs) ? `${activeRun.durationMs.toFixed(1)} ms` : duration;
+          headBar.append(cell([id, definition.kind || node.kind, status, runDur].filter(Boolean).join('  │  ')));
+          const headBtns = el('div', 'v2-node-detail-actions');
+          if (hasCode) {
+            const codeBtn = el('button', 'v2-tui-hint', this.graphCodeOpen ? '收起源码 (c)' : `查看源码 (${definition.code.split('\n').length}行 · c)`);
+            codeBtn.type = 'button';
+            codeBtn.classList.toggle('is-active', this.graphCodeOpen);
+            codeBtn.onclick = () => this._toggleGraphCode();
+            headBtns.append(codeBtn);
+            if (this.graphCodeOpen) {
+              const copyBtn = el('button', 'v2-tui-hint', '复制代码');
+              copyBtn.type = 'button';
+              copyBtn.onclick = () => navigator.clipboard?.writeText(definition.code).then(() =>
+                this.store.emitChange('toast', {level: 'info', text: `已复制节点 ${id} 源码`}));
+              headBtns.append(copyBtn);
+            }
+          }
+          if (declared.has(id)) {
+            const explainBtn = el('button', 'v2-tui-hint v2-hint-accent', 'Agent 公式解释 (e)');
+            explainBtn.type = 'button';
+            explainBtn.onclick = () => this._explainActiveNode();
+            headBtns.append(explainBtn);
+          }
+          headBar.append(headBtns);
+
           const portLine = el('div', 'v2-flow-svg-ports');
           portLine.append(cell(ports('IN', definition.inputs, 'to')), cell(ports('OUT', outputs, 'from')));
+
+          // Layer 1 + Layer 2 side-by-side grid (Principle/Params vs Current-Image Measurements)
+          const layers = el('div', 'v2-node-layers');
+
+          // Layer 1: Principle + Boundaries + Parameters
+          const l1 = el('section', 'v2-node-layer');
+          l1.append(el('div', 'v2-node-layer-title', 'L1 检测逻辑与参数阈值'));
+          const docText = extractDocText(definition.documentation || node.documentation) || definition.description || node.reason || '';
+          if (docText) {
+            const docEl = el('div', 'v2-node-doc', docText);
+            l1.append(docEl);
+          }
+          const boundaries = (definition.justification?.boundaries || []).map(b => b.condition).filter(Boolean);
+          if (boundaries.length) {
+            const bEl = el('div', 'v2-node-boundaries', `边界前提：${boundaries.join('；')}`);
+            l1.append(bEl);
+          }
+          const paramPairs = flattenParams(definition.parameters);
+          if (paramPairs.length) {
+            const kv = el('div', 'v2-node-kv');
+            for (const [k, v] of paramPairs) {
+              const chip = el('span', 'v2-kv-chip');
+              chip.append(el('span', 'v2-kv-k', k), el('span', 'v2-kv-v', v));
+              kv.append(chip);
+            }
+            l1.append(kv);
+          } else if (!docText && !boundaries.length) {
+            l1.append(el('div', 'v2-tui-muted', node.details?.[0]?.join(' · ') || '—'));
+          }
+          layers.append(l1);
+
+          // Layer 2: Active image measured values & boundary checks
+          if (declared.has(id)) {
+            const l2 = el('section', 'v2-node-layer');
+            l2.append(el('div', 'v2-node-layer-title', `L2 本图实测对照 · ${activeImg?.name || '无活动图'}`));
+            const {metrics, checks} = extractRunMetrics(activeRun);
+            if (metrics.length || checks.length) {
+              if (metrics.length) {
+                const kv = el('div', 'v2-node-kv');
+                for (const [k, v] of metrics) {
+                  const chip = el('span', 'v2-kv-chip v2-kv-measured');
+                  chip.append(el('span', 'v2-kv-k', k), el('span', 'v2-kv-v', v));
+                  kv.append(chip);
+                }
+                l2.append(kv);
+              }
+              if (checks.length) {
+                const checkRow = el('div', 'v2-node-checks');
+                for (const chk of checks) {
+                  const badge = el('span', 'v2-check-badge', `${chk.id}: ${chk.status}`);
+                  badge.dataset.status = chk.status || '';
+                  if (chk.threshold) badge.title = typeof chk.threshold === 'string' ? chk.threshold : JSON.stringify(chk.threshold);
+                  checkRow.append(badge);
+                }
+                l2.append(checkRow);
+              }
+            } else {
+              l2.append(el('div', 'v2-tui-muted', '当前图暂无此节点实算数据（按 Enter 查看步骤图或点击 ▶ 运行本图）'));
+            }
+            layers.append(l2);
+          }
+
+          const children = [headBar, portLine, layers];
+          // Layer 3: Read-only numbered execution source (collapsed by default, press c)
+          if (this.graphCodeOpen && hasCode) {
+            const l3 = el('section', 'v2-node-layer v2-node-code-layer');
+            l3.append(el('div', 'v2-node-layer-title', 'L3 真实执行源码（只读真值）'), buildNumberedCode(definition.code));
+            children.push(l3);
+          }
+          this.detail.classList.toggle('is-code-open', Boolean(this.graphCodeOpen && hasCode));
           this.detail.hidden = false;
-          this.detail.replaceChildren(
-            cell([id, definition.kind || node.kind, status, duration].filter(Boolean).join('  │  ')),
-            portLine,
-            cell(definition.documentation?.summary || node.documentation?.summary || definition.description || node.reason || node.details?.[0]?.join(' · ') || '—'),
-          );
+          this.detail.replaceChildren(...children);
         },
       };
     });
     this.flowchart = mountFlowchart(this.body, layout, this.rows);
+  }
+
+  _toggleGraphCode() {
+    if (this.view !== 'graph') return;
+    this.graphCodeOpen = !this.graphCodeOpen;
+    this.rows[this.active]?.detail?.();
+  }
+
+  _explainActiveNode() {
+    const row = this.rows[this.active];
+    const built = this.store.buildExplainNodePrompt(row?.id || '');
+    if (!built) {
+      this.store.emitChange('toast', {level: 'warn', text: '请选择一个算子节点以请求公式解释'});
+      return;
+    }
+    this._returnToStage();
+    this.onExplainNode?.(built);
   }
 
   async _inspectNode(node, label, unit, sourceIds) {
@@ -561,6 +758,7 @@ export class ProjectionHost {
 const PALETTE_LOCAL_COMMANDS = new Set([
   '/new', '/stage', '/view', '/flow', '/onto', '/stats', '/acceptance',
   '/define', '/implement', '/verify', '/pin', '/unpin', '/focus', '/cv-help',
+  '/next', '/stop', '/explain', '/keys',
 ]);
 
 export class CommandPalette {
@@ -643,8 +841,11 @@ export class CommandPalette {
       {title: '/open 打开 .agentcv 项目', hint: 'CLI', run: () => this.store.executeSlashCommand('/open')},
       {title: '/new-project 新建空白项目', hint: 'CLI', run: () => this.store.executeSlashCommand('/new-project')},
       {title: '/save 保存当前工作区', hint: '⌘S', run: () => this.store.executeSlashCommand('/save')},
-      {title: '/run 单件试算', hint: 'Python/Rust', run: () => this.store.executeSlashCommand('/run')},
-      {title: '/batch 全图集回归实算', hint: 'Python/Rust', run: () => this.store.executeSlashCommand('/batch')},
+      {title: '/run 本图实算（原图+矢量）', hint: 'Python/Rust', run: () => this.store.executeSlashCommand('/run')},
+      {title: '/next 切换到下一张原图并实算', hint: 'Python/Rust', run: () => this.store.executeSlashCommand('/next')},
+      {title: '/batch 连续运行全图集', hint: 'Python/Rust', run: () => this.store.executeSlashCommand('/batch')},
+      {title: '/explain 让 Agent 用公式解释算子节点', hint: 'Agent', run: () => this.store.executeSlashCommand('/explain')},
+      {title: '/keys 显隐画布快捷键速查栏', hint: '?', run: () => this.store.executeSlashCommand('/keys')},
       {title: '/graph 展开方案流程图', hint: '⌘G', run: () => this.store.setProjection('graph')},
       {title: '/ontology 展开项目本体规格', hint: '⌘O', run: () => this.store.setProjection('ontology')},
       {title: '/matrix 展开全图集实算矩阵', hint: '⌘4', run: () => this.store.setProjection('matrix')},

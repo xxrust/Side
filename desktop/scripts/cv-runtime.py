@@ -822,6 +822,7 @@ def execute(request_path: Path, run_directory: Path, resident=None, *, request_d
     memory_transport = request_data is not None and request.get("artifactMode") == "inspection" and resident is not None
     memory_artifacts = {}
     inspection = request.get("artifactMode") == "inspection"
+    diagnostics_capture = (not inspection) or (request.get("procedureValueCapture") == "full")
     raster_outputs = set(request.get("inspectionRasterOutputs", [])) if inspection else set()
     declared_images = [o for o in request.get("expectedOutputs", []) if o.get("type") == "image"]
     live_outputs = {o["id"] for o in declared_images if o.get("role") in ("result","final","output")} or {o["id"] for o in declared_images}
@@ -1061,7 +1062,7 @@ def execute(request_path: Path, run_directory: Path, resident=None, *, request_d
                 details.update({"mime": "application/octet-stream", "pixelRetention": "metadata-only",
                                 "pixelAvailable": False, "rasterEncoding": "raw-le"})
                 raw = memoryview(pixels).cast("B")
-                if resident is not None and name in live_outputs:
+                if resident is not None and (diagnostics_capture or name in live_outputs):
                     if NATIVE_JSON is not None:
                         # Freeze once for preview conversion and graph retention.
                         # Rust writes BGR/gray BMP directly, including native
@@ -1282,7 +1283,8 @@ def execute(request_path: Path, run_directory: Path, resident=None, *, request_d
             "gray": gray, "image_records": workpiece_records, "input_file": input_file, "source": source,
             "parameters": request.get("parameters", {}), "params": request.get("parameters", {}),
             "upstream": upstream_values,
-            "capture_stage_diagnostics": not inspection,
+            "capture_stage_diagnostics": diagnostics_capture,
+            "RENDER_DIAGNOSTICS": diagnostics_capture,
             "resources": resource_paths, "resource_records": request.get("resourcePaths") or {},
             "workpiece_unit": request.get("workpieceUnit") or {},
             "views": {slot: decoded_images[index_by_id[image_id]] for slot, image_id in ((request.get("workpieceUnit") or {}).get("views") or {}).items()},

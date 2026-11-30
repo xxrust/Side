@@ -581,3 +581,54 @@ test('VisionStage mutes L1/L2 hit-testing during clean inspection view and resto
   assert.equal(store.inspectionCleanView, false);
   assert.equal(stage.tool, 'line');
 });
+
+test('/keys and /explain commands build node formula prompts and toggle keybar', async () => {
+  const store = new SessionStore();
+  store.project.data.images = [{id: 'img1', name: '未焊_23.bmp', width: 1280, height: 1024}];
+  store.project.data.activeId = 'img1';
+  store.project.data.purposeScheme = {
+    operatorGraph: {
+      nodes: [
+        {id: 'shared_preprocess', title: '共用预处理'},
+        {id: 'unweld_analysis', title: '焊缝未焊检测', code: 'result = {"brightFrac": 0.14}'},
+      ],
+      edges: [{from: 'shared_preprocess', to: 'unweld_analysis'}],
+    },
+  };
+  let keybarEvents = 0;
+  let explained = null;
+  store.addEventListener('toggle-keybar', () => { keybarEvents++; });
+  store.addEventListener('explain-node', e => { explained = e.detail; });
+
+  const keysRes = await store.executeSlashCommand('/keys');
+  assert.equal(keysRes.ok, true);
+  assert.equal(keybarEvents, 1);
+  assert.match(keysRes.text, /\[ \/ \]/);
+
+  const expRes = await store.executeSlashCommand('/explain unweld');
+  assert.equal(expRes.ok, true);
+  assert.equal(expRes.nodeId, 'unweld_analysis');
+  assert.match(explained.prompt, /\[node:unweld_analysis\]/);
+  assert.match(explained.prompt, /\[img:未焊_23\.bmp\]/);
+  assert.match(explained.prompt, /数学公式/);
+});
+
+test('VisionStage uses [ / ] wrap-around without binding ArrowLeft/ArrowRight and toggles keybar with ?', () => {
+  const {store, stage, key} = drawingStage();
+  store.project.data.images = [
+    {id: 'a', name: 'a.bmp', width: 1024, height: 1024},
+    {id: 'b', name: 'b.bmp', width: 1024, height: 1024},
+  ];
+  store.project.data.activeId = 'b';
+  let toggled = 0;
+  stage.toggleKeybar = () => { toggled++; };
+
+  assert.equal(key('ArrowRight'), false);
+  assert.equal(store.activeImage().id, 'b');
+  assert.equal(key(']'), true);
+  assert.equal(store.activeImage().id, 'a');
+  assert.equal(key('['), true);
+  assert.equal(store.activeImage().id, 'b');
+  assert.equal(key('?'), true);
+  assert.equal(toggled, 1);
+});

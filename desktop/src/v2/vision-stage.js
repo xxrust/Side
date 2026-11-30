@@ -167,9 +167,15 @@ export class VisionStage {
     this.filmstrip.hidden = true;
     this.filmstripVisible = false;
 
-    // 26px optical telemetry hairline
+    // 26px optical telemetry hairline + Zellij-style toggleable keyhint bar (visible on first open, toggle with ? or /keys)
     this.telemetry = el('footer', 'v2-telemetry');
-    this.root.append(this.stepBar, this.canvasWrap, this.filmstrip, this.telemetry);
+    this.keybar = el('div', 'v2-keybar');
+    this.keybar.setAttribute('aria-label', '常用快捷键速查');
+    let savedKeybarHidden = false;
+    try { savedKeybarHidden = globalThis.localStorage?.getItem('agentcv-v2-keybar') === 'hidden'; } catch { /* ignore */ }
+    this.keybarVisible = !savedKeybarHidden;
+    this._buildKeybar();
+    this.root.append(this.stepBar, this.canvasWrap, this.filmstrip, this.telemetry, this.keybar);
 
     this.ctx = this.canvas.getContext('2d');
     this.camera = {x: 0, y: 0, scale: 1, fitted: true};
@@ -273,9 +279,49 @@ export class VisionStage {
     stripBtn.title = '显隐底部样本胶片条 (快捷键 ⌘B)';
     stripBtn.onclick = () => this.toggleFilmstrip();
 
-    rightGroup.append(this.quoteBtn, this.pinBtn, fitBtn, actualBtn, stripBtn);
+    this.keysBtn = el('button', 'v2-tel-btn', '?');
+    this.keysBtn.type = 'button';
+    this.keysBtn.title = '显隐底部快捷键速查栏 (快捷键 ? / 命令 /keys)';
+    this.keysBtn.onclick = () => this.toggleKeybar();
+
+    rightGroup.append(this.quoteBtn, this.pinBtn, fitBtn, actualBtn, stripBtn, this.keysBtn);
     this.telemetry.append(leftGroup, toolGroup, layerGroup, rightGroup);
     this._syncTelemetryButtons();
+  }
+
+  _buildKeybar() {
+    const items = [
+      ['[ / ]', '切图'],
+      ['V K L E R P C', '标注'],
+      ['Shift+画', '连标'],
+      ['1-4', '图层'],
+      ['Q', '引用'],
+      ['F / 0', '缩放'],
+      ['Space', '平移'],
+      ['⌘G', '流程图'],
+      ['⌘K', '命令'],
+      ['/cv-help', '速查'],
+    ];
+    const list = el('div', 'v2-keybar-list');
+    for (const [k, label] of items) {
+      const pair = el('span', 'v2-keybar-item');
+      pair.append(el('kbd', '', k), document.createTextNode(label));
+      list.append(pair);
+    }
+    const hideBtn = el('button', 'v2-keybar-close', '×');
+    hideBtn.type = 'button';
+    hideBtn.title = '收起快捷键栏（按 ? 或输入 /keys 再次显示）';
+    hideBtn.onclick = () => this.toggleKeybar(false);
+    this.keybar.replaceChildren(list, hideBtn);
+    this.keybar.hidden = !this.keybarVisible;
+  }
+
+  toggleKeybar(force) {
+    this.keybarVisible = typeof force === 'boolean' ? force : !this.keybarVisible;
+    this.keybar.hidden = !this.keybarVisible;
+    try { globalThis.localStorage?.setItem('agentcv-v2-keybar', this.keybarVisible ? 'visible' : 'hidden'); } catch { /* ignore */ }
+    this._syncTelemetryButtons();
+    this.resizeAndPaint();
   }
 
   _syncTelemetryButtons() {
@@ -292,6 +338,10 @@ export class VisionStage {
       b.setAttribute('aria-pressed', String(visible));
     }
     this.pinBtn.classList.toggle('is-active', Boolean(this.store.pinned));
+    if (this.keysBtn) {
+      this.keysBtn.classList.toggle('is-active', Boolean(this.keybarVisible));
+      this.keysBtn.setAttribute('aria-pressed', String(Boolean(this.keybarVisible)));
+    }
     const img = this.store.activeImage();
     this.quoteBtn.hidden = !img;
     const mark = this.selectedMarkId && img
@@ -393,6 +443,10 @@ export class VisionStage {
           this.store.emitChange('toast', {level: 'warn', text: '画布无法解码此图像，可用系统预览打开'});
         }
       }
+    });
+    this.store.addEventListener('toggle-keybar', e => {
+      const show = e.detail?.show;
+      this.toggleKeybar(typeof show === 'boolean' ? show : undefined);
     });
     this.store.addEventListener('busy', () => this._renderHud());
   }
@@ -1070,6 +1124,7 @@ export class VisionStage {
     if (k === 'q') { this.quoteSelectedOrImage(); e.preventDefault(); return true; }
     if (k === '[') { this.store.stepImage(-1); e.preventDefault(); return true; }
     if (k === ']') { this.store.stepImage(1); e.preventDefault(); return true; }
+    if (e.key === '?' || (e.shiftKey && k === '/')) { this.toggleKeybar(); e.preventDefault(); return true; }
     if (k === 'w' && this.store.layout.mode === 'CURTAIN') {
       this.store.layout.divider = this.store.layout.divider > 0.6 ? 0.5 : 0.75;
       this.paint();
@@ -1174,15 +1229,17 @@ export class VisionStage {
       const step = this.store.getSchemeSteps().find(item => item.id === stepId);
       const view = this.store.getStepViewForImage(img.id, stepId);
       const vectors = this.store.layerVisibility.L3 && this.store.getAlgorithmOverlayForImage(img.id, stepId);
-      const message = this.loadingStepFrame ? '正在读取阶段渲染图…'
-        : vectors ? '当前显示实算矢量轮廓（未缓存阶段渲染图）'
+      const loadingDiag = this.store.busy && this.store.runScope === 'diagnostics';
+      const message = loadingDiag ? '正在内存中按需绘制阶段拟合图…'
+        : this.loadingStepFrame ? '正在读取阶段渲染图…'
+        : vectors ? '当前显示实算矢量轮廓（未缓存阶段拟合图）'
         : view?.run ? '此步骤已有执行记录，阶段渲染图不可用'
         : view?.nodeState?.status === 'SKIPPED' ? '本图未执行此分支'
         : `当前图尚未生成「${step?.title || stepId}」阶段渲染图`;
       const pill = el('div', 'v2-hud-pill v2-step-hud');
       pill.append(el('span', '', message));
-      if (!this.loadingStepFrame) {
-        const run = el('button', 'v2-hud-btn', this.store.busy ? '实算中…' : vectors ? '▶ 运行本图生成阶段图' : '▶ 立即运行本图');
+      if (!this.loadingStepFrame && !loadingDiag) {
+        const run = el('button', 'v2-hud-btn', this.store.busy ? '实算中…' : vectors ? '▶ 内存绘制阶段拟合图' : '▶ 立即运行本图');
         run.type = 'button';
         run.disabled = this.store.busy;
         run.onclick = () => this.onRunStep?.(stepId);

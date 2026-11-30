@@ -96,10 +96,17 @@ async function boot() {
   let terminalHidden = false;
 
   let ghosttyPane;
+  const sendExplainPrompt = built => {
+    if (!built?.prompt) return;
+    if (terminalHidden) toggleTerminalVisibility(false);
+    ghosttyPane.sendTerminalCommand(built.prompt);
+    ghosttyPane.focus();
+  };
+
   const stage = new VisionStage({
     store,
     onQuoteToken: token => ghosttyPane.injectToken(token),
-    onRunStep: focusNodeId => runWithToast('current', {focusNodeId}),
+    onRunStep: focusNodeId => runWithToast('current', {focusNodeId, diagnostics: true, preserveView: true}),
     onRequestFocusTerminal: () => {
       if (terminalHidden) toggleTerminalVisibility(false);
       ghosttyPane.focus();
@@ -110,7 +117,9 @@ async function boot() {
   const projections = new ProjectionHost({
     store,
     onQuoteToken: token => ghosttyPane.injectToken(token),
+    onExplainNode: sendExplainPrompt,
   });
+  store.addEventListener('explain-node', e => sendExplainPrompt(e.detail));
 
   const stageSlot = el('div', 'v2-stage-slot');
   stageSlot.append(stage.root, projections.root);

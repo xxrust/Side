@@ -853,12 +853,44 @@ export class SessionStore extends EventTarget {
     return true;
   }
 
-  setActiveStep(nodeId, artifactId = null) {
+  setActiveStep(nodeId, artifactId = null, {autoLoadDiagnostics = true} = {}) {
     this.clearExternalPreview();
     this.activeStepNodeId = nodeId;
     this.activeStepArtifactId = artifactId;
     if (nodeId == null) this.stepCompareOriginal = false;
     this.emitChange('step-changed', {nodeId, artifactId});
+    if (autoLoadDiagnostics && nodeId != null) {
+      queueMicrotask(() => {
+        this.ensureStepDiagnostics(nodeId).catch(() => {});
+      });
+    }
+  }
+
+  async ensureStepDiagnostics(nodeId = this.activeStepNodeId) {
+    if (!isTauri() || this.busy || nodeId == null) return null;
+    const img = this.activeImage();
+    if (!img) return null;
+    if (!this.project.purposeScheme?.operatorGraph?.nodes?.some(n => n.id === nodeId)) return null;
+    const live = this.liveWorkpieceResults.get(img.id);
+    if (live?.diagnostics) return null;
+    return this.runInspection('current', {focusNodeId: nodeId, diagnostics: true, preserveView: true});
+  }
+
+  buildExplainNodePrompt(nodeQuery = '') {
+    const nodes = this.project.purposeScheme?.operatorGraph?.nodes || [];
+    const q = String(nodeQuery || '').trim().replace(/^\[node:|\]$/g, '');
+    const node = (q && (
+      nodes.find(n => n.id === q) ||
+      nodes.find(n => (n.title || '').includes(q)) ||
+      nodes.find(n => n.id.toLowerCase().includes(q.toLowerCase()))
+    )) || nodes.find(n => n.id === this.activeStepNodeId) || nodes[0];
+    if (!node) return null;
+    const img = this.activeImage();
+    const imgPart = img ? `，并结合当前图 [img:${img.name}] 的实测数值` : '';
+    return {
+      node,
+      prompt: `请严格对照算子节点 [node:${node.id}]（${node.title || node.id}）的真实执行源码与参数${imgPart}，用数学公式、几何步骤和判定不等式解释它是如何检测的，并列出关键阈值与可能存在的边界假设风险。`,
+    };
   }
 
   setStepArtifact(artifactId) {
@@ -1403,7 +1435,7 @@ export class SessionStore extends EventTarget {
     return null;
   }
 
-  async runInspection(scope = 'current', {focusNodeId} = {}) {
+  async runInspection(scope = 'current', {focusNodeId, diagnostics, preserveView = false} = {}) {
     if (!isTauri()) return {ok: false, text: '浏览器预览模式无法执行 Python/Rust 实算，请在桌面版 AgentCV.app 中运行'};
     if (this.busy) return {ok: false, text: '当前已有检测任务正在运行'};
     const project = this.project;
@@ -1415,16 +1447,17 @@ export class SessionStore extends EventTarget {
     if (!scheme?.operatorGraph?.nodes?.length) {
       return {ok: false, text: '当前项目尚无已编译方案节点，请在终端让 Agent 建立方案'};
     }
+    const wantDiagnostics = !batch && (diagnostics ?? Boolean(focusNodeId || this.activeStepNodeId != null));
     const isCurrentProject = () => this.project === project && project.epoch === epoch;
-    this._beginInspectionView({batch});
+    if (!preserveView) this._beginInspectionView({batch});
     const followNavEpoch = this.navEpoch;
     const batchTracker = {lastImageId: null, displayedId: null, lastPaintAt: 0};
     const controller = new AbortController();
     this.runAbortController = controller;
     const started = performance.now();
     this.busy = true;
-    this.runScope = scope;
-    this.emitChange('busy', {busy: true, scope});
+    this.runScope = wantDiagnostics && preserveView ? 'diagnostics' : scope;
+    this.emitChange('busy', {busy: true, scope: this.runScope});
     try {
       await installProjectResources(project, invoke);
       if (!isCurrentProject()) return {ok: false, text: '项目已切换'};
@@ -1441,15 +1474,16 @@ export class SessionStore extends EventTarget {
         }
         return invoke('execute_cv_algorithm', {request});
       };
-      const executeSession = createNativeSessionExecutor({invoke, Channel, project, deferProcedureTrace: batch});
+      const executeSession = createNativeSessionExecutor({invoke, Channel, project, deferProcedureTrace: batch || !wantDiagnostics});
       const result = isWorkpiecePlan(scheme)
         ? await runDatasetScheme(project, execute, {
           ...(!batch && {units: [{id: img.id, imageIds: [img.id]}]}),
           executeSession,
           signal: controller.signal,
           fileBackedInputs: true,
-          artifactMode: batch ? 'inspection' : 'inline',
-          artifactRetention: batch ? DEFAULT_BATCH_ARTIFACT_RETENTION : {...DEFAULT_BATCH_ARTIFACT_RETENTION, mode: 'all'},
+          artifactMode: 'inspection',
+          diagnostics: wantDiagnostics,
+          artifactRetention: DEFAULT_BATCH_ARTIFACT_RETENTION,
           onProgress: progress => {
             if (!isCurrentProject()) return;
             let streamedImageId = null;
@@ -1495,21 +1529,20 @@ export class SessionStore extends EventTarget {
           const dataURL = artifact.dataURL || artifact.dataUrl || workpieceArtifactPixel(project, unitId, run.runId, artifact.id);
           return dataURL ? [{...artifact, dataURL}] : [];
         })]));
-        this.liveWorkpieceResults.set(img.id, {unitId, record, runs, artifactsByRun});
+        this.liveWorkpieceResults.set(img.id, {unitId, record, runs, artifactsByRun, diagnostics: wantDiagnostics});
 
-        if (this.activeImage()?.id === img.id) {
-          const rendered = runs.filter(run => artifactsByRun.get(run.runId)?.length);
-          const overlay = rendered.findLast(run => artifactsByRun.get(run.runId).some(item => item.id === 'overlay'));
-          const nextStep = focusNodeId || this.activeStepNodeId || (overlay || rendered.at(-1))?.schemeNodeId;
-          if (nextStep && (focusNodeId || !this.activeStepNodeId)) this.setActiveStep(nextStep);
+        if (this.activeImage()?.id === img.id && focusNodeId && this.activeStepNodeId !== focusNodeId) {
+          this.setActiveStep(focusNodeId, null, {autoLoadDiagnostics: false});
         }
         const verdict = this.getImageVerdict(img.id);
         const elapsed = record?.timing?.totalMs ?? performance.now() - started;
-        text = `本图实算完成（原图输入）：${verdict?.categoryTitle || '无判定'} · ${elapsed.toFixed(1)} ms`;
+        text = wantDiagnostics
+          ? `阶段诊断图已内存就绪：${verdict?.categoryTitle || '无判定'} · ${elapsed.toFixed(1)} ms`
+          : `本图实算完成（原图+矢量）：${verdict?.categoryTitle || '无判定'} · ${elapsed.toFixed(1)} ms`;
       }
       this.runProgress = null;
-      this.emitChange('run-completed', {scope, result});
-      return {ok: true, scope, text};
+      this.emitChange('run-completed', {scope, result, diagnostics: wantDiagnostics});
+      return {ok: true, scope, text, diagnostics: wantDiagnostics};
     } catch (error) {
       if (isCurrentProject()) this.emitChange('run-completed', {scope, error});
       throw error;
@@ -1653,20 +1686,44 @@ export class SessionStore extends EventTarget {
           text: `${this.projectTitle} | 图像 ${(this.project.data.images || []).length} 张 | 当前 ${img?.name || '无'} | 人类标注 ${marks.length} 个 | 未决异常 ${ex.total}`,
         };
       }
+      case 'explain': {
+        const built = this.buildExplainNodePrompt(argStr);
+        if (!built) return {ok: false, text: '当前项目尚无算子节点可供解释'};
+        this.emitChange('explain-node', built);
+        return {ok: true, nodeId: built.node.id, prompt: built.prompt, text: `已请求 Agent 用公式解释节点「${built.node.title || built.node.id}」`};
+      }
+      case 'keys': {
+        this.emitChange('toggle-keybar', {show: true});
+        return {
+          ok: true,
+          text: [
+            '画布常用快捷键（按 ? 可在主界面显隐底部快捷键栏）：',
+            '  [ / ]               上一张 / 下一张原图（首尾循环）',
+            '  V / K / L / E / R / P / C   选择 / 点 / 直线 / 折线 / 框选 / 多边形 / 圆（按住 Shift 连续标注）',
+            '  1 / 2 / 3 / 4       显示/隐藏 人工 / Agent / 算法 / 掩膜 图层',
+            '  Q                   引用选中标注或原图到终端',
+            '  F / 0 / 滚轮 / Space 适屏 / 1:1 原始像素 / 缩放 / 拖曳平移',
+            '  ⌘Z / ⇧⌘Z            撤销 / 重做人工标注   Backspace 删除选中标注',
+            '  ⌘G / ⌘O / ⌘B / ⌘J / ⌘K  流程图 / 本体 / 图集条 / 切换焦点 / 命令板',
+            '  流程图内：c 展开/收起源码 · e 让 Agent 用公式解释节点 · Enter 查看步骤图',
+          ].join('\n'),
+        };
+      }
       case 'cv-help':
       case 'help':
       default:
         return {
           ok: true,
           text: [
-            'AgentCV v2 CLI 指令（无需任何顶部按钮）：',
-            '  /new-project [名称]  新建项目   /open [路径]   打开 .agentcv 项目',
-            '  /save           保存工作区      /gc            清理孤儿资产并压缩',
-            '  /run            单件试算        /batch         全图集回归实算',
+            'AgentCV v2 常用命令与快捷键：',
+            '  /run | /next | /batch | /stop  本图实算 / 跑下一张 / 连续运行 / 停止',
+            '  /explain [节点]  让 Agent 对照源码用数学公式解释检测逻辑',
+            '  /keys           显示画布快捷键速查条（画布内也可按 ? 显隐）',
             '  /graph (⌘G)     全屏流程图      /ontology (⌘O) 项目本体规格',
             '  /matrix (⌘4)    样本精度矩阵    /history (⌘5)  版本与验收历史',
-            '  /focus <token>  跳到图像/ROI    /pin | /unpin  锁定/解锁当前视口',
-            '  /define | /implement | /verify  切换单一工程 Agent 语境',
+            '  /open [路径]    打开项目        /new-project   新建项目',
+            '  /save | /gc     保存工作区 / 压缩清理    /focus <token> 聚焦图像或 ROI',
+            '  画布快捷键：[ / ] 切图 · V/K/L/E/R/P/C 工具 · 1-4 图层 · Q 引用 · F/0 缩放 · ? 快捷键栏',
           ].join('\n'),
         };
     }
