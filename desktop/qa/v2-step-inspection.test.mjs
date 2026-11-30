@@ -277,3 +277,33 @@ test('browser preview declines real execution without creating a run', async () 
   assert.equal(store.busy, false);
   assert.equal(store.liveWorkpieceResults.size, 0);
 });
+
+test('run-completed CustomEvent never poisons camera with NaN in VisionStage', async () => {
+  const store = new SessionStore();
+  let paints = 0;
+  const stage = Object.assign(Object.create(VisionStage.prototype), {
+    store,
+    mediaRevision: 0,
+    camera: {scale: 0.7, x: 40, y: 20, fitted: true},
+    primaryFrame: {width: 1280, height: 1024, bitmap: {}},
+    canvas: {clientWidth: 960, clientHeight: 800},
+    _syncMedia: async () => {},
+    _renderStepBar() {},
+    _renderFilmstrip() {},
+    _syncTelemetryButtons() {},
+    _renderHud() {},
+    _publishViewportMetrics() {},
+    paint() { paints++; },
+  });
+  stage._bindStore();
+  store.emitChange('run-completed', {scope: 'current'});
+  await new Promise(resolve => setTimeout(resolve, 0));
+  assert.equal(Number.isFinite(stage.camera.scale), true);
+  assert.equal(Number.isFinite(stage.camera.x), true);
+  assert.equal(Number.isFinite(stage.camera.y), true);
+  assert.equal(stage.camera.scale, 0.7);
+  assert.ok(paints >= 2);
+  // Direct malformed bounds must also leave camera intact
+  stage.focusSourceBounds(new CustomEvent('run-completed'));
+  assert.equal(stage.camera.scale, 0.7);
+});

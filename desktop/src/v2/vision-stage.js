@@ -263,7 +263,7 @@ export class VisionStage {
       }
       refresh(d?.camera === 'FIT_TARGET' ? d.targetBounds : null);
     });
-    this.store.addEventListener('run-completed', refresh);
+    this.store.addEventListener('run-completed', () => refresh());
     this.store.addEventListener('step-changed', () => {
       this.camera.fitted = true;
       this.draft = null;
@@ -506,13 +506,23 @@ export class VisionStage {
 
   focusSourceBounds(bounds) {
     const frame = this.primaryFrame;
-    if (!frame || !bounds) return;
+    if (!frame || !bounds || typeof bounds !== 'object') return;
+    const rawW = Number.isFinite(bounds.width) ? bounds.width : bounds.maxX - bounds.minX;
+    const rawH = Number.isFinite(bounds.height) ? bounds.height : bounds.maxY - bounds.minY;
+    const cx = Number.isFinite(bounds.cx) ? bounds.cx : (bounds.minX + bounds.maxX) / 2;
+    const cy = Number.isFinite(bounds.cy) ? bounds.cy : (bounds.minY + bounds.maxY) / 2;
+    if (!Number.isFinite(rawW) || !Number.isFinite(rawH) || !Number.isFinite(cx) || !Number.isFinite(cy)) {
+      this.paint();
+      return;
+    }
     const box = this._paneBox('left');
-    const targetW = Math.max(8, bounds.width || (bounds.maxX - bounds.minX));
-    const targetH = Math.max(8, bounds.height || (bounds.maxY - bounds.minY));
+    const targetW = Math.max(8, rawW);
+    const targetH = Math.max(8, rawH);
     const scale = Math.max(0.1, Math.min(16, Math.min((box.w * 0.7) / targetW, (box.h * 0.7) / targetH)));
-    const cx = bounds.cx ?? (bounds.minX + bounds.maxX) / 2;
-    const cy = bounds.cy ?? (bounds.minY + bounds.maxY) / 2;
+    if (!Number.isFinite(scale)) {
+      this.paint();
+      return;
+    }
     this.camera = {
       scale,
       x: box.w / 2 - cx * scale,
