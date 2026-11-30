@@ -25,6 +25,29 @@ const COLOR = Object.freeze({
   crosshair: 'rgba(148, 163, 184, 0.28)',
 });
 
+const STEP_ARTIFACT_LABEL = {
+  overlay: '叠加结果', model_view: '模型拟合', search_view: '搜索视图', edge_view: '边缘检测',
+  edge_profiles: '边缘剖面', details: '细节放大', decision_trials: '判定试验', model_clearance: '间隙模型',
+  radius_trials: '圆角拟合', candidate_trials: '候选拟合', shared_overlay: '定位叠加', shared_gray: '灰度图',
+  unweld_overlay: '焊缝环带', unweld_output: '环带输出',
+};
+
+function stepButton(label, active, action) {
+  const button = el('button', 'v2-step-pill', label);
+  button.type = 'button';
+  button.classList.toggle('is-active', active);
+  button.setAttribute('aria-pressed', String(active));
+  button.onclick = action;
+  return button;
+}
+
+async function loadRaster(src) {
+  const bitmap = new Image();
+  bitmap.src = src;
+  await bitmap.decode();
+  return {bitmap, width: bitmap.naturalWidth, height: bitmap.naturalHeight};
+}
+
 function el(tag, cls, text) {
   const n = document.createElement(tag);
   if (cls) n.className = cls;
@@ -33,15 +56,19 @@ function el(tag, cls, text) {
 }
 
 export class VisionStage {
-  constructor({store, onQuoteToken, onRequestFocusTerminal}) {
+  constructor({store, onQuoteToken, onRequestFocusTerminal, onRunStep}) {
     this.store = store;
     this.onQuoteToken = onQuoteToken;
+    this.onRunStep = onRunStep;
     this.onRequestFocusTerminal = onRequestFocusTerminal;
 
     this.root = el('section', 'v2-stage');
     this.root.tabIndex = 0;
     this.root.setAttribute('aria-label', '视觉仪器主画布');
 
+    this.stepBar = el('nav', 'v2-stepbar');
+    this.stepBar.setAttribute('aria-label', '阶段渲染');
+    this.stepBar.hidden = true;
     this.canvasWrap = el('div', 'v2-canvas-wrap');
     this.canvas = el('canvas', 'v2-canvas');
     this.canvasWrap.append(this.canvas);
@@ -68,7 +95,7 @@ export class VisionStage {
 
     // 26px optical telemetry hairline
     this.telemetry = el('footer', 'v2-telemetry');
-    this.root.append(this.canvasWrap, this.filmstrip, this.telemetry);
+    this.root.append(this.stepBar, this.canvasWrap, this.filmstrip, this.telemetry);
 
     this.ctx = this.canvas.getContext('2d');
     this.camera = {x: 0, y: 0, scale: 1, fitted: true};
@@ -85,8 +112,11 @@ export class VisionStage {
     this.cursorSample = null;
     this.primaryFrame = null;
     this.rightFrame = null;
+    this.stepFrame = null;
+    this.mediaRevision = 0;
     this.rasterBitmap = null;
     this.pixelProbeCanvas = document.createElement('canvas');
+    this.pixelProbeCanvas.width = this.pixelProbeCanvas.height = 1;
     this.pixelProbeCtx = this.pixelProbeCanvas.getContext('2d', {willReadFrequently: true});
 
     this._buildTelemetry();
@@ -97,9 +127,9 @@ export class VisionStage {
   }
 
   _buildTelemetry() {
-    this.coordEl = el('span', 'v2-tel-mono', '—, — px');
-    this.pixelEl = el('span', 'v2-tel-mono v2-tel-dim', '—');
-    this.zoomEl = el('span', 'v2-tel-mono', '100%');
+    this.coordEl = el('span', 'v2-tel-mono v2-tel-coord', '—, — px');
+    this.pixelEl = el('span', 'v2-tel-mono v2-tel-dim v2-tel-pixel', '—');
+    this.zoomEl = el('span', 'v2-tel-mono v2-tel-zoom', '100%');
 
     const leftGroup = el('div', 'v2-tel-group');
     leftGroup.append(this.coordEl, this.pixelEl, this.zoomEl);
@@ -194,7 +224,14 @@ export class VisionStage {
 
   _bindStore() {
     const refresh = () => {
-      this._syncMedia().then(() => {
+      const sync = this._syncMedia();
+      const revision = this.mediaRevision;
+      this._renderStepBar();
+      this._renderHud();
+      this.paint();
+      sync.then(() => {
+        if (revision !== this.mediaRevision) return;
+        this._renderStepBar();
         this._renderFilmstrip();
         this._syncTelemetryButtons();
         this._renderHud();
@@ -229,45 +266,115 @@ export class VisionStage {
       refresh();
     });
     this.store.addEventListener('run-completed', refresh);
+    this.store.addEventListener('step-changed', () => {
+      this.camera.fitted = true;
+      this.draft = null;
+      this.store.activity.geometryDraft = false;
+      this.selectedAgentShape = null;
+      refresh();
+    });
+    this.store.addEventListener('busy', () => this._renderHud());
   }
 
   async _syncMedia() {
-    const img = this.store.activeImage();
+    const revision = ++this.mediaRevision;
+    const {store} = this;
+    const img = store.activeImage();
+    const {mode, rightImageId, raster} = store.layout;
+    const nodeId = store.activeStepNodeId;
+    const initialArtifact = this._activeArtifact(img && store.getStepViewForImage(img.id, nodeId));
     this.emptyState.hidden = Boolean(img);
-    if (!img) {
-      this.primaryFrame = null;
-      this.rightFrame = null;
-      this.rasterBitmap = null;
-      return;
-    }
-    try {
-      this.primaryFrame = await this.store.loadImageBitmap(img);
-      if (this.primaryFrame?.bitmap) {
-        this.pixelProbeCanvas.width = this.primaryFrame.width;
-        this.pixelProbeCanvas.height = this.primaryFrame.height;
-        this.pixelProbeCtx.drawImage(this.primaryFrame.bitmap, 0, 0);
-      }
-    } catch {
-      this.primaryFrame = null;
-    }
 
-    if (this.store.layout.mode === 'SPLIT' && this.store.layout.rightImageId) {
-      const rImg = this.store.findImage(this.store.layout.rightImageId);
-      this.rightFrame = rImg ? await this.store.loadImageBitmap(rImg).catch(() => null) : null;
-    } else {
-      this.rightFrame = null;
-    }
+    if (this.primaryFrameImage !== img) this.primaryFrame = null;
+    if (!initialArtifact || this.stepFrame?.artifact.dataURL !== initialArtifact.dataURL) this.stepFrame = null;
+    this.loadingStepFrame = Boolean(initialArtifact && !this.stepFrame);
 
-    if ((this.store.layout.mode === 'BLEND' || this.store.layout.mode === 'CURTAIN') && this.store.layout.raster?.dataURL) {
-      const im = new Image();
-      im.src = this.store.layout.raster.dataURL;
-      await new Promise(resolve => { im.onload = resolve; im.onerror = resolve; });
-      this.rasterBitmap = im.naturalWidth ? im : null;
-    } else {
-      this.rasterBitmap = null;
-    }
+    const readStepFrame = async () => {
+      if (!img || nodeId == null) return null;
+      if (!initialArtifact) await store.loadArchivedStep(img.id, nodeId).catch(() => {});
+      if (revision !== this.mediaRevision) return null;
+      const artifact = this._activeArtifact(store.getStepViewForImage(img.id, nodeId));
+      if (!artifact) return null;
+      const frame = this.stepFrame || await loadRaster(artifact.dataURL).catch(() => null);
+      return frame ? {...frame, artifact} : null;
+    };
 
+    const right = img && store.activeStepNodeId == null && mode === 'SPLIT' && rightImageId && store.findImage(rightImageId);
+    const rasterURL = img && store.activeStepNodeId == null && (mode === 'BLEND' || mode === 'CURTAIN') && raster?.dataURL;
+    const [primaryFrame, rightFrame, rasterFrame, stepFrame] = await Promise.all([
+      img ? store.loadImageBitmap(img).catch(() => null) : null,
+      right ? store.loadImageBitmap(right).catch(() => null) : null,
+      rasterURL ? loadRaster(rasterURL).catch(() => null) : null,
+      readStepFrame(),
+    ]);
+    if (revision !== this.mediaRevision) return;
+    this.primaryFrame = primaryFrame;
+    this.primaryFrameImage = img;
+    this.rightFrame = rightFrame;
+    this.rasterBitmap = rasterFrame?.bitmap || null;
+    this.stepFrame = stepFrame;
+    this.loadingStepFrame = false;
+    this.coordEl.textContent = '—, — px';
+    this.pixelEl.textContent = '—';
     if (this.camera.fitted) this.fit(false);
+  }
+
+  _activeArtifact(step) {
+    return step?.artifacts.find(artifact => artifact.id === this.store.activeStepArtifactId) || step?.preferredArtifact;
+  }
+
+  _renderStepBar() {
+    const {store} = this;
+    const steps = store.getSchemeSteps();
+    this.stepBar.hidden = !steps.length;
+    if (!steps.length) return;
+
+    const scroll = [...this.stepBar.querySelectorAll('.v2-stepbar-group')].map(group => group.scrollLeft);
+    const focusKey = this.stepBar.contains(document.activeElement) ? document.activeElement.dataset.key : null;
+    const imageId = store.activeImage()?.id;
+    const nodeId = store.activeStepNodeId;
+    const nodes = el('div', 'v2-stepbar-group');
+    const original = stepButton('原图', nodeId == null, () => store.setActiveStep(null));
+    original.dataset.key = 'original';
+    nodes.append(original);
+    let active;
+    let compare;
+    for (const step of steps) {
+      const view = imageId && store.getStepViewForImage(imageId, step.id);
+      const vectors = imageId && store.getAlgorithmOverlayForImage(imageId, step.id);
+      const hasRender = view?.artifacts.length || vectors;
+      const status = hasRender ? '可检视' : view ? '有执行记录' : '尚无执行记录';
+      const button = stepButton(step.shortTitle, step.id === nodeId, () => store.setActiveStep(step.id));
+      button.dataset.key = `node:${step.id}`;
+      const dot = el('span', 'v2-step-dot');
+      dot.dataset.state = hasRender ? 'ready' : view ? 'recorded' : 'idle';
+      dot.setAttribute('aria-hidden', 'true');
+      button.prepend(dot);
+      button.title = `${step.title} · ${status}`;
+      nodes.append(button);
+      if (step.id === nodeId) active = view;
+    }
+
+    const outputs = el('div', 'v2-stepbar-group v2-stepbar-outputs');
+    if (active?.artifacts.length) {
+      const selected = this._activeArtifact(active);
+      for (const artifact of active.artifacts) {
+        const button = stepButton(STEP_ARTIFACT_LABEL[artifact.id] || artifact.label || artifact.id,
+          artifact.id === selected?.id, () => store.setStepArtifact(artifact.id));
+        button.dataset.key = `artifact:${artifact.id}`;
+        outputs.append(button);
+      }
+      compare = stepButton('对照原图', store.stepCompareOriginal, () => store.toggleStepCompare());
+      compare.dataset.key = 'compare';
+    }
+    const metric = el('span', 'v2-stepbar-metric', active?.summary || '');
+    metric.title = active?.summary || '';
+    this.stepBar.replaceChildren(nodes, outputs, ...(compare ? [compare] : []), metric);
+    nodes.scrollLeft = scroll[0] || 0;
+    outputs.scrollLeft = scroll[1] || 0;
+    if (focusKey) {
+      [...this.stepBar.querySelectorAll('button')].find(button => button.dataset.key === focusKey)?.focus({preventScroll: true});
+    }
   }
 
   setTool(tool) {
@@ -282,6 +389,7 @@ export class VisionStage {
   toggleLayer(layerId) {
     this.store.layerVisibility[layerId] = !this.store.layerVisibility[layerId];
     this._syncTelemetryButtons();
+    this._renderHud();
     this.paint();
   }
 
@@ -308,22 +416,64 @@ export class VisionStage {
     this.onQuoteToken?.(token);
   }
 
+  _stepSplit() {
+    return Boolean(this.store.activeStepNodeId != null && this.store.stepCompareOriginal && this.primaryFrame && this.stepFrame);
+  }
+
+  _stageMode() {
+    return this.store.activeStepNodeId != null ? (this._stepSplit() ? 'SPLIT' : 'IN_PLACE') : this.store.layout.mode;
+  }
+
+  _displayFrame() {
+    return this.stepFrame && !this._stepSplit() ? this.stepFrame : this.primaryFrame;
+  }
+
+  _stepCamera() {
+    if (!this._stepSplit()) return this.camera;
+    const left = this._paneBox('left');
+    const right = this._paneBox('right');
+    return {...this.camera,
+      x: this.camera.x + (right.w - left.w + (this.primaryFrame.width - this.stepFrame.width) * this.camera.scale) / 2,
+      y: this.camera.y + (this.primaryFrame.height - this.stepFrame.height) * this.camera.scale / 2,
+    };
+  }
+
+  _pointerSurface(sx) {
+    const right = this._paneBox('right');
+    if (this._stepSplit() && sx >= right.x) return {frame: this.stepFrame, offsetX: right.x, cam: this._stepCamera()};
+    return {frame: this._displayFrame(), offsetX: 0, cam: this.camera};
+  }
+
+  _canMarkAt(sx) {
+    if (!this.stepFrame) return true;
+    if (this._stepSplit()) return sx < this._paneBox('left').w;
+    return this._stepMatchesOriginal();
+  }
+
+  _stepMatchesOriginal() {
+    return this.stepFrame?.width === this.primaryFrame?.width && this.stepFrame?.height === this.primaryFrame?.height;
+  }
+
   _paneBox(which = 'left') {
     const w = this.canvas.clientWidth || 1;
     const h = this.canvas.clientHeight || 1;
-    if (this.store.layout.mode !== 'SPLIT') return {x: 0, y: 0, w, h};
-    const splitX = Math.round(w * (this.store.layout.divider ?? 0.5));
+    if (this._stageMode() !== 'SPLIT') return {x: 0, y: 0, w, h};
+    const splitX = Math.round(w * (this._stepSplit() ? 0.5 : this.store.layout.divider ?? 0.5));
     return which === 'left' ? {x: 0, y: 0, w: splitX, h} : {x: splitX + 1, y: 0, w: Math.max(1, w - splitX - 1), h};
   }
 
   fit(repaint = true) {
-    const frame = this.primaryFrame;
+    const frame = this._displayFrame();
     if (!frame) return;
     const box = this._paneBox('left');
     const pad = 28;
-    const scale = Math.min((box.w - pad * 2) / Math.max(1, frame.width), (box.h - pad * 2) / Math.max(1, frame.height));
+    const comparison = this._stepSplit() ? this.stepFrame : frame;
+    const scale = Math.max(0.05, Math.min(32,
+      (box.w - pad * 2) / Math.max(frame.width, comparison.width),
+      (box.h - pad * 2) / Math.max(frame.height, comparison.height),
+    ));
     this.camera = {
-      scale: Math.max(0.05, Math.min(32, scale)),
+      scale,
       x: box.w / 2 - (frame.width * scale) / 2,
       y: box.h / 2 - (frame.height * scale) / 2,
       fitted: true,
@@ -343,7 +493,7 @@ export class VisionStage {
   }
 
   zoomActual() {
-    const frame = this.primaryFrame;
+    const frame = this._displayFrame();
     if (!frame) return;
     const box = this._paneBox('left');
     this.camera = {
@@ -410,7 +560,7 @@ export class VisionStage {
       this.canvas.width = Math.round(w * dpr);
       this.canvas.height = Math.round(h * dpr);
     }
-    if (this.camera.fitted && this.primaryFrame) this.fit(false);
+    if (this.camera.fitted) this.fit(false);
     this._publishViewportMetrics();
     this.paint();
   }
@@ -444,17 +594,22 @@ export class VisionStage {
 
     // Wheel zoom around cursor
     this.canvas.addEventListener('wheel', e => {
-      if (!this.primaryFrame) return;
+      if (!this._displayFrame()) return;
       e.preventDefault();
       const rect = this.canvas.getBoundingClientRect();
       const sx = e.clientX - rect.left;
       const sy = e.clientY - rect.top;
-      const before = this.screenToSource(sx, sy);
+      const {frame, offsetX, cam} = this._pointerSurface(sx);
+      const before = {x: (sx - offsetX - cam.x) / cam.scale, y: (sy - cam.y) / cam.scale};
       const factor = Math.exp(-e.deltaY * 0.0018);
       const nextScale = Math.max(0.05, Math.min(32, this.camera.scale * factor));
+      this.camera.x += before.x * (cam.scale - nextScale);
+      this.camera.y += before.y * (cam.scale - nextScale);
+      if (offsetX) {
+        this.camera.x += (this.primaryFrame.width - frame.width) * (cam.scale - nextScale) / 2;
+        this.camera.y += (this.primaryFrame.height - frame.height) * (cam.scale - nextScale) / 2;
+      }
       this.camera.scale = nextScale;
-      this.camera.x = sx - before.x * nextScale;
-      this.camera.y = sy - before.y * nextScale;
       this.camera.fitted = false;
       this.store.navEpoch++;
       this._publishViewportMetrics();
@@ -463,13 +618,13 @@ export class VisionStage {
 
     this.canvas.addEventListener('pointerdown', e => {
       this.root.focus();
-      if (!this.primaryFrame) return;
+      if (!this._displayFrame()) return;
       const rect = this.canvas.getBoundingClientRect();
       const sx = e.clientX - rect.left;
       const sy = e.clientY - rect.top;
 
       // Curtain / Split divider drag
-      if (this.store.layout.mode === 'CURTAIN' || this.store.layout.mode === 'SPLIT') {
+      if (this.store.activeStepNodeId == null && ['CURTAIN', 'SPLIT'].includes(this.store.layout.mode)) {
         const divX = rect.width * (this.store.layout.divider ?? 0.5);
         if (Math.abs(sx - divX) <= 10) {
           this.curtainDrag = true;
@@ -480,7 +635,7 @@ export class VisionStage {
       }
 
       // Panning (middle button or Space+drag or right-drag)
-      if (e.button === 1 || e.button === 2 || (e.button === 0 && this.spaceDown)) {
+      if (e.button === 1 || e.button === 2 || (e.button === 0 && (this.spaceDown || !this._canMarkAt(sx)))) {
         this.panDrag = {sx, sy, cx: this.camera.x, cy: this.camera.y};
         this.store.activity.pointerCapture = true;
         this.canvas.setPointerCapture?.(e.pointerId);
@@ -541,7 +696,7 @@ export class VisionStage {
           this.paint();
           return;
         }
-        const hitAgent = this._hitTestAgentShape(img.id, clamped);
+        const hitAgent = (!this.stepFrame || this._stepSplit()) && this._hitTestAgentShape(img.id, clamped);
         if (hitAgent) {
           this.selectedAgentShape = hitAgent;
           this.selectedMarkId = null;
@@ -563,7 +718,7 @@ export class VisionStage {
     });
 
     this.canvas.addEventListener('pointermove', e => {
-      if (!this.primaryFrame) return;
+      if (!this._displayFrame()) return;
       const rect = this.canvas.getBoundingClientRect();
       const sx = e.clientX - rect.left;
       const sy = e.clientY - rect.top;
@@ -583,14 +738,16 @@ export class VisionStage {
         return;
       }
 
-      const pt = this.screenToSource(sx, sy);
-      const clamped = {
-        x: Math.max(0, Math.min(this.primaryFrame.width, pt.x)),
-        y: Math.max(0, Math.min(this.primaryFrame.height, pt.y)),
-      };
-      this._updateCursorProbe(clamped);
+      const {frame, offsetX, cam} = this._pointerSurface(sx);
+      const pt = {x: (sx - offsetX - cam.x) / cam.scale, y: (sy - cam.y) / cam.scale};
+      this._updateCursorProbe(pt, frame);
 
       if (this.draft) {
+        const original = this.screenToSource(sx, sy);
+        const clamped = {
+          x: Math.max(0, Math.min(this.primaryFrame.width, original.x)),
+          y: Math.max(0, Math.min(this.primaryFrame.height, original.y)),
+        };
         if (this.draft.kind === 'polygon') this.draft.cursor = clamped;
         else this.draft.end = clamped;
         this.paint();
@@ -649,18 +806,19 @@ export class VisionStage {
     this.setTool('select');
   }
 
-  _updateCursorProbe(pt) {
+  _updateCursorProbe(pt, frame) {
     this.cursorSource = pt;
     const ix = Math.floor(pt.x);
     const iy = Math.floor(pt.y);
     this.coordEl.textContent = `${ix}, ${iy} px`;
-    if (this.primaryFrame && ix >= 0 && iy >= 0 && ix < this.primaryFrame.width && iy < this.primaryFrame.height) {
+    this.pixelEl.textContent = '—';
+    if (frame && ix >= 0 && iy >= 0 && ix < frame.width && iy < frame.height) {
       try {
-        const d = this.pixelProbeCtx.getImageData(ix, iy, 1, 1).data;
+        this.pixelProbeCtx.clearRect(0, 0, 1, 1);
+        this.pixelProbeCtx.drawImage(frame.bitmap, ix, iy, 1, 1, 0, 0, 1, 1);
+        const d = this.pixelProbeCtx.getImageData(0, 0, 1, 1).data;
         this.pixelEl.textContent = d[0] === d[1] && d[1] === d[2] ? `Gray ${d[0]}` : `RGB ${d[0]},${d[1]},${d[2]}`;
-      } catch {
-        this.pixelEl.textContent = '—';
-      }
+      } catch { /* Unavailable pixel data. */ }
     }
   }
 
@@ -708,6 +866,7 @@ export class VisionStage {
       return false;
     }
     const k = e.key.toLowerCase();
+    if (k === ' ' && e.target?.tagName === 'BUTTON') return false;
     if (k === ' ') {
       this.spaceDown = true;
       this.canvas.style.cursor = 'grab';
@@ -788,8 +947,30 @@ export class VisionStage {
     this.overlayHud.replaceChildren();
     const img = this.store.activeImage();
 
+    const stepId = this.store.activeStepNodeId;
+    if (img && stepId != null && !this.stepFrame) {
+      const step = this.store.getSchemeSteps().find(item => item.id === stepId);
+      const view = this.store.getStepViewForImage(img.id, stepId);
+      const vectors = this.store.layerVisibility.L3 && this.store.getAlgorithmOverlayForImage(img.id, stepId);
+      const message = this.loadingStepFrame ? '正在读取阶段渲染图…'
+        : vectors ? '当前显示实算矢量轮廓（未缓存阶段渲染图）'
+        : view?.run ? '此步骤已有执行记录，阶段渲染图不可用'
+        : view?.nodeState?.status === 'SKIPPED' ? '本图未执行此分支'
+        : `当前图尚未生成「${step?.title || stepId}」阶段渲染图`;
+      const pill = el('div', 'v2-hud-pill v2-step-hud');
+      pill.append(el('span', '', message));
+      if (!this.loadingStepFrame) {
+        const run = el('button', 'v2-hud-btn', this.store.busy ? '实算中…' : vectors ? '▶ 运行本图生成阶段图' : '▶ 立即运行本图');
+        run.type = 'button';
+        run.disabled = this.store.busy;
+        run.onclick = () => this.onRunStep?.(stepId);
+        pill.append(run);
+      }
+      this.overlayHud.append(pill);
+    }
+
     // Comparison exit pill (SPLIT / CURTAIN / BLEND)
-    if (this.store.layout.mode !== 'IN_PLACE') {
+    if (stepId == null && this.store.layout.mode !== 'IN_PLACE') {
       const modeLabel = this.store.layout.mode === 'SPLIT'
         ? `双栏对照${this.store.layout.syncCameras ? ' · 同步' : ' · 独立相机'}`
         : this.store.layout.mode === 'CURTAIN' ? '卷帘对照 (W)' : `掩膜融合 (${Math.round((this.store.layout.opacity ?? 0.45) * 100)}%)`;
@@ -883,13 +1064,19 @@ export class VisionStage {
     ctx.fillStyle = COLOR.bg;
     ctx.fillRect(0, 0, w, h);
 
-    if (!this.primaryFrame?.bitmap) {
+    if (!this._displayFrame()?.bitmap) {
       ctx.restore();
       return;
     }
 
-    const mode = this.store.layout.mode;
+    const mode = this._stageMode();
     const img = this.store.activeImage();
+    const stepSplit = this._stepSplit();
+    if (this.stepFrame && !stepSplit) {
+      this._paintSingleSurface(ctx, this.stepFrame.bitmap, this.camera, 0, this._stepMatchesOriginal() ? img?.id : null, true, true);
+      ctx.restore();
+      return;
+    }
 
     if (mode === 'SPLIT') {
       const lbox = this._paneBox('left');
@@ -911,17 +1098,24 @@ export class VisionStage {
       ctx.beginPath();
       ctx.rect(rbox.x, rbox.y, rbox.w, rbox.h);
       ctx.clip();
-      if (this.rightFrame?.bitmap) {
+      if (stepSplit) {
+        this._paintSingleSurface(ctx, this.stepFrame.bitmap, this._stepCamera(), rbox.x,
+          this._stepMatchesOriginal() ? img?.id : null, false, true);
+      } else if (this.rightFrame?.bitmap) {
         const rCam = this.store.layout.syncCameras ? this.camera : this.rightCamera;
         this._paintSingleSurface(ctx, this.rightFrame.bitmap, rCam, rbox.x, this.store.layout.rightImageId, false);
       }
       ctx.restore();
+      if (stepSplit) {
+        this._paintBadge(ctx, '原图', 10, 10, '#94a3b8');
+        this._paintBadge(ctx, '步骤渲染图', rbox.x + 10, 10, '#94a3b8');
+      }
     } else {
       // L0 base + L4 BLEND/CURTAIN + L3 + L2 + L1
       this._paintSingleSurface(ctx, this.primaryFrame.bitmap, this.camera, 0, img?.id, true);
 
       // PiP Loupe for micro-defects <= 48px
-      if (this.store.accessory?.kind === 'LOUPE') {
+      if (this.store.activeStepNodeId == null && this.store.accessory?.kind === 'LOUPE') {
         this._paintPipLoupe(ctx, w, h, this.store.accessory);
       }
     }
@@ -929,7 +1123,7 @@ export class VisionStage {
     ctx.restore();
   }
 
-  _paintSingleSurface(ctx, bitmap, cam, offsetX, imageId, isPrimary) {
+  _paintSingleSurface(ctx, bitmap, cam, offsetX, imageId, isPrimary, stepRaster = false) {
     ctx.imageSmoothingEnabled = cam.scale < 4;
     const dx = offsetX + cam.x;
     const dy = cam.y;
@@ -940,7 +1134,7 @@ export class VisionStage {
     ctx.drawImage(bitmap, dx, dy, dw, dh);
 
     // L4: Derived Raster (BLEND or CURTAIN)
-    if (isPrimary && this.store.layerVisibility.L4 && this.rasterBitmap) {
+    if (isPrimary && this.store.activeStepNodeId == null && this.store.layerVisibility.L4 && this.rasterBitmap) {
       if (this.store.layout.mode === 'BLEND') {
         ctx.save();
         ctx.globalAlpha = this.store.layout.opacity ?? 0.45;
@@ -967,15 +1161,15 @@ export class VisionStage {
     if (!imageId) return;
 
     // L3: Deterministic Algorithm vector_overlay
-    if (this.store.layerVisibility.L3) {
-      const algo = this.store.getAlgorithmOverlayForImage(imageId);
+    if (!stepRaster && this.store.layerVisibility.L3) {
+      const algo = this.store.getAlgorithmOverlayForImage(imageId, this.store.activeStepNodeId);
       if (algo?.overlay) {
         this._paintAlgorithmOverlay(ctx, algo.overlay, cam, offsetX);
       }
     }
 
     // L2: Agent Turn Overlays (with 100% active / 20% prev ghost / archived)
-    if (this.store.layerVisibility.L2) {
+    if (!stepRaster && this.store.layerVisibility.L2) {
       const turns = this.store.getVisibleAgentTurns(imageId);
       for (const {turn, visibility} of turns) {
         if (visibility.opacity <= 0) continue;
@@ -1103,13 +1297,62 @@ export class VisionStage {
     ctx.restore();
   }
 
+  _paintBadge(ctx, label, x, y, color) {
+    ctx.save();
+    ctx.font = '11px "SF Mono", Menlo, monospace';
+    ctx.textBaseline = 'top';
+    ctx.fillStyle = '#0d0f13';
+    ctx.fillRect(x, y, ctx.measureText(label).width + 10, 17);
+    ctx.fillStyle = color;
+    ctx.fillText(label, x + 5, y + 3);
+    ctx.restore();
+  }
+
   _paintAlgorithmOverlay(ctx, overlay, cam, offsetX) {
-    const items = overlay.shapes || overlay.primitives || overlay.elements || [];
+    if (overlay.kind === 'structured') {
+      const badges = [];
+      for (const item of overlay.items) {
+        const points = item.points.map(({x, y}) => this.sourceToScreen(x, y, cam, offsetX));
+        const [first, ...rest] = points;
+        ctx.save();
+        ctx.strokeStyle = ctx.fillStyle = item.color;
+        ctx.lineWidth = item.lineWidth;
+        if (item.isSupport || !rest.length) {
+          ctx.globalAlpha = item.isSupport ? 0.35 : 1;
+          ctx.beginPath();
+          for (const point of points) ctx.rect(point.x - 0.75, point.y - 0.75, 1.5, 1.5);
+          ctx.fill();
+        } else {
+          if (item.dashed) ctx.setLineDash([5, 4]);
+          ctx.beginPath();
+          ctx.moveTo(first.x, first.y);
+          for (const point of rest) ctx.lineTo(point.x, point.y);
+          if (item.closed) ctx.closePath();
+          ctx.stroke();
+        }
+        ctx.restore();
+        if (item.badge) {
+          const top = points.reduce((best, point) => point.y < best.y ? point : best, first);
+          badges.push({...top, label: item.badge, color: item.color});
+        }
+      }
+      for (const {x, y, label, color} of badges) this._paintBadge(ctx, label, x, Math.max(2, y - 19), color);
+      return;
+    }
+    const items = overlay.shapes || overlay.primitives || overlay.elements || [
+      ...(overlay.rects || []).map(item => ({...item, type: 'rect'})),
+      ...(overlay.polygons || []).map(item => ({...item, type: item.closed === false ? 'polyline' : 'polygon'})),
+      ...(overlay.lines || []).map(item => ({...item, type: 'line'})),
+      ...(overlay.circles || []).map(item => ({...item, type: 'circle'})),
+      ...(overlay.points || []).map(item => ({...item, type: 'point'})),
+      ...(overlay.labels || []).map(item => ({...item, type: 'label'})),
+    ];
     for (const item of items) {
       const color = item.color || (item.status === 'NG' || item.status === 'FAIL' ? COLOR.l3Fail : COLOR.l3Pass);
       ctx.save();
       ctx.strokeStyle = color;
-      ctx.lineWidth = 1.25;
+      ctx.lineWidth = item.strokeWidth || 1.25;
+      if (item.dashed) ctx.setLineDash([5, 4]);
       if (item.type === 'rect' || item.kind === 'rect') {
         const x = item.x ?? item.min?.x ?? 0;
         const y = item.y ?? item.min?.y ?? 0;
@@ -1117,6 +1360,7 @@ export class VisionStage {
         const h = item.height ?? ((item.max?.y ?? 0) - y);
         const p0 = this.sourceToScreen(x, y, cam, offsetX);
         ctx.strokeRect(p0.x, p0.y, w * cam.scale, h * cam.scale);
+        if (item.label) this._paintBadge(ctx, item.label, p0.x, Math.max(2, p0.y - 19), color);
       } else if ((item.type === 'polyline' || item.type === 'polygon' || item.type === 'contour') && Array.isArray(item.points)) {
         ctx.beginPath();
         item.points.forEach((pt, i) => {
@@ -1135,6 +1379,20 @@ export class VisionStage {
         ctx.moveTo(p0.x, p0.y);
         ctx.lineTo(p1.x, p1.y);
         ctx.stroke();
+      }
+      if (item.type === 'circle' || item.type === 'point') {
+        const p = this.sourceToScreen(item.cx ?? item.x, item.cy ?? item.y, cam, offsetX);
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, (item.r || 3) * cam.scale, 0, 2 * Math.PI);
+        if (item.type === 'point') {
+          ctx.fillStyle = color;
+          ctx.fill();
+        } else {
+          ctx.stroke();
+        }
+      } else if (item.type === 'label' && item.text) {
+        const p = this.sourceToScreen(item.x, item.y, cam, offsetX);
+        this._paintBadge(ctx, item.text, p.x, p.y, color);
       }
       ctx.restore();
     }
@@ -1173,6 +1431,7 @@ export class VisionStage {
   }
 
   destroy() {
+    this.mediaRevision++;
     this._resizeObserver?.disconnect();
   }
 }

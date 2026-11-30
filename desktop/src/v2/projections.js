@@ -3,7 +3,6 @@ import {createInspectionRecords} from '../inspection-records.js';
 import {projectSchemeStatus} from '../purpose-project-status.js';
 import {buildCurrentSchemeFlow} from '../current-scheme-flow.js';
 import {understandingState, understandingEntries} from '../project-understanding.js';
-import {readDatasetExecution} from '../workpiece-runner.js';
 import {formatQuoteToken} from './visual-ref-protocol.js';
 import {layoutFlowchart, mountFlowchart} from './tui-flowchart.js';
 
@@ -115,6 +114,7 @@ export class ProjectionHost {
     this.selection = new Map();
     this.matrixFilter = 'all';
     this.store.addEventListener('projection-changed', event => {
+      if (event.detail?.projection === 'matrix' && event.detail.filter) this.matrixFilter = 'all';
       this._closeNodePreview();
       this.render(event.detail?.filter);
       this.focus();
@@ -303,7 +303,19 @@ export class ProjectionHost {
       return {
         id, alias: node.id, label, title, glyph, tone, duration, hit,
         select: () => { this.focus(); this._select(index); },
-        enter: () => this._inspectNode(node, inspectLabel, unit, sourceIds),
+        enter: () => {
+          if (declared.has(id) && !node.boundary) {
+            this.store.setActiveStep(id);
+            this._returnToStage();
+          } else if (node.kind === 'source') {
+            const selected = this.store.activeImage()?.id;
+            if (node.imageIds?.length && !node.imageIds.includes(selected)) this.store.selectImage(node.imageIds[0]);
+            this.store.setActiveStep(null);
+            this._returnToStage();
+          } else {
+            this._inspectNode(node, inspectLabel, unit, sourceIds);
+          }
+        },
         quote: formatQuoteToken({kind: 'node', id}),
         detail: () => {
           const ports = (direction, slots, key) => {
@@ -434,15 +446,28 @@ export class ProjectionHost {
 
   _renderMatrix() {
     const {project} = this.store;
-    const limit = 200;
-    const status = projectSchemeStatus(project, {limit});
-    const execution = status.dataset?.execution;
-    const rows = [...(status.dataset?.rows || [])];
-    for (let offset = limit; offset < (execution?.unitCount || 0); offset += limit) {
-      rows.push(...readDatasetExecution(project, execution.id, {offset, limit}).units);
+    const summary = this.store.getDatasetSummary();
+    const executions = project.data.datasetExecutions || [];
+    const execution = executions.find(item => item.id === summary.executionId);
+    const rows = [...(execution?.units || [])];
+    if (!execution) {
+      for (const {imageId} of project.data.purposeAcceptance?.judgement?.images || []) {
+        const verdict = this.store.getImageVerdict(imageId);
+        if (verdict) rows.push({imageId, categoryId: verdict.categoryId, regression: verdict.regressionStatus});
+      }
+    }
+    const represented = new Set(rows.flatMap(row => row.imageIds || [row.imageId]));
+    for (const entry of executions.slice().reverse()) {
+      if (entry.inspectionScope !== 'current' || entry === execution) continue;
+      for (const row of entry.units || []) {
+        const ids = row.imageIds || [row.imageId];
+        if (ids.some(id => represented.has(id))) continue;
+        rows.push(row);
+        for (const id of ids) represented.add(id);
+      }
     }
     const images = new Map((project.data.images || []).map(image => [image.id, image]));
-    const categories = new Map((project.purposeScheme?.classificationSpec?.categories || []).map(category => [category.id, category.label || category.id]));
+    const categories = new Map((project.purposeScheme?.classificationSpec?.categories || []).map(category => [category.id, category.title || category.label || category.id]));
     const records = rows.map((row, index) => {
       const imageId = row.imageId || row.imageIds?.[0];
       const image = images.get(imageId);
@@ -463,10 +488,8 @@ export class ProjectionHost {
       this.render();
       this.focus();
     };
-    const faults = execution?.counts?.execution?.FAULT ?? records.filter(record => record.outcome === 'FAULT').length;
-    const processed = execution?.processed ?? rows.length;
-    const total = execution?.total ?? images.size;
-    this.titleEl.textContent = `MATRIX  ${processed}/${total}  │  MATCH ${status.regression?.passed ?? 0} · MISMATCH ${status.regression?.failed ?? 0} · FAULT ${faults}  │  FILTER: [${filters[filterIndex][1]}]${status.dataset?.status === 'STALE' ? '  │  STALE' : ''}`;
+    const {processed, total, matched, mismatched, faults} = summary;
+    this.titleEl.textContent = `MATRIX  ${processed}/${total}  │  MATCH ${matched} · MISMATCH ${mismatched} · FAULT ${faults}  │  FILTER: [${filters[filterIndex][1]}]`;
     this._keys([
       ['Enter', '跳转', () => this.rows[this.active]?.enter?.()],
       ['q', '引用到终端', () => this._quote(this.rows[this.active]?.quote)],
@@ -497,7 +520,7 @@ export class ProjectionHost {
       const result = cell(outcome);
       result.dataset.tone = tone;
       this._row(matrix, {
-        id,
+        id, alias: imageId,
         className: 'v2-tui-matrix-row',
         cells: [cell(String(index + 1), 'v2-tui-muted'), cell(name), cell(categoryIds.map(id => categories.get(id) || id).join('、') || '—'), result],
         enter: imageId && (() => {

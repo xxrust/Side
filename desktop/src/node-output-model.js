@@ -81,3 +81,10 @@ export function outputImageReference(model,artifact){
  if(!dataURL)throw Error('本次图像仍在载入，不能引用旧图');
  return {label:artifactDisplayName(artifact),kind:'stage',dataURL,width:artifact.width,height:artifact.height,source:{kind:'algorithm-output',runId:model.run.runId,artifactId:artifact.id,artifactSha256:artifact.sha256,codeSha256:model.run.codeSha256,schemeNodeId:model.schemeNodeId,unitId:model.unitId,executionId:model.executionId,coordinateSpace:'algorithm-output-pixels',sourceBindings:model.run.sourceBinding}};
 }
+
+export function extractVectorOverlay(run){
+ if(!run||typeof run!=='object')return null;
+ if(run.result?.vector_overlay&&typeof run.result.vector_overlay==='object')return run.result.vector_overlay;
+ const art=(run.artifacts||[]).find(a=>a?.type==='json'&&(a.id==='vector_overlay'||a.data?.schema==='agentcv-vector-overlay-1'));
+ return art?.data&&typeof art.data==='object'?art.data:null;
+}

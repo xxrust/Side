@@ -1,18 +1,13 @@
 import {artifactDisplayPreview} from './display-preview.js';
 import {discussReference,mountInputPane,mountWorkspaceHistory} from './focused-workspace.js';
-import {resolveNodeOutput,outputImageReference} from './node-output-model.js';
+import {resolveNodeOutput,outputImageReference,extractVectorOverlay} from './node-output-model.js';
 import {artifactDisplayName} from './artifact-presentation.js';
 import {iconButton} from './ui-icons.js';
 import {ImageRenderer} from './image-renderer.js';
 import './node-output-view.css';
+export {extractVectorOverlay} from './node-output-model.js';
 const el=(tag,text,cls)=>{const n=document.createElement(tag);if(text!==undefined)n.textContent=text;if(cls)n.className=cls;return n;};
 const labels={READY:'本件输出',RUNNING:'正在执行',RESTORE_REQUIRED:'正在载回本件记录',WAITING:'等待本件输出',DECLARED:'尚未执行',PENDING:'等待执行',SKIPPED:'本件已跳过',NOT_FOUND:'未找到目标',FAULT:'执行故障',STALE:'结果已过期'};
-export function extractVectorOverlay(run){
- if(!run||typeof run!=='object')return null;
- if(run.result?.vector_overlay&&typeof run.result.vector_overlay==='object')return run.result.vector_overlay;
- const art=(run.artifacts||[]).find(a=>a?.type==='json'&&(a.id==='vector_overlay'||a.data?.schema==='agentcv-vector-overlay-1'));
- return art?.data&&typeof art.data==='object'?art.data:null;
-}
 export class NodeOutputView{
  constructor(owner){this.owner=owner;this.data=owner.project.data;this.mode='output';this.schemeNodeId=null;this.page=0;this.signature=null;this.lastPixelFrame=null;this.syncCamera=true;}
  target(){const v=this.owner,run=v.project.data.algorithmRuns?.find(r=>r.runId===v.board()?.programBinding?.runId);return this.schemeNodeId||run?.schemeNodeId||this.owner.project.purposeScheme?.operatorGraph?.nodes?.at(-1)?.id||null;}

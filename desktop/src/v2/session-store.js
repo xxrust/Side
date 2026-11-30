@@ -5,7 +5,7 @@
  * presentation routing, and `/command` + MCP tool execution — completely independent of DOM.
  */
 
-import {invoke, isTauri} from '@tauri-apps/api/core';
+import {Channel, invoke, isTauri} from '@tauri-apps/api/core';
 import {listen} from '@tauri-apps/api/event';
 import {Workspace} from '../workspace.js';
 import {decode, decodeBytes} from '../image.js';
@@ -13,8 +13,14 @@ import {compactProjectForSave} from '../project-serialization.js';
 import {projectSchemeStatus} from '../purpose-project-status.js';
 import {understandingState, understandingEntries} from '../project-understanding.js';
 import {auditSchemeUnderstanding} from '../semantic-scheme.js';
-import {runDatasetScheme, runPurposeScheme} from '../algorithm-workspace.js';
-import {extractVectorOverlay} from '../node-output-view.js';
+import {adaptNativePipelineResponse, runDatasetScheme, runPurposeScheme} from '../algorithm-workspace.js';
+import {isWorkpiecePlan} from '../workpiece-plan.js';
+import {createInspectionRecords} from '../inspection-records.js';
+import {installProjectResources} from '../project-resources.js';
+import {DEFAULT_BATCH_ARTIFACT_RETENTION} from '../artifact-retention.js';
+import {workpieceArtifactPixel} from '../workpiece-live-state.js';
+import {purposeNodeTitle} from '../purpose-node-presentation.js';
+import {extractVectorOverlay} from '../node-output-model.js';
 import {createNativeSessionExecutor} from '../native-session-bridge.js';
 import {
   decidePresentation,
@@ -29,6 +35,86 @@ import {
   planLazyPixelPayload,
   parsePromptReferences,
 } from './visual-ref-protocol.js';
+import {layoutFlowchart} from './tui-flowchart.js';
+
+const preferredStepArtifacts = [
+  'overlay', 'unweld_overlay', 'shared_overlay', 'model_view', 'search_view',
+  'edge_view', 'details', 'decision_trials', 'unweld_output', 'shared_gray',
+];
+
+const runMatchesImage = (run, imageId) => run.workpieceUnit?.imageIds?.includes(imageId) ||
+  run.sourceBinding?.images?.some(image => image.imageId === imageId) ||
+  run.sourceBinding?.imageId === imageId || run.imageId === imageId;
+const unitMatchesImage = (unit, imageId) => unit.imageIds?.includes(imageId) || unit.imageId === imageId;
+const categoryOf = record => record.result || record.classification || record;
+const nodeWithNoRun = state => ['SKIPPED', 'PENDING', 'DECLARED'].includes(state?.status);
+const regressionOf = record => record.regression?.status || record.regressionStatus ||
+  (typeof record.regression === 'string' ? record.regression : null);
+const contourObjects = run => (run?.structuredLayers || []).flatMap(layer => layer.objects || []);
+const isModel = item => item.id.endsWith('-model') && item.points.length >= 20;
+
+function structuredOverlay(run) {
+  const objects = contourObjects(run).map(({id = '', label = '', geometry}) => ({
+    id, label, points: (geometry?.points || []).map(point => {
+      const [x, y] = Array.isArray(point) ? point : [point?.x, point?.y];
+      return {x, y};
+    }).filter(({x, y}) => Number.isFinite(x) && Number.isFinite(y)),
+    group: id.startsWith('lid') ? 'lid' : id.startsWith('pkg') ? 'pkg' : 'other',
+  })).filter(item => item.points.length);
+  const models = new Set(objects.filter(isModel).map(item => item.group));
+  const edgeBadges = new Set();
+  const items = objects.map(item => {
+    const {id, label, points, group} = item;
+    const isSupport = id.endsWith('-support') || label.includes('像素支持');
+    const closed = !isSupport && isModel(item);
+    let badge = null;
+    if (closed) {
+      badge = {lid: 'lid 盖板', pkg: 'pkg 底座'}[group] || label;
+    } else if (!isSupport && points.length === 2 && group !== 'other' && !models.has(group) && !edgeBadges.has(group)) {
+      badge = group;
+      edgeBadges.add(group);
+    }
+    return {...item, color: {lid: '#38bdf8', pkg: '#34d399', other: '#f59e0b'}[group],
+      isSupport, closed, dashed: /estimated|推估/i.test(label), lineWidth: closed ? 2 : 1.25, badge};
+  });
+  return items.length ? {kind: 'structured', items} : null;
+}
+
+function legacyVerdictRecord(acceptance, imageId) {
+  const judgement = acceptance?.judgement?.images?.find(image => image.imageId === imageId);
+  if (!judgement) return null;
+  const cases = (acceptance.cases || []).filter(row => row.imageId === imageId);
+  return {
+    imageId,
+    categoryId: {OK: '正常', NG: '不良', UNKNOWN: '无法判定'}[judgement.classification],
+    quality: {OK: 'good', NG: 'bad'}[judgement.classification],
+    regression: cases.some(row => row.status === 'FAIL') ? 'MISMATCH'
+      : cases.some(row => row.status === 'PASS') ? 'MATCH' : 'UNLABELLED',
+    expected: cases.map(row => row.expected).filter(value => value != null),
+    reasons: cases.map(row => row.reason).filter(Boolean),
+  };
+}
+
+function stepSummary(run, objects) {
+  if (!run) return '';
+  const result = run.result || {};
+  const parts = [];
+  if (result.bbox?.length === 4) parts.push(`定位框 ${result.bbox[2]}×${result.bbox[3]} px`);
+  if (objects.length) {
+    const lidPkg = objects.some(item => /^(lid|pkg)/.test(item.id));
+    if (lidPkg) parts.push('lid·pkg 定位');
+    parts.push(`${objects.length} 项轮廓`);
+  }
+  if (Number.isFinite(result.brightFrac)) parts.push(`焊缝亮带 ${(result.brightFrac * 100).toFixed(1)}%`);
+  if (Number.isFinite(result.bandMean)) parts.push(`均值 ${result.bandMean.toFixed(1)}`);
+  const checks = Array.isArray(result.boundaryChecks) ? result.boundaryChecks : [];
+  if (checks.some(check => check.status === 'FAIL')) parts.push('边界 FAIL');
+  else if (checks.length && checks.every(check => check.status === 'PASS')) parts.push('边界 PASS');
+  const status = result.status || (run.status !== 'SUCCEEDED' ? run.status : null);
+  if (status) parts.push(({FAULT: '执行故障', FAILED: '执行失败', TIMEOUT: '执行超时', UNVERIFIED: '待验证', UNKNOWN: '无法判定'})[status] || status);
+  if (Number.isFinite(run.durationMs)) parts.push(`${run.durationMs.toFixed(1)} ms`);
+  return parts.join(' · ');
+}
 
 function uid() {
   return globalThis.crypto?.randomUUID?.() || `id-${Date.now()}-${Math.random().toString(16).slice(2, 10)}`;
@@ -181,7 +267,17 @@ export class SessionStore extends EventTarget {
 
     // Decoded image cache (imageId -> HTMLImageElement / ImageBitmap)
     this.decodedCache = new Map();
+    this._resetInspection();
     this._wireWorkspaceStorage();
+  }
+
+  _resetInspection() {
+    this.activeStepNodeId = null;
+    this.activeStepArtifactId = null;
+    this.stepCompareOriginal = false;
+    this.liveWorkpieceResults = new Map();
+    this.archivedStep = null;
+    this.runProgress = null;
   }
 
   _wireWorkspaceStorage() {
@@ -294,6 +390,7 @@ export class SessionStore extends EventTarget {
     if (!img) return null;
     if (this.project.data.activeId !== img.id) {
       this.project.data.activeId = img.id;
+      this.activeStepArtifactId = null;
       if (fromUser) {
         this.navEpoch++;
         if (this.layout.mode === 'SPLIT' || this.layout.mode === 'CURTAIN' || this.layout.mode === 'BLEND') {
@@ -396,20 +493,170 @@ export class SessionStore extends EventTarget {
     return true;
   }
 
-  /**
-   * L3 Deterministic Algorithm Vector Overlay for active image.
-   */
-  getAlgorithmOverlayForImage(imageId) {
-    const runs = this.project.data?.algorithmRuns || [];
-    for (let i = runs.length - 1; i >= 0; i--) {
-      const r = runs[i];
-      const matchesImg =
-        r.workpieceUnit?.imageIds?.includes(imageId) ||
-        r.sourceBinding?.imageId === imageId ||
-        r.imageId === imageId;
-      if (!matchesImg) continue;
-      const ov = extractVectorOverlay(r);
-      if (ov) return {runId: r.runId, nodeId: r.schemeNodeId, overlay: ov, status: r.status};
+  setActiveStep(nodeId, artifactId = null) {
+    this.activeStepNodeId = nodeId;
+    this.activeStepArtifactId = artifactId;
+    if (nodeId == null) this.stepCompareOriginal = false;
+    this.emitChange('step-changed', {nodeId, artifactId});
+  }
+
+  setStepArtifact(artifactId) {
+    this.setActiveStep(this.activeStepNodeId, artifactId);
+  }
+
+  toggleStepCompare(force) {
+    this.stepCompareOriginal = this.activeStepNodeId != null && (force ?? !this.stepCompareOriginal);
+    this.emitChange('step-changed', {compareOriginal: this.stepCompareOriginal});
+  }
+
+  getSchemeSteps() {
+    const scheme = this.project.purposeScheme;
+    const nodes = (scheme?.operatorGraph?.nodes || []).map(node => ({...node, kind: node.kind || 'procedure'}));
+    const {items} = layoutFlowchart(nodes, scheme?.operatorGraph?.edges || []);
+    const numbers = new Map(items.map(({node, number}) => [node.id, number]));
+    return nodes.map(node => {
+      const title = purposeNodeTitle(scheme, node);
+      const number = numbers.get(node.id);
+      const chars = [...title.replace(/^(共用图像|动态)/u, '').replace(/主工件定位$/u, '定位').replace(/包含分析$/u, '').replace(/未焊检测$/u, '检测')];
+      const short = chars.length > 12 ? chars.slice(0, 11).join('') + '…' : chars.join('');
+      return {id: node.id, title, shortTitle: number ? `${number} ${short}` : short, kind: node.kind};
+    });
+  }
+
+  getDatasetSummary() {
+    const entries = this.project.data.datasetExecutions || [];
+    const entry = entries.findLast(run => run.inspectionScope !== 'current') || entries.at(-1);
+    const status = entry && !entry.counts?.regression ? projectSchemeStatus(this.project, {limit: 1}) : null;
+    const legacy = !entry && this.project.data.purposeAcceptance;
+    const units = entry?.units || legacy?.judgement?.images?.map(({imageId}) => legacyVerdictRecord(legacy, imageId)) || [];
+    const regression = entry?.counts?.regression;
+    const selectedStatus = status?.dataset?.execution?.id === entry?.id ? status?.regression : null;
+    return {
+      processed: entry?.processed ?? units.length,
+      total: entry?.total ?? this.project.data.images?.length ?? 0,
+      matched: regression?.matched ?? selectedStatus?.passed ?? units.filter(unit => regressionOf(unit) === 'MATCH').length,
+      mismatched: regression?.mismatched ?? selectedStatus?.failed ?? units.filter(unit => regressionOf(unit) === 'MISMATCH').length,
+      faults: entry?.counts?.execution?.FAULT ?? units.filter(unit => (unit.execution?.status || unit.execution) === 'FAULT' || unit.finalExit === 'FAULT').length,
+      executionId: entry?.id ?? null,
+      hasExecution: Boolean(entry || legacy),
+    };
+  }
+
+  _savedImageExecution(imageId) {
+    return (this.project.data.datasetExecutions || []).findLast(entry =>
+      entry.units?.some(unit => unitMatchesImage(unit, imageId)));
+  }
+
+  _savedImageUnit(imageId) {
+    return this._savedImageExecution(imageId)?.units.findLast(unit => unitMatchesImage(unit, imageId));
+  }
+
+  async loadArchivedStep(imageId, nodeId) {
+    if (nodeId == null || !isTauri() || this.liveWorkpieceResults.has(imageId)) return;
+    const project = this.project;
+    const epoch = project.epoch;
+    const execution = this._savedImageExecution(imageId);
+    const unit = execution?.units.findLast(item => unitMatchesImage(item, imageId));
+    const reference = unit?.recordRef;
+    if (!reference || nodeWithNoRun(unit.nodeStates?.find(item => item.nodeId === nodeId))) return;
+    if (this.archivedStep?.unit === unit && this.archivedStep.nodeId === nodeId) return;
+
+    const records = createInspectionRecords(invoke);
+    const saved = await records.read(reference);
+    if (saved.executionId !== execution.id || saved.record?.unitId !== unit.unitId ||
+        !unitMatchesImage(saved.record, imageId)) return;
+    const run = saved.runs?.find(item => item.schemeNodeId === nodeId && unit.runIds?.includes(item.runId));
+    if (run) {
+      run.artifacts = await Promise.all((run.artifacts || []).map(async artifact => {
+        if (artifact.type !== 'image' || artifact.pixelRetention === 'metadata-only' || artifact.dataURL || artifact.dataUrl) return artifact;
+        const loaded = await records.artifact({...reference, runId: run.runId, artifactId: artifact.id}).catch(() => null);
+        const dataURL = loaded?.dataURL || loaded?.dataUrl;
+        return dataURL ? {...artifact, dataURL} : artifact;
+      }));
+    }
+    if (this.project === project && project.epoch === epoch && this.activeImage()?.id === imageId &&
+        this.activeStepNodeId === nodeId && this._savedImageUnit(imageId) === unit && !this.liveWorkpieceResults.has(imageId)) {
+      this.archivedStep = {imageId, unit, nodeId, record: saved.record, run};
+    }
+  }
+
+  getImageVerdict(imageId) {
+    const record = this.liveWorkpieceResults.get(imageId)?.record || this._savedImageUnit(imageId) ||
+      legacyVerdictRecord(this.project.data.purposeAcceptance, imageId);
+    if (!record) return null;
+    const result = categoryOf(record);
+    const categoryId = result.categoryId || record.categoryId || (typeof result === 'string' ? result : null);
+    const category = this.project.purposeScheme?.classificationSpec?.categories?.find(item => item.id === categoryId);
+    const executionStatus = record.execution?.status || record.execution || (record.finalExit === 'FAULT' ? 'FAULT' : null);
+    const categoryTitle = category?.title || category?.label || categoryId || '待判定';
+    return {
+      categoryId,
+      categoryTitle: executionStatus === 'FAULT' ? '执行故障' : categoryTitle,
+      quality: result.quality || record.quality || category?.quality || 'undetermined',
+      regressionStatus: regressionOf(record) || 'UNLABELLED',
+      expected: record.regression?.expected ?? record.expectedClassification ?? record.expected ?? null,
+      reasons: result.reasons || record.reasons || result.faults ||
+        [result.reason, record.regression?.reason || record.regressionReason].filter(Boolean),
+      nodeStates: record.nodeStates || [],
+      executionStatus,
+    };
+  }
+
+  _imageRuns(imageId) {
+    const live = this.liveWorkpieceResults.get(imageId)?.runs || [];
+    const archived = this.archivedStep?.imageId === imageId && this.archivedStep.unit === this._savedImageUnit(imageId)
+      ? this.archivedStep.run : null;
+    return [
+      [...live].reverse(),
+      [...(archived ? [archived] : []), ...(this.project.data.algorithmRuns || []).filter(run => runMatchesImage(run, imageId)).reverse()],
+    ];
+  }
+
+  getStepViewForImage(imageId, nodeId) {
+    if (nodeId == null) return null;
+    const live = this.liveWorkpieceResults.get(imageId);
+    const saved = this._savedImageUnit(imageId);
+    const record = live?.record || (this.archivedStep?.imageId === imageId && this.archivedStep.unit === saved ? this.archivedStep.record : saved);
+    const nodeState = record?.nodeStates?.find(item => item.nodeId === nodeId);
+    const run = nodeWithNoRun(nodeState) ? null : this._imageRuns(imageId).flat().find(item => item.schemeNodeId === nodeId);
+    if (!run && !nodeState) return null;
+    const artifacts = [];
+    const metadataOnlyArtifactNames = [];
+    const cached = live?.artifactsByRun?.get(run?.runId) || [];
+    for (const artifact of run?.artifacts || []) {
+      if (artifact.type !== 'image') continue;
+      const url = artifact.dataURL || artifact.dataUrl || cached.find(item => item.id === artifact.id)?.dataURL ||
+        workpieceArtifactPixel(this.project, run.workpieceUnit?.id || record?.unitId, run.runId, artifact.id);
+      if (typeof url === 'string' && /^(?:data:image\/|https?:\/\/|agentcv-memory:\/\/|asset:\/\/|blob:)/i.test(url)) {
+        artifacts.push({...artifact, dataURL: url});
+      } else {
+        metadataOnlyArtifactNames.push(artifact.label || artifact.name || artifact.id);
+      }
+    }
+    const preferredArtifact = preferredStepArtifacts.map(id => artifacts.find(item => item.id === id)).find(Boolean) || artifacts[0] || null;
+    const objects = contourObjects(run);
+    return {
+      run, nodeState, artifacts, metadataOnlyArtifactNames, preferredArtifact,
+      structuredLayersCount: run?.structuredLayers?.length || 0,
+      summary: stepSummary(run, objects),
+    };
+  }
+
+  getAlgorithmOverlayForImage(imageId, nodeId = null) {
+    const record = this.liveWorkpieceResults.get(imageId)?.record || this._savedImageUnit(imageId);
+    const unavailable = new Set(record?.nodeStates?.filter(nodeWithNoRun).map(item => item.nodeId));
+    for (const source of this._imageRuns(imageId)) {
+      const runs = source.filter(run => (nodeId == null || run.schemeNodeId === nodeId) && !unavailable.has(run.schemeNodeId));
+      for (const run of runs) {
+        const overlay = extractVectorOverlay(run) || structuredOverlay(run);
+        if (overlay) return {runId: run.runId, nodeId: run.schemeNodeId, overlay, status: run.status};
+      }
+      const run = runs.find(item => Array.isArray(item.result?.bbox) && item.result.bbox.length === 4 && item.result.bbox.every(Number.isFinite));
+      if (run) {
+        const [x, y, width, height] = run.result.bbox;
+        const shapes = [{type: 'rect', x, y, width, height, label: '工件定位框', color: '#34d399'}];
+        return {runId: run.runId, nodeId: run.schemeNodeId, overlay: {kind: 'rect', shapes}, status: run.status};
+      }
     }
     return null;
   }
@@ -633,6 +880,7 @@ export class SessionStore extends EventTarget {
     }
     this.projectTitle = data.name || (this.projectPath ? this.projectPath.split('/').filter(Boolean).pop().replace(/\.agentcv$/, '') : '已载入项目');
     this.decodedCache.clear();
+    this._resetInspection();
     this.humanMarks.clear();
     this.agentTurns.clear();
     this.activeTurnByImage.clear();
@@ -656,6 +904,7 @@ export class SessionStore extends EventTarget {
     this.projectPath = null;
     this.projectTitle = name;
     this.decodedCache.clear();
+    this._resetInspection();
     this.humanMarks.clear();
     this.agentTurns.clear();
     this.activeTurnByImage.clear();
@@ -714,34 +963,101 @@ export class SessionStore extends EventTarget {
     return {ok: true, path: savedPath, text: `项目已保存至 ${savedPath}`};
   }
 
-  async runInspection(scope = 'current') {
+  async runInspection(scope = 'current', {focusNodeId} = {}) {
+    if (!isTauri()) return {ok: false, text: '浏览器预览模式无法执行 Python/Rust 实算，请在桌面版 AgentCV.app 中运行'};
     if (this.busy) return {ok: false, text: '当前已有检测任务正在运行'};
-    if (!this.project.purposeScheme?.operatorGraph?.nodes?.length) {
+    const project = this.project;
+    const epoch = project.epoch;
+    const scheme = project.purposeScheme;
+    const batch = scope === 'dataset';
+    const img = batch ? null : this.activeImage();
+    if (!batch && !img) return {ok: false, text: '请先选择一张图像'};
+    if (!scheme?.operatorGraph?.nodes?.length) {
       return {ok: false, text: '当前项目尚无已编译方案节点，请在终端让 Agent 建立方案'};
     }
+    const isCurrentProject = () => this.project === project && project.epoch === epoch;
+    const started = performance.now();
     this.busy = true;
+    this.runScope = scope;
     this.emitChange('busy', {busy: true, scope});
     try {
-      const executor = isTauri() ? createNativeSessionExecutor(invoke) : null;
-      if (scope === 'dataset') {
-        const res = await runDatasetScheme(this.project, {executor});
-        this.emitChange('run-completed', {scope, result: res});
-        const status = projectSchemeStatus(this.project);
-        return {
-          ok: true,
-          scope,
-          summary: status.label,
-          text: `全图集实算完成：${status.dataset?.execution?.processed || 0}/${status.dataset?.execution?.total || 0}，相符 ${status.regression?.passed || 0} · 不符 ${status.regression?.failed || 0}`,
-        };
+      await installProjectResources(project, invoke);
+      if (!isCurrentProject()) return {ok: false, text: '项目已切换'};
+      const execute = async request => {
+        if (request.nativePipeline) {
+          const {image: [image], plan} = request.nativePipeline;
+          const response = await invoke('execute_native_pipeline', {request: {
+            image, plan,
+            planFingerprint: request.runtimePlan?.fingerprint || 'native-plan',
+            pixelFingerprint: image.sourceSha256,
+            inputIdentity: request.sourceBinding?.images?.[0] || {imageId: image.id},
+          }});
+          return adaptNativePipelineResponse(response, request);
+        }
+        return invoke('execute_cv_algorithm', {request});
+      };
+      const executeSession = createNativeSessionExecutor({invoke, Channel, project, deferProcedureTrace: batch});
+      const result = isWorkpiecePlan(scheme)
+        ? await runDatasetScheme(project, execute, {
+          ...(!batch && {units: [{id: img.id, imageIds: [img.id]}]}),
+          executeSession,
+          fileBackedInputs: true,
+          artifactMode: batch ? 'inspection' : 'inline',
+          artifactRetention: batch ? DEFAULT_BATCH_ARTIFACT_RETENTION : {...DEFAULT_BATCH_ARTIFACT_RETENTION, mode: 'all'},
+          onProgress: progress => {
+            if (!isCurrentProject()) return;
+            if (batch) {
+              this.runProgress = progress;
+              for (const imageId of progress.units?.at(-1)?.imageIds || []) {
+                this.liveWorkpieceResults.delete(imageId);
+              }
+            } else {
+              const entry = project.data.datasetExecutions.at(-1);
+              if (entry?.id === progress.id) entry.inspectionScope = 'current';
+            }
+            this.emitChange('run-progress', {scope, ...progress});
+          },
+        })
+        : await runPurposeScheme(project, execute);
+      if (!isCurrentProject()) return {ok: false, text: '项目已切换'};
+
+      let text;
+      if (batch) {
+        const {processed, total, matched, mismatched, faults} = this.getDatasetSummary();
+        const faultText = result.execution ? `故障 ${faults}`
+          : `节点故障 ${result.runs.filter(run => run.execution?.status === 'FAULT' || run.status !== 'SUCCEEDED').length}`;
+        text = `全图集实算完成：${processed}/${total} · 相符 ${matched} · 不符 ${mismatched} · ${faultText}`;
+      } else {
+        const runs = result.runs.filter(run => runMatchesImage(run, img.id));
+        const record = result.execution?.units.find(unit => unitMatchesImage(unit, img.id)) ||
+          legacyVerdictRecord(result.acceptance, img.id);
+        const unitId = record?.unitId || img.id;
+        const artifactsByRun = new Map(runs.map(run => [run.runId, (run.artifacts || []).flatMap(artifact => {
+          if (artifact.type !== 'image') return [];
+          const dataURL = artifact.dataURL || artifact.dataUrl || workpieceArtifactPixel(project, unitId, run.runId, artifact.id);
+          return dataURL ? [{...artifact, dataURL}] : [];
+        })]));
+        this.liveWorkpieceResults.set(img.id, {unitId, record, runs, artifactsByRun});
+
+        if (this.activeImage()?.id === img.id) {
+          const rendered = runs.filter(run => artifactsByRun.get(run.runId)?.length);
+          const overlay = rendered.findLast(run => artifactsByRun.get(run.runId).some(item => item.id === 'overlay'));
+          const nextStep = focusNodeId || this.activeStepNodeId || (overlay || rendered.at(-1))?.schemeNodeId;
+          if (nextStep && (focusNodeId || !this.activeStepNodeId)) this.setActiveStep(nextStep);
+        }
+        const verdict = this.getImageVerdict(img.id);
+        const elapsed = record?.timing?.totalMs ?? performance.now() - started;
+        text = `本图实算完成：${verdict?.categoryTitle || '无判定'} · ${elapsed.toFixed(1)} ms`;
       }
-      const img = this.activeImage();
-      const res = await runPurposeScheme(this.project, {
-        executor,
-        units: img ? [{id: uid(), imageIds: [img.id]}] : undefined,
-      });
-      this.emitChange('run-completed', {scope, result: res});
-      return {ok: true, scope, text: `单件实算完成：${img?.name || '当前工件'}`};
+      this.runProgress = null;
+      this.emitChange('run-completed', {scope, result});
+      return {ok: true, scope, text};
+    } catch (error) {
+      if (isCurrentProject()) this.emitChange('run-completed', {scope, error});
+      throw error;
     } finally {
+      this.runProgress = null;
+      this.runScope = null;
       this.busy = false;
       this.emitChange('busy', {busy: false, scope});
     }

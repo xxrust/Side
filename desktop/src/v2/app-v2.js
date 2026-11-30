@@ -7,7 +7,6 @@
 
 import {invoke, isTauri} from '@tauri-apps/api/core';
 import {listen} from '@tauri-apps/api/event';
-import {projectSchemeStatus} from '../purpose-project-status.js';
 import {SessionStore} from './session-store.js';
 import {VisionStage} from './vision-stage.js';
 import {GhosttyPane} from './ghostty-pane.js';
@@ -29,10 +28,32 @@ async function boot() {
   // ── 1. Ultra-thin 28px Hairline Header (Management by Exception: ZERO CRUD buttons) ──
   const header = el('header', 'v2-header');
   const crumbEl = el('div', 'v2-crumb');
-  const stepBtn = el('button', 'v2-step-pill', '无方案 · ⌘G');
-  stepBtn.type = 'button';
+  const leftBar = el('div', 'v2-head-left');
+  const actions = el('div', 'v2-head-actions');
+  const verdictBtn = el('button', 'v2-step-pill v2-verdict-pill');
+  const runCurrentBtn = el('button', 'v2-step-pill', '▶ 运行本图');
+  const runBatchBtn = el('button', 'v2-step-pill', '▶▶ 跑全图集');
+  const stepBtn = el('button', 'v2-step-pill', '流程图');
+  const resultsBtn = el('button', 'v2-step-pill', '结果矩阵');
+  for (const button of [verdictBtn, runCurrentBtn, runBatchBtn, stepBtn, resultsBtn]) button.type = 'button';
+  verdictBtn.onclick = () => store.setProjection('matrix', store.activeImage()?.id);
   stepBtn.title = '展开全屏方案流程图 (⌘G)';
   stepBtn.onclick = () => store.setProjection(store.projection === 'graph' ? 'stage' : 'graph');
+  resultsBtn.onclick = () => store.setProjection(store.projection === 'matrix' ? 'stage' : 'matrix');
+
+  async function runWithToast(scope, options) {
+    try {
+      const result = await store.runInspection(scope, options);
+      store.emitChange('toast', {level: result.ok ? 'info' : 'warn', text: result.text});
+    } catch (error) {
+      store.emitChange('toast', {level: 'error', text: `实算失败：${error.message || error}`});
+    }
+  }
+
+  runCurrentBtn.onclick = () => runWithToast('current');
+  runBatchBtn.onclick = () => runWithToast('dataset');
+  leftBar.append(crumbEl, verdictBtn);
+  actions.append(runCurrentBtn, runBatchBtn, stepBtn, resultsBtn);
 
   const rightBar = el('div', 'v2-head-right');
   const excBtn = el('button', 'v2-exc-pill');
@@ -45,7 +66,7 @@ async function boot() {
   cmdBtn.type = 'button';
   cmdBtn.title = '命令板 (/open, /new-project, /save, /run, /graph, /ontology)';
   rightBar.append(excBtn, cmdBtn);
-  header.append(crumbEl, stepBtn, rightBar);
+  header.append(leftBar, actions, rightBar);
 
   // ── 2. Main Split Body (Vision Stage 66% + Resizer + Ghostty Pane 34%) ──
   const body = el('main', 'v2-body');
@@ -57,6 +78,7 @@ async function boot() {
   const stage = new VisionStage({
     store,
     onQuoteToken: token => ghosttyPane.injectToken(token),
+    onRunStep: focusNodeId => runWithToast('current', {focusNodeId}),
     onRequestFocusTerminal: () => {
       if (terminalHidden) toggleTerminalVisibility(false);
       ghosttyPane.focus();
@@ -198,14 +220,39 @@ async function boot() {
       ? `${store.projectTitle}${dirtyMark}  /  ${img.name}  (${idx}/${imgs.length})`
       : `${store.projectTitle}${dirtyMark}`;
 
-    const st = projectSchemeStatus(store.project);
-    const node = store.project.purposeScheme?.operatorGraph?.nodes?.at(-1);
-    const exec = st.dataset?.execution;
-    const stepText = node
-      ? `${node.title || node.id}${exec ? ` · ${exec.processed}/${exec.total}` : ''} · ⌘G`
-      : '方案流程 · ⌘G';
-    stepBtn.textContent = store.busy ? '实算执行中…' : stepText;
-    stepBtn.classList.toggle('is-active', store.projection === 'graph');
+    const hasSteps = Boolean(store.project.purposeScheme?.operatorGraph?.nodes?.length);
+    actions.hidden = !hasSteps;
+    runCurrentBtn.disabled = store.busy || !img;
+    runBatchBtn.disabled = store.busy || !imgs.length;
+    runCurrentBtn.textContent = store.runScope === 'current' ? '运行中…' : '▶ 运行本图';
+    const progress = store.runProgress;
+    runBatchBtn.textContent = store.runScope === 'dataset'
+      ? `全图集 ${progress?.processed ?? 0}/${progress?.total ?? imgs.length}`
+      : '▶▶ 跑全图集';
+    for (const [button, view] of [[stepBtn, 'graph'], [resultsBtn, 'matrix']]) {
+      const active = store.projection === view;
+      button.classList.toggle('is-active', active);
+      button.setAttribute('aria-pressed', String(active));
+    }
+
+    const {processed, total, matched, mismatched, faults, hasExecution} = store.getDatasetSummary();
+    const issues = [mismatched && `${mismatched}不符`, faults && `${faults}故障`].filter(Boolean);
+    resultsBtn.textContent = hasExecution
+      ? `结果 ${processed}/${total}${issues.length ? ' · ' + issues.join(' · ') : total > 0 && matched === total ? ' ✓' : ''}`
+      : '结果矩阵';
+
+    const verdict = img && store.getImageVerdict(img.id);
+    verdictBtn.hidden = !verdict;
+    if (verdict) {
+      const {quality, regressionStatus, categoryTitle, executionStatus} = verdict;
+      const compared = {MATCH: '相符', MISMATCH: '不符', UNLABELLED: '未标注', UNLABELED: '未标注',
+        UNMAPPED: '标签未映射', NOT_EVALUATED: '未比对'}[regressionStatus];
+      const shortTitle = categoryTitle.split(/[（(]/u)[0].trim();
+      verdictBtn.textContent = [shortTitle, compared].filter(Boolean).join(' · ');
+      verdictBtn.title = [categoryTitle, compared].filter(Boolean).join(' · ');
+      verdictBtn.dataset.tone = executionStatus === 'FAULT' || regressionStatus === 'MISMATCH' ? 'error'
+        : quality === 'bad' ? 'warn' : quality === 'good' || regressionStatus === 'MATCH' ? 'ok' : '';
+    }
 
     // Management by Exception: settled ontology = ZERO pixels!
     const ex = store.ontologyExceptions();
@@ -220,7 +267,9 @@ async function boot() {
     }
   }
 
-  store.addEventListener('change', renderHeader);
+  store.addEventListener('change', event => {
+    if (event.detail?.kind !== 'run-progress' || event.detail.scope === 'dataset') renderHeader();
+  });
   renderHeader();
   applySplitLayout();
 
