@@ -229,7 +229,12 @@ export class GhosttyPane {
     this.restartBtn = el('button', 'v2-ghostty-btn', '↻');
     this.restartBtn.type = 'button';
     this.restartBtn.title = '重启终端会话';
-    this.restartBtn.onclick = () => this.respawn();
+    this.restartBtn.onclick = () => this.respawn({fresh: false});
+
+    this.freshBtn = el('button', 'v2-ghostty-btn', '新对话');
+    this.freshBtn.type = 'button';
+    this.freshBtn.title = '开启全新终端对话（原对话已保存在 /resume）';
+    this.freshBtn.onclick = () => this.respawn({fresh: true});
 
     this.projectBtn = el('button', 'v2-ghostty-btn', 'cd 项目');
     this.projectBtn.type = 'button';
@@ -237,7 +242,7 @@ export class GhosttyPane {
     this.projectBtn.hidden = true;
     this.projectBtn.onclick = () => this.respawn();
 
-    rightHead.append(this.projectBtn, this.popoutBtn, this.flipBtn, this.restartBtn);
+    rightHead.append(this.projectBtn, this.popoutBtn, this.flipBtn, this.restartBtn, this.freshBtn);
     this.header.append(leftHead, rightHead);
 
     // Real Ghostty WASM canvas host
@@ -261,7 +266,10 @@ export class GhosttyPane {
     this.localHistoryIdx = -1;
     this.unlisteners = [];
 
-    this.profileSelect.onchange = () => this.respawn();
+    this.profileSelect.onchange = () => {
+      this.freshBtn.hidden = this.profileSelect.value !== 'codex';
+      this.respawn();
+    };
     this._bindStore();
   }
 
@@ -277,6 +285,7 @@ export class GhosttyPane {
     });
     this.store.addEventListener('chip-added', () => this._renderDock());
     this.store.addEventListener('presentation-applied', () => this._renderDock());
+    this.store.addEventListener('saved', () => this._updateProjectButton());
     this.store.addEventListener('project-loaded', e => {
       this._updateProjectButton();
       if (!isTauri() && this.term) {
@@ -639,7 +648,7 @@ export class GhosttyPane {
       !projectPath || projectPath === '/' || projectPath === this.pty?.projectPath;
   }
 
-  _buildSpawnSpec() {
+  _buildSpawnSpec({resumeSessionId = null} = {}) {
     const cli = this.store.cliInfo || {};
     const bridge = this.store.bridgeInfo || {};
     const profile = this.profileSelect.value || 'codex';
@@ -653,7 +662,7 @@ export class GhosttyPane {
 
     if (profile === 'codex' && cli.codex) {
       // Run Codex in its native full-screen alt-screen TUI so the prompt stays anchored at the bottom.
-      const args = [];
+      const args = resumeSessionId ? ['resume', resumeSessionId] : [];
       if (cwd) args.push('-C', cwd);
       if (bridge.mcpScript && cli.node) {
         args.push(
@@ -673,7 +682,7 @@ export class GhosttyPane {
     return {command: cli.shell || '/bin/zsh', args: ['-l'], cwd, env, missingCli: profile === 'shell' ? null : profile};
   }
 
-  async spawnPty() {
+  async spawnPty({fresh = false} = {}) {
     if (!isTauri() || !this.term || this.ptyStarting || this.disposed) return;
     this.ptyStarting = true;
     this._updateProjectButton();
@@ -681,15 +690,34 @@ export class GhosttyPane {
     try {
       await this._listenPtyEvents();
       if (this.disposed) return;
-      const spec = this._buildSpawnSpec();
       if (this.pty) {
         await invoke('ghostty_pty_kill', {sessionId: this.pty.id});
         this.pty = null;
       }
       if (this.disposed) return;
+      const projectPath = this.store.projectPath;
+      const profile = this.profileSelect.value || 'codex';
+      let spec = this._buildSpawnSpec();
+      let resumeId = null;
+      if (profile === 'codex' && this.store.cliInfo?.codex) {
+        if (fresh) {
+          this.store.setCodexSessionId(null);
+        } else {
+          resumeId = await invoke('ghostty_latest_codex_session', {
+            cwd: spec.cwd || null,
+            preferredSessionId: this.store.codexSessionId || null,
+            projectHint: this.store.projectTitle || null,
+          }).catch(() => null);
+          if (this.disposed || this.store.projectPath !== projectPath) return;
+          resumeId = (this.profileSelect.value || 'codex') === profile && typeof resumeId === 'string'
+            ? resumeId.trim() || null : null;
+          if ((this.profileSelect.value || 'codex') === profile) this.store.setCodexSessionId(resumeId);
+          spec = this._buildSpawnSpec({resumeSessionId: resumeId});
+        }
+      }
       this._resetPtyDraft();
       this.term.clear?.();
-      this.term.writeln(`\x1b[38;5;38magentcv\x1b[0m \x1b[38;5;244m▸ ghostty-vt · ${this.profileSelect.value} · mcp ${this.store.bridgeInfo ? 'online' : 'offline'}\x1b[0m`);
+      this.term.writeln(`\x1b[38;5;38magentcv\x1b[0m \x1b[38;5;244m▸ ghostty-vt · ${resumeId ? 'codex resume' : this.profileSelect.value} · mcp ${this.store.bridgeInfo ? 'online' : 'offline'}\x1b[0m`);
       if (spec.missingCli) this._ptyError('找不到所选引擎', `${spec.missingCli}，启动 ${spec.command}`);
       const id = `ghostty-${crypto.getRandomValues(new Uint32Array(2)).join('-')}`;
       const ready = invoke('ghostty_pty_spawn', {
@@ -716,10 +744,10 @@ export class GhosttyPane {
     }
   }
 
-  async respawn() {
+  async respawn({fresh = false} = {}) {
     if (isTauri()) {
       this.focus();
-      await this.spawnPty();
+      await this.spawnPty({fresh});
     } else {
       this.term?.clear?.();
       this.localLine = '';
@@ -733,7 +761,7 @@ export class GhosttyPane {
       this.store.emitChange('toast', {level: 'info', text: '浏览器预览模式无法唤起原生 Ghostty.app；桌面版可直接一键接管同一 MCP 会话'});
       return;
     }
-    const spec = this._buildSpawnSpec();
+    const spec = this._buildSpawnSpec({resumeSessionId: this.store.codexSessionId});
     const quotedArgs = [spec.command, ...spec.args].map(a => `'${a.replace(/'/g, "'\\''")}'`);
     const commandLine = `exec ${quotedArgs.join(' ')}`;
     try {

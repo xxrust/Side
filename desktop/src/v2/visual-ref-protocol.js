@@ -32,6 +32,10 @@ export class AnchorAllocator {
     }
   }
 
+  highWaterFor(imageRef) {
+    return this.highWater.get(this.frameKey(imageRef)) || 0;
+  }
+
   snapshot() {
     return Object.fromEntries(this.highWater.entries());
   }

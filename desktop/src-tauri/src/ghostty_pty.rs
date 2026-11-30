@@ -6,16 +6,19 @@ use base64::{engine::general_purpose::STANDARD, Engine};
 use serde_json::{json, Value};
 use std::{
     collections::HashMap,
-    io::Read,
+    fs,
+    io::{BufRead, BufReader, Read, Write},
     path::{Path, PathBuf},
     process::Command,
-    sync::Mutex,
+    sync::{
+        atomic::{AtomicUsize, Ordering},
+        Mutex,
+    },
 };
-use tauri::{Emitter, State};
+use tauri::{Emitter, Manager, State};
 
 #[cfg(unix)]
 use std::{
-    io::Write,
     os::fd::{FromRawFd, RawFd},
     os::unix::process::CommandExt,
     process::{Child, Stdio},
@@ -98,7 +101,6 @@ fn augmented_path(extra_dir: Option<&Path>) -> String {
         .unwrap_or_else(|_| std::env::var("PATH").unwrap_or_default())
 }
 
-#[cfg(unix)]
 fn pty_workdir(cwd: Option<&str>) -> Result<PathBuf, String> {
     if let Some(cwd) = cwd.filter(|cwd| !cwd.is_empty()) {
         if let Ok(resolved) = Path::new(cwd).canonicalize() {
@@ -120,6 +122,251 @@ fn pty_workdir(cwd: Option<&str>) -> Result<PathBuf, String> {
         .and_then(|dir| dir.canonicalize().ok())
         .filter(|dir| dir.is_dir() && dir.parent().is_some())
         .ok_or_else(|| "无法确定终端的用户主目录".into())
+}
+
+const MAX_COMPANION_BYTES: usize = 8 * 1024 * 1024;
+static COMPANION_IO: Mutex<()> = Mutex::new(());
+static COMPANION_TEMP_ID: AtomicUsize = AtomicUsize::new(0);
+
+fn companion_state_path(app: &tauri::AppHandle) -> Result<PathBuf, String> {
+    app.path()
+        .app_data_dir()
+        .map(|dir| dir.join("v2-companion-state.json"))
+        .map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+pub fn v2_read_companion_state(app: tauri::AppHandle) -> Result<Option<String>, String> {
+    let _guard = COMPANION_IO.lock().map_err(|error| error.to_string())?;
+    let file = match fs::File::open(companion_state_path(&app)?) {
+        Ok(file) => file,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error.to_string()),
+    };
+    let mut bytes = Vec::new();
+    file.take((MAX_COMPANION_BYTES + 1) as u64)
+        .read_to_end(&mut bytes)
+        .map_err(|error| error.to_string())?;
+    if bytes.len() > MAX_COMPANION_BYTES {
+        return Err("AgentCV v2 恢复资料超过 8 MiB".into());
+    }
+    String::from_utf8(bytes)
+        .map(Some)
+        .map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+pub fn v2_write_companion_state(app: tauri::AppHandle, content: String) -> Result<(), String> {
+    if content.len() > MAX_COMPANION_BYTES {
+        return Err("AgentCV v2 恢复资料超过 8 MiB".into());
+    }
+    let _guard = COMPANION_IO.lock().map_err(|error| error.to_string())?;
+    let path = companion_state_path(&app)?;
+    let dir = path.parent().ok_or("AgentCV v2 恢复资料目录无效")?;
+    fs::create_dir_all(dir).map_err(|error| error.to_string())?;
+    let temp = dir.join(format!(
+        ".v2-companion-{}-{}.tmp",
+        std::process::id(),
+        COMPANION_TEMP_ID.fetch_add(1, Ordering::Relaxed),
+    ));
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut file = options.open(&temp).map_err(|error| error.to_string())?;
+    let written = file
+        .write_all(content.as_bytes())
+        .and_then(|()| file.sync_all());
+    drop(file);
+    let result = written.and_then(|()| fs::rename(&temp, path));
+    if result.is_err() {
+        let _ = fs::remove_file(&temp);
+    }
+    result.map_err(|error| error.to_string())
+}
+
+fn is_session_uuid(id: &str) -> bool {
+    id.len() == 36
+        && id.bytes().enumerate().all(|(i, byte)| match i {
+            8 | 13 | 18 | 23 => byte == b'-',
+            _ => byte.is_ascii_hexdigit(),
+        })
+}
+
+fn latest_codex_session(
+    root: PathBuf,
+    target: Option<PathBuf>,
+    preferred: Option<String>,
+    hint: Option<String>,
+) -> Result<Option<String>, String> {
+    let mut pending = vec![root.clone()];
+    let mut files = Vec::new();
+    while let Some(dir) = pending.pop() {
+        let entries = match fs::read_dir(&dir) {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) if dir == root => return Err(error.to_string()),
+            Err(_) => continue,
+        };
+        for entry in entries.flatten() {
+            let Ok(kind) = entry.file_type() else {
+                continue;
+            };
+            let path = entry.path();
+            if kind.is_dir() {
+                pending.push(path);
+            } else if kind.is_file() && path.extension().is_some_and(|ext| ext == "jsonl") {
+                if let Ok(mtime) = entry.metadata().and_then(|metadata| metadata.modified()) {
+                    files.push((mtime, path));
+                }
+            }
+        }
+    }
+    files.sort_unstable_by(|a, b| b.cmp(a));
+
+    const MIGRATION_SCAN_BYTES: u64 = 512 * 1024;
+    let migration_cwd = std::env::home_dir().and_then(|dir| dir.canonicalize().ok());
+    let hint = hint.map(|hint| hint.trim().to_ascii_lowercase());
+    let hint = hint.as_deref().filter(|hint| !hint.is_empty());
+    let (mut cwd_match, mut migration_match) = (None, None);
+    for (_, path) in files.into_iter().take(50) {
+        let Ok(file) = fs::File::open(&path) else {
+            continue;
+        };
+        let mut first_line = String::new();
+        if BufReader::new(file).read_line(&mut first_line).is_err() {
+            continue;
+        }
+        let Ok(meta) = serde_json::from_str::<Value>(&first_line) else {
+            continue;
+        };
+        let payload = &meta["payload"];
+        if meta["type"] != "session_meta"
+            || payload["source"] != "cli"
+            || payload["originator"] != "codex-tui"
+        {
+            continue;
+        }
+        let Some(id) = payload["id"].as_str().filter(|id| is_session_uuid(id)) else {
+            continue;
+        };
+        if preferred.as_deref() == Some(id) {
+            return Ok(Some(id.to_owned()));
+        }
+        let cwd = payload["cwd"]
+            .as_str()
+            .and_then(|cwd| Path::new(cwd).canonicalize().ok());
+        if cwd_match.is_none() && target.is_some() && cwd == target {
+            cwd_match = Some(id.to_owned());
+        } else if cwd_match.is_none()
+            && migration_match.is_none()
+            && migration_cwd.is_some()
+            && cwd == migration_cwd
+        {
+            let mut bytes = Vec::new();
+            if fs::File::open(&path)
+                .and_then(|file| file.take(MIGRATION_SCAN_BYTES).read_to_end(&mut bytes))
+                .is_ok()
+            {
+                let text = String::from_utf8_lossy(&bytes).to_ascii_lowercase();
+                if text.contains("agentcv") || hint.is_some_and(|hint| text.contains(hint)) {
+                    migration_match = Some(id.to_owned());
+                }
+            }
+        }
+    }
+    Ok(cwd_match.or(migration_match))
+}
+
+#[tauri::command]
+pub async fn ghostty_latest_codex_session(
+    cwd: Option<String>,
+    preferred_session_id: Option<String>,
+    project_hint: Option<String>,
+) -> Result<Option<String>, String> {
+    let Some(home) = std::env::var_os("CODEX_HOME")
+        .filter(|path| !path.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| std::env::home_dir().map(|home| home.join(".codex")))
+    else {
+        return Ok(None);
+    };
+    tauri::async_runtime::spawn_blocking(move || {
+        let target = pty_workdir(cwd.as_deref()).ok();
+        latest_codex_session(
+            home.join("sessions"),
+            target,
+            preferred_session_id,
+            project_hint,
+        )
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+#[cfg(test)]
+mod session_tests {
+    use super::*;
+    use std::time::{Duration, UNIX_EPOCH};
+
+    #[test]
+    fn prefers_known_interactive_session_before_newest_canonical_cwd_match() {
+        let root = std::env::temp_dir().join(format!(
+            "agentcv-session-test-{}-{}",
+            std::process::id(),
+            COMPANION_TEMP_ID.fetch_add(1, Ordering::Relaxed)
+        ));
+        let sessions = root.join("sessions");
+        let rolls = sessions.join("2026/11/29");
+        let project = root.join("project.agentcv");
+        let other = root.join("other.agentcv");
+        for dir in [&rolls, &project, &other] {
+            fs::create_dir_all(dir).unwrap();
+        }
+        let old_id = "019ae71e-c75d-7461-9af6-38d4d1c355f1";
+        let recent_id = "019ae71e-c75d-7461-9af6-38d4d1c355f2";
+        let exec_id = "019ae71e-c75d-7461-9af6-38d4d1c355f3";
+        let preferred_id = "019ae71e-c75d-7461-9af6-38d4d1c355f4";
+        for (i, (id, cwd, source, originator)) in [
+            (old_id, project.clone(), "cli", "codex-tui"),
+            (recent_id, project.join("."), "cli", "codex-tui"),
+            (exec_id, project.clone(), "exec", "codex_exec"),
+            (preferred_id, other, "cli", "codex-tui"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let mut file = fs::File::create(rolls.join(format!("{i}.jsonl"))).unwrap();
+            writeln!(
+                file,
+                "{}",
+                json!({
+                    "type": "session_meta",
+                    "payload": {"id": id, "cwd": cwd, "source": source, "originator": originator}
+                })
+            )
+            .unwrap();
+            file.set_modified(UNIX_EPOCH + Duration::from_secs(1_700_000_000 + i as u64))
+                .unwrap();
+        }
+        let target = project.canonicalize().unwrap();
+        let resolve = |preferred: Option<&str>| {
+            latest_codex_session(
+                sessions.clone(),
+                Some(target.clone()),
+                preferred.map(str::to_owned),
+                None,
+            )
+            .unwrap()
+        };
+        assert_eq!(resolve(None).as_deref(), Some(recent_id));
+        assert_eq!(resolve(Some(exec_id)).as_deref(), Some(recent_id));
+        assert_eq!(resolve(Some(preferred_id)).as_deref(), Some(preferred_id));
+        fs::remove_dir_all(root).unwrap();
+    }
 }
 
 #[tauri::command]
@@ -569,12 +816,14 @@ pub fn ghostty_open_external(
         ));
         let quoted_workdir = workdir.to_string_lossy().replace('\'', "'\\''");
         let mut lines = vec!["#!/bin/zsh".to_string(), format!("cd -- '{quoted_workdir}' || exit 1")];
-        if let Some(map) = env {
-            for (k, v) in map {
-                if k.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
-                    let escaped = v.replace('\'', "'\\''");
-                    lines.push(format!("export {k}='{escaped}'"));
-                }
+        let mut env = env.unwrap_or_default();
+        if let Ok(codex_home) = std::env::var("CODEX_HOME") {
+            env.entry("CODEX_HOME".into()).or_insert(codex_home);
+        }
+        for (k, v) in env {
+            if k.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+                let escaped = v.replace('\'', "'\\''");
+                lines.push(format!("export {k}='{escaped}'"));
             }
         }
         let target_cmd = command_line

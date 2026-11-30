@@ -369,39 +369,48 @@ async function boot() {
 
   // ── 4. Initialize Local Session Bridge + True Ghostty WASM Pane ──
   await store.initBridge();
-  await ghosttyPane.mount();
+  await store.loadCompanionState();
 
-  // Restore last opened desktop project & wire macOS Finder open + Cmd+Q clean exit
   if (isTauri()) {
-    listen('app-exit-requested', async () => {
+    await listen('app-exit-requested', async () => {
+      await store.saveCompanionState({immediate: true}).catch(err => {
+        store.emitChange('toast', {level: 'warn', text: `无法保存 AgentCV v2 恢复资料：${err?.message || err}`});
+      });
       try {
         await invoke('complete_app_exit');
       } catch { /* wait if saving */ }
     }).catch(() => {});
 
-    listen('project-open-requested', async () => {
+    const openProject = async path => {
+      if (typeof path !== 'string' || !path) return false;
       try {
-        const path = await invoke('take_project_open').catch(() => null);
-        if (typeof path === 'string' && path) await store.openProjectByPath(path);
+        await store.openProjectByPath(path);
+        return true;
       } catch (err) {
         store.emitChange('toast', {level: 'error', text: `打开项目失败：${err?.message || err}`});
+        return false;
       }
-    }).catch(() => {});
-
-    try {
-      const pendingPath = await invoke('take_project_open').catch(() => null);
-      if (typeof pendingPath === 'string' && pendingPath) {
-        await store.openProjectByPath(pendingPath);
-      } else {
+    };
+    const openFinderProject = async () => openProject(await invoke('take_project_open').catch(() => null));
+    const restoreProject = async () => {
+      if (await openFinderProject()) return;
+      if (await openProject(store.companionState.lastProjectPath)) return;
+      try {
         const sessRaw = await invoke('read_app_session').catch(() => null);
         const sess = typeof sessRaw === 'string' ? JSON.parse(sessRaw) : (typeof sessRaw?.content === 'string' ? JSON.parse(sessRaw.content) : sessRaw);
         const savedPath = sess?.location?.path || sess?.projectPath || null;
-        if (savedPath) {
-          await store.openProjectByPath(savedPath).catch(() => {});
-        }
-      }
-    } catch { /* stay on clean reticle */ }
+        if (savedPath !== store.companionState.lastProjectPath) await openProject(savedPath);
+      } catch { /* stay on clean reticle */ }
+    };
+    let projectOpens = restoreProject();
+    await listen('project-open-requested', () => {
+      projectOpens = projectOpens.then(openFinderProject);
+    }).catch(() => {});
+    // Check the native queue again once the listener is registered.
+    projectOpens = projectOpens.then(openFinderProject);
+    await projectOpens;
   }
+  await ghosttyPane.mount();
 
   // Expose clean deterministic handle for QA & CLI automation
   globalThis.AgentCVv2 = {store, stage, ghosttyPane, projections, palette};

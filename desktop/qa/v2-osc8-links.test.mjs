@@ -109,7 +109,7 @@ test('reload_project restores the image, mark anchors and step against the new p
     store.project.data.purposeScheme = {operatorGraph: {nodes: [{id: 'measure'}]}};
     store.activeStepNodeId = null;
     store.humanMarks.clear();
-    store._restoreReloadState(restore);
+    store.restoreProjectSessionState(restore);
   };
   const result = await store._handleMcpRequest({method: 'tools/call', params: {name: 'reload_project'}});
   assert.deepEqual(JSON.parse(result.content[0].text), {
