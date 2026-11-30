@@ -1,11 +1,135 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {SessionStore} from '../src/v2/session-store.js';
+import {VisionStage} from '../src/v2/vision-stage.js';
 import {captureWorkpieceArtifactPixels} from '../src/workpiece-live-state.js';
 
 const png = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
 const imageArtifact = id => ({id, type: 'image', dataURL: png});
 const contour = (id, label, points) => ({id, label, geometry: {points}});
+
+function overlayStore() {
+  const store = new SessionStore();
+  store.project.data.images = [{id: 'a', name: 'a.bmp', width: 1024, height: 1024}];
+  store.project.data.activeId = 'a';
+  store.setActiveStep('02a', 'overlay');
+  return store;
+}
+
+function annotate(store, shapes) {
+  return store._handleMcpRequest({
+    method: 'tools/call',
+    params: {name: 'annotate_overlay', arguments: {turn_id: 't1', shapes}},
+  });
+}
+
+test('annotate_overlay normalizes mixed coordinate formats and reveals L2 on the active step', async () => {
+  const store = overlayStore();
+  store.layerVisibility.L2 = false;
+  const a = {x: 5, y: 9}, b = {x: 15, y: 19}, c = {x: 10, y: 23};
+  const response = await annotate(store, [
+    {kind: 'polyline', points: [[5, 9], b, [10, 23]]},
+    {kind: 'line', points: [a, [15, 19]]},
+    {kind: 'line', x1: 5, y1: 9, x2: 15, y2: 19},
+    {kind: 'line', vertices: [a, b, c]},
+    {kind: 'rect', x: 15, y: 19, width: -10, height: -10},
+    {kind: 'rect', bbox: [5, 9, 10, 10]},
+    {kind: 'rect', min: [15, 19], max: a},
+    {kind: 'rect', x1: 15, y1: 19, x2: 5, y2: 9},
+    {kind: 'measure', start: [5, 9], end: b},
+    {geometry: {kind: 'measure', from: a, to: [15, 19]}},
+    {kind: 'polygon', points: [a, b, [10, 23]]},
+    {kind: 'point', point: [5, 9]},
+  ]);
+  assert.equal(JSON.parse(response.content[0].text).disposition, 'APPLY');
+  assert.equal(store.layerVisibility.L2, true);
+  assert.equal(store.activeStepArtifactId, 'overlay');
+  const {turn} = store.getVisibleAgentTurns('a')[0];
+  const rect = {kind: 'rect', min: a, max: b};
+  assert.deepEqual(turn.shapes.map(shape => shape.geometry), [
+    {kind: 'polyline', vertices: [a, b, c]},
+    {kind: 'line', ends: [a, b]},
+    {kind: 'line', ends: [a, b]},
+    {kind: 'polyline', vertices: [a, b, c]},
+    rect, rect, rect, rect,
+    {kind: 'measure', ends: [a, b]},
+    {kind: 'measure', ends: [a, b]},
+    {kind: 'polygon', vertices: [a, b, c]},
+    {kind: 'point', p: a},
+  ]);
+  await assert.rejects(annotate(store, [{kind: 'polyline', vertices: [a, a]}]), /INVALID_GEOMETRY/);
+  assert.equal(store.getVisibleAgentTurns('a')[0].turn, turn);
+});
+
+test('overlay and ROI jumps focus a line without reselecting the image or leaving the step', async () => {
+  const store = overlayStore();
+  await annotate(store, [{kind: 'line', ends: [[100, 689], [150, 689]]}]);
+  store.layerVisibility.L2 = false;
+  store.selectImage = () => assert.fail('already viewing the target image');
+  let presented;
+  store.addEventListener('presentation-applied', event => { presented = event.detail; });
+
+  const targetBounds = {minX: 100, minY: 689, maxX: 150, maxY: 690, width: 50, height: 1, cx: 125, cy: 689.5};
+  assert.equal(store.handleTerminalLinkJump('[overlay:t1]').ok, true);
+  assert.deepEqual(presented, {turnId: 't1', decision: {camera: 'FIT_TARGET', targetBounds}});
+  assert.equal(store.activeStepNodeId, '02a');
+  assert.equal(store.activeStepArtifactId, 'overlay');
+  assert.equal(store.layerVisibility.L2, true);
+
+  assert.equal(store.handleTerminalLinkJump('[roi:a.bmp#a1]').ok, true);
+  assert.equal(presented.decision.camera, 'FIT_TARGET');
+  assert.deepEqual(presented.decision.targetBounds, targetBounds);
+});
+
+test('registered step overlay and loupe paint a cased polyline, and the line wins over its enclosing ROI', async () => {
+  const store = overlayStore();
+  store.addHumanMark('a', {kind: 'rect', min: {x: 85, y: 675}, max: {x: 145, y: 720}});
+  await annotate(store, [{kind: 'polyline', points: [[100, 689], [120, 689], [130, 700]]}]);
+  const primaryFrame = {bitmap: {width: 1024, height: 1024}, width: 1024, height: 1024};
+  const stepFrame = {...primaryFrame, bitmap: {...primaryFrame.bitmap}};
+  const events = new Map();
+  const noop = () => {};
+  const calls = [];
+  const ctx = {
+    save: noop, restore: noop, beginPath: noop, rect: noop, clip: noop,
+    setLineDash: noop, moveTo: (...args) => calls.push(['move', ...args]), lineTo: noop,
+    arc: noop, fill: noop, fillRect: noop, fillText: noop, strokeRect: noop,
+    measureText: () => ({width: 12}),
+    stroke() { calls.push(['stroke', this.strokeStyle, this.lineWidth]); },
+    drawImage: (...args) => calls.push(['image', ...args]),
+  };
+  const stage = Object.assign(Object.create(VisionStage.prototype), {
+    store, primaryFrame, stepFrame, camera: {scale: 1, x: 0, y: 0}, tool: 'select',
+    root: {focus: noop},
+    canvas: {
+      clientWidth: 800, clientHeight: 720,
+      getBoundingClientRect: () => ({left: 0, top: 0, width: 800}),
+      addEventListener: (name, callback) => events.set(name, callback),
+    },
+    canvasWrap: {addEventListener: noop},
+    _syncTelemetryButtons: noop, _renderHud: noop, paint: noop,
+  });
+  stage._paintSingleSurface(ctx, stepFrame.bitmap, stage.camera, 0, 'a', true, true);
+  assert.equal(calls[0][1], stepFrame.bitmap);
+  assert.deepEqual(calls.slice(1, 4), [
+    ['move', 100, 689], ['stroke', 'rgba(9, 11, 14, 0.90)', 4], ['stroke', '#f472b6', 2],
+  ]);
+
+  stage._bindEvents();
+  events.get('pointerdown')({button: 0, clientX: 115, clientY: 689});
+  assert.equal(stage.selectedAgentShape.shape.id, 'a1');
+  events.get('pointerdown')({button: 0, clientX: 100, clientY: 705});
+  assert.equal(stage.selectedAgentShape, null);
+  assert.equal(stage.selectedMarkId, store.getHumanMarks('a')[0].id);
+
+  calls.length = 0;
+  stage._paintPipLoupe(ctx, 800, 720, {
+    corner: 'TL', magnification: 4, targetBounds: {cx: 115, cy: 694},
+  });
+  assert.deepEqual(calls[0], ['image', stepFrame.bitmap, 95, 674, 40, 40, 14, 14, 160, 160]);
+  assert.deepEqual(calls[1], ['move', 34, 74]);
+  assert.deepEqual(calls[3], ['stroke', '#f472b6', 2]);
+});
 
 test('L3 chooses live lid and pkg contours, then falls back to saved positioning boxes', () => {
   const store = new SessionStore();

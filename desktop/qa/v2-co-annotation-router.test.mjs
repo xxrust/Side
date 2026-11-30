@@ -6,6 +6,8 @@ import {
   computeFocusAccessory,
   isCommonGrid,
   canSyncSplitCameras,
+  computeBounds,
+  isValidGeometry,
   LAYER_KIND,
 } from '../src/v2/co-annotation-router.js';
 
@@ -32,6 +34,18 @@ const BASE_VIEWPORT = {
   paneWidth: 960,
   paneHeight: 720,
 };
+
+test('polyline bounds include every vertex and validation requires two distinct finite points', () => {
+  const first = {x: 4, y: 9};
+  const geometry = {kind: 'polyline', vertices: [first, {x: -3, y: 17}, {x: 13, y: 5}, first]};
+  assert.equal(isValidGeometry(geometry), true);
+  assert.deepEqual(computeBounds([{geometry}]), {
+    minX: -3, minY: 5, maxX: 13, maxY: 17, width: 16, height: 12, cx: 5, cy: 11,
+  });
+  for (const vertices of [[first], [first, {...first}], [first, {x: 0, y: Infinity}], [first, , first]]) {
+    assert.equal(isValidGeometry({kind: 'polyline', vertices}), false);
+  }
+});
 
 test('Rule 7: same image + Agent vector marks -> IN_PLACE (never opens a new tab/image)', () => {
   const decision = decidePresentation(BASE_VIEWPORT, {windowActive: true}, {

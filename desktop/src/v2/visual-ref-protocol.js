@@ -147,7 +147,7 @@ function geometryBox(g) {
       maxY: Math.max(g.ends[0].y, g.ends[1].y),
     };
   }
-  if (g.kind === 'polygon' && Array.isArray(g.vertices) && g.vertices.length) {
+  if ((g.kind === 'polygon' || g.kind === 'polyline') && Array.isArray(g.vertices) && g.vertices.length) {
     let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
     for (const v of g.vertices) {
       if (v.x < minX) minX = v.x;

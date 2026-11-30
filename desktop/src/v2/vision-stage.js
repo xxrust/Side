@@ -17,8 +17,8 @@ const COLOR = Object.freeze({
   bg: '#090b0e',
   l1Stroke: '#eab308',
   l1Fill: 'rgba(234, 179, 8, 0.10)',
-  l2Stroke: '#38bdf8',
-  l2Fill: 'rgba(56, 189, 248, 0.09)',
+  l2Stroke: '#f472b6',
+  l2Fill: 'rgba(244, 114, 182, 0.14)',
   l3Pass: '#34d399',
   l3Fail: '#f87171',
   l3Neutral: '#a78bfa',
@@ -223,7 +223,7 @@ export class VisionStage {
   }
 
   _bindStore() {
-    const refresh = () => {
+    const refresh = (targetBounds = null) => {
       const sync = this._syncMedia();
       const revision = this.mediaRevision;
       this._renderStepBar();
@@ -235,7 +235,8 @@ export class VisionStage {
         this._renderFilmstrip();
         this._syncTelemetryButtons();
         this._renderHud();
-        this.paint();
+        if (targetBounds && this.primaryFrame) this.focusSourceBounds(targetBounds);
+        else this.paint();
       });
     };
     this.store.addEventListener('project-loaded', () => {
@@ -257,13 +258,10 @@ export class VisionStage {
     });
     this.store.addEventListener('presentation-applied', e => {
       const d = e.detail?.decision;
-      if (d?.camera === 'FIT_TARGET' && d.targetBounds) {
-        this.focusSourceBounds(d.targetBounds);
-      }
       if (this.store.layout.contactIds?.length) {
         this.filmstripVisible = true;
       }
-      refresh();
+      refresh(d?.camera === 'FIT_TARGET' ? d.targetBounds : null);
     });
     this.store.addEventListener('run-completed', refresh);
     this.store.addEventListener('step-changed', () => {
@@ -634,6 +632,25 @@ export class VisionStage {
         }
       }
 
+      if (e.button === 0 && this.tool === 'select' && !this.spaceDown) {
+        const {frame, cam, offsetX} = this._pointerSurface(sx);
+        const img = this.store.activeImage();
+        if (img && (frame === this.primaryFrame || this._stepMatchesOriginal())) {
+          const hit = this._hitTestAgentShape(img.id, {
+            x: (sx - offsetX - cam.x) / cam.scale,
+            y: (sy - cam.y) / cam.scale,
+          });
+          if (hit) {
+            this.selectedAgentShape = hit;
+            this.selectedMarkId = null;
+            this._syncTelemetryButtons();
+            this._renderHud();
+            this.paint();
+            return;
+          }
+        }
+      }
+
       // Panning (middle button or Space+drag or right-drag)
       if (e.button === 1 || e.button === 2 || (e.button === 0 && (this.spaceDown || !this._canMarkAt(sx)))) {
         this.panDrag = {sx, sy, cx: this.camera.x, cy: this.camera.y};
@@ -684,22 +701,13 @@ export class VisionStage {
         return;
       }
 
-      // Select tool: hit-test L1 human marks, then L2 agent marks, otherwise drag-pan
+      // Select a human mark or drag-pan when no Agent shape was hit.
       const img = this.store.activeImage();
       if (img) {
         const hitMark = this._hitTestHumanMark(img.id, clamped);
         if (hitMark) {
           this.selectedMarkId = hitMark.id;
           this.selectedAgentShape = null;
-          this._syncTelemetryButtons();
-          this._renderHud();
-          this.paint();
-          return;
-        }
-        const hitAgent = (!this.stepFrame || this._stepSplit()) && this._hitTestAgentShape(img.id, clamped);
-        if (hitAgent) {
-          this.selectedAgentShape = hitAgent;
-          this.selectedMarkId = null;
           this._syncTelemetryButtons();
           this._renderHud();
           this.paint();
@@ -837,16 +845,34 @@ export class VisionStage {
 
   _hitTestAgentShape(imageId, pt) {
     if (!this.store.layerVisibility.L2) return null;
+    const pad = 8 / Math.max(0.1, this.camera.scale);
     const turns = this.store.getVisibleAgentTurns(imageId);
     for (const {turn, visibility} of turns) {
       if (!visibility.interactive) continue;
       for (const s of turn.shapes || []) {
         const b = computeBounds([s]);
         if (!b) continue;
-        const pad = 8 / Math.max(0.1, this.camera.scale);
-        if (pt.x >= b.minX - pad && pt.x <= b.maxX + pad && pt.y >= b.minY - pad && pt.y <= b.maxY + pad) {
-          return {turnId: turn.turnId, shape: s};
+        if (pt.x < b.minX - pad || pt.x > b.maxX + pad || pt.y < b.minY - pad || pt.y > b.maxY + pad) continue;
+        const g = s.geometry;
+        const path = g.kind === 'polyline' || g.kind === 'polygon' ? g.vertices : g.ends;
+        if (path) {
+          const closed = g.kind === 'polygon';
+          let inside = false;
+          let near = false;
+          for (let i = closed ? 0 : 1; i < path.length; i++) {
+            const a = path.at(i - 1), b = path[i];
+            const dx = b.x - a.x, dy = b.y - a.y;
+            const lengthSquared = dx * dx + dy * dy;
+            const t = lengthSquared ? Math.min(1, Math.max(0, ((pt.x - a.x) * dx + (pt.y - a.y) * dy) / lengthSquared)) : 0;
+            if (Math.hypot(pt.x - a.x - t * dx, pt.y - a.y - t * dy) <= pad) {
+              near = true;
+              break;
+            }
+            if (closed && (a.y > pt.y) !== (b.y > pt.y) && pt.x < a.x + (pt.y - a.y) * dx / dy) inside = !inside;
+          }
+          if (!near && !inside) continue;
         }
+        return {turnId: turn.turnId, shape: s};
       }
     }
     return null;
@@ -985,9 +1011,9 @@ export class VisionStage {
 
     // Selected Agent L2 shape -> 1-click Adopt to L1 (non-destructive promotion)
     if (this.selectedAgentShape && img) {
-      const pill = el('div', 'v2-hud-pill v2-hud-cyan');
+      const pill = el('div', 'v2-hud-pill v2-hud-agent');
       pill.append(el('span', '', `Agent 叠层 ${this.selectedAgentShape.shape.label} (${this.selectedAgentShape.turnId})`));
-      const adopt = el('button', 'v2-hud-btn', '采纳为 L1 标注');
+      const adopt = el('button', 'v2-hud-btn', '采纳为人工标注');
       adopt.type = 'button';
       adopt.onclick = () => {
         const m = this.store.adoptAgentShapeToL1(img.id, this.selectedAgentShape.shape);
@@ -1074,11 +1100,7 @@ export class VisionStage {
     const stepSplit = this._stepSplit();
     if (this.stepFrame && !stepSplit) {
       this._paintSingleSurface(ctx, this.stepFrame.bitmap, this.camera, 0, this._stepMatchesOriginal() ? img?.id : null, true, true);
-      ctx.restore();
-      return;
-    }
-
-    if (mode === 'SPLIT') {
+    } else if (mode === 'SPLIT') {
       const lbox = this._paneBox('left');
       const rbox = this._paneBox('right');
       // Left pane
@@ -1113,11 +1135,11 @@ export class VisionStage {
     } else {
       // L0 base + L4 BLEND/CURTAIN + L3 + L2 + L1
       this._paintSingleSurface(ctx, this.primaryFrame.bitmap, this.camera, 0, img?.id, true);
+    }
 
-      // PiP Loupe for micro-defects <= 48px
-      if (this.store.activeStepNodeId == null && this.store.accessory?.kind === 'LOUPE') {
-        this._paintPipLoupe(ctx, w, h, this.store.accessory);
-      }
+    if (mode !== 'SPLIT' && (this.store.activeStepNodeId == null || this._stepMatchesOriginal()) &&
+        this.store.accessory?.kind === 'LOUPE') {
+      this._paintPipLoupe(ctx, w, h, this.store.accessory);
     }
 
     ctx.restore();
@@ -1169,26 +1191,8 @@ export class VisionStage {
     }
 
     // L2: Agent Turn Overlays (with 100% active / 20% prev ghost / archived)
-    if (!stepRaster && this.store.layerVisibility.L2) {
-      const turns = this.store.getVisibleAgentTurns(imageId);
-      for (const {turn, visibility} of turns) {
-        if (visibility.opacity <= 0) continue;
-        ctx.save();
-        ctx.globalAlpha = visibility.opacity;
-        for (const shape of turn.shapes || []) {
-          const selected = this.selectedAgentShape?.shape?.id === shape.id && this.selectedAgentShape?.turnId === turn.turnId;
-          this._paintGeometry(ctx, shape.geometry, cam, offsetX, {
-            stroke: COLOR.l2Stroke,
-            fill: COLOR.l2Fill,
-            dashed: true,
-            lineWidth: selected ? 2.2 : 1.3,
-            badge: visibility.showLabels ? shape.label || shape.id : null,
-            badgeBg: '#0c4a6e',
-            badgeFg: '#e0f2fe',
-          });
-        }
-        ctx.restore();
-      }
+    if (this.store.layerVisibility.L2) {
+      this._paintAgentOverlays(ctx, imageId, cam, offsetX);
     }
 
     // L1: Human Ground-Truth Marks (Amber solid hairline + #n badge)
@@ -1234,57 +1238,109 @@ export class VisionStage {
     }
   }
 
+  _paintAgentOverlays(ctx, imageId, cam, offsetX, loupe = false) {
+    for (const {turn, visibility} of this.store.getVisibleAgentTurns(imageId)) {
+      if (visibility.opacity <= 0 || (loupe && visibility.state !== 'ACTIVE')) continue;
+      ctx.save();
+      ctx.globalAlpha = visibility.opacity;
+      for (const shape of turn.shapes || []) {
+        const selected = this.selectedAgentShape?.shape?.id === shape.id && this.selectedAgentShape?.turnId === turn.turnId;
+        this._paintGeometry(ctx, shape.geometry, cam, offsetX, {
+          stroke: COLOR.l2Stroke,
+          fill: COLOR.l2Fill,
+          casing: 'rgba(9, 11, 14, 0.90)',
+          dashed: true,
+          lineWidth: selected ? 2.6 : 2.0,
+          badge: !loupe && visibility.showLabels ? shape.label || shape.id : null,
+          badgeBg: '#831843',
+          badgeFg: '#fdf2f8',
+        });
+      }
+      ctx.restore();
+    }
+  }
+
   _paintGeometry(ctx, g, cam, offsetX, style) {
     if (!g) return;
     ctx.save();
-    ctx.strokeStyle = style.stroke;
     ctx.fillStyle = style.fill || 'transparent';
-    ctx.lineWidth = style.lineWidth || 1.25;
-    if (style.dashed) ctx.setLineDash([5, 4]);
+    const lineWidth = style.lineWidth || 1.25;
+    const stroke = () => {
+      if (style.casing) {
+        ctx.setLineDash([]);
+        ctx.strokeStyle = style.casing;
+        ctx.lineWidth = lineWidth + 2;
+        ctx.stroke();
+      }
+      ctx.setLineDash(style.dashed ? [5, 4] : []);
+      ctx.strokeStyle = style.stroke;
+      ctx.lineWidth = lineWidth;
+      ctx.stroke();
+    };
+    const toScreen = ({x, y}) => this.sourceToScreen(x, y, cam, offsetX);
 
     let anchorPt = null;
+    let endpoints = null;
+    let badge = style.badge;
     if (g.kind === 'rect' && g.min && g.max) {
-      const p0 = this.sourceToScreen(g.min.x, g.min.y, cam, offsetX);
-      const p1 = this.sourceToScreen(g.max.x, g.max.y, cam, offsetX);
-      ctx.fillRect(p0.x, p0.y, p1.x - p0.x, p1.y - p0.y);
-      ctx.strokeRect(p0.x, p0.y, p1.x - p0.x, p1.y - p0.y);
+      const p0 = toScreen(g.min);
+      const p1 = toScreen(g.max);
+      ctx.beginPath();
+      ctx.rect(p0.x, p0.y, p1.x - p0.x, p1.y - p0.y);
+      ctx.fill();
+      stroke();
       anchorPt = p0;
     } else if ((g.kind === 'line' || g.kind === 'measure') && g.ends?.length === 2) {
-      const p0 = this.sourceToScreen(g.ends[0].x, g.ends[0].y, cam, offsetX);
-      const p1 = this.sourceToScreen(g.ends[1].x, g.ends[1].y, cam, offsetX);
+      const [p0, p1] = g.ends.map(toScreen);
       ctx.beginPath();
       ctx.moveTo(p0.x, p0.y);
       ctx.lineTo(p1.x, p1.y);
-      ctx.stroke();
-      const distPx = Math.hypot(g.ends[1].x - g.ends[0].x, g.ends[1].y - g.ends[0].y);
+      stroke();
+      endpoints = [p0, p1];
       anchorPt = {x: (p0.x + p1.x) / 2, y: (p0.y + p1.y) / 2};
-      if (!style.badge) style.badge = `${distPx.toFixed(1)} px`;
-    } else if (g.kind === 'polygon' && g.vertices?.length >= 2) {
+      if (!badge && !style.casing) {
+        const [a, b] = g.ends;
+        badge = `${Math.hypot(b.x - a.x, b.y - a.y).toFixed(1)} px`;
+      }
+    } else if ((g.kind === 'polygon' || g.kind === 'polyline') && g.vertices?.length >= 2) {
+      const path = g.vertices.map(toScreen);
       ctx.beginPath();
-      g.vertices.forEach((v, i) => {
-        const p = this.sourceToScreen(v.x, v.y, cam, offsetX);
+      path.forEach((p, i) => {
         if (i === 0) ctx.moveTo(p.x, p.y);
         else ctx.lineTo(p.x, p.y);
       });
-      if (g.vertices.length >= 3) {
+      if (g.kind === 'polygon' && path.length >= 3) {
         ctx.closePath();
         ctx.fill();
       }
-      ctx.stroke();
-      anchorPt = this.sourceToScreen(g.vertices[0].x, g.vertices[0].y, cam, offsetX);
+      stroke();
+      if (g.kind === 'polyline') endpoints = [path[0], path.at(-1)];
+      anchorPt = g.kind === 'polyline' ? path[Math.floor(path.length / 2)] : path[0];
     } else if (g.kind === 'point' && g.p) {
-      const p = this.sourceToScreen(g.p.x, g.p.y, cam, offsetX);
+      const p = toScreen(g.p);
       ctx.beginPath();
       ctx.moveTo(p.x - 7, p.y); ctx.lineTo(p.x + 7, p.y);
       ctx.moveTo(p.x, p.y - 7); ctx.lineTo(p.x, p.y + 7);
-      ctx.stroke();
+      stroke();
       anchorPt = p;
     }
 
-    if (style.badge && anchorPt) {
-      ctx.setLineDash([]);
+    if (style.casing && endpoints) {
+      for (const {x, y} of endpoints) {
+        ctx.beginPath();
+        ctx.arc(x, y, 2.5, 0, 2 * Math.PI);
+        ctx.fillStyle = style.casing;
+        ctx.fill();
+        ctx.beginPath();
+        ctx.arc(x, y, 1.5, 0, 2 * Math.PI);
+        ctx.fillStyle = style.stroke;
+        ctx.fill();
+      }
+    }
+
+    if (badge && anchorPt) {
       ctx.font = '600 11px ui-monospace, SFMono-Regular, Menlo, monospace';
-      const tw = ctx.measureText(style.badge).width;
+      const tw = ctx.measureText(badge).width;
       const bw = tw + 10;
       const bh = 16;
       const bx = anchorPt.x;
@@ -1292,7 +1348,7 @@ export class VisionStage {
       ctx.fillStyle = style.badgeBg || '#1e293b';
       ctx.fillRect(bx, by, bw, bh);
       ctx.fillStyle = style.badgeFg || '#f8fafc';
-      ctx.fillText(style.badge, bx + 5, by + 12);
+      ctx.fillText(badge, bx + 5, by + 12);
     }
     ctx.restore();
   }
@@ -1408,25 +1464,36 @@ export class VisionStage {
       BL: {x: pad, y: paneH - size - pad},
     }[loupe.corner || 'TR'];
     const b = loupe.targetBounds;
-    if (!b || !this.primaryFrame?.bitmap) return;
+    const activeFrame = this.stepFrame && this._stepMatchesOriginal() ? this.stepFrame : this.primaryFrame;
+    if (!b || !activeFrame?.bitmap) return;
 
-    const srcSpan = size / Math.max(1, loupe.magnification || 4);
-    const sx = Math.max(0, Math.min(this.primaryFrame.width - srcSpan, b.cx - srcSpan / 2));
-    const sy = Math.max(0, Math.min(this.primaryFrame.height - srcSpan, b.cy - srcSpan / 2));
+    const scale = Math.max(1, loupe.magnification || 4);
+    const srcSpan = size / scale;
+    const sx = Math.max(0, Math.min(activeFrame.width - srcSpan, b.cx - srcSpan / 2));
+    const sy = Math.max(0, Math.min(activeFrame.height - srcSpan, b.cy - srcSpan / 2));
 
     ctx.save();
     ctx.fillStyle = '#090b0e';
     ctx.fillRect(pos.x, pos.y, size, size);
     ctx.imageSmoothingEnabled = false;
-    ctx.drawImage(this.primaryFrame.bitmap, sx, sy, srcSpan, srcSpan, pos.x, pos.y, size, size);
+    ctx.drawImage(activeFrame.bitmap, sx, sy, srcSpan, srcSpan, pos.x, pos.y, size, size);
+    const imageId = this.store.activeImage()?.id;
+    if (imageId && this.store.layerVisibility.L2) {
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(pos.x, pos.y, size, size);
+      ctx.clip();
+      this._paintAgentOverlays(ctx, imageId, {scale, x: pos.x - sx * scale, y: pos.y - sy * scale}, 0, true);
+      ctx.restore();
+    }
     ctx.strokeStyle = COLOR.l2Stroke;
     ctx.lineWidth = 1;
     ctx.strokeRect(pos.x + 0.5, pos.y + 0.5, size - 1, size - 1);
     ctx.fillStyle = 'rgba(9,11,14,0.78)';
     ctx.fillRect(pos.x + 1, pos.y + 1, 76, 16);
-    ctx.fillStyle = '#e0f2fe';
+    ctx.fillStyle = '#fdf2f8';
     ctx.font = '600 10px ui-monospace, Menlo, monospace';
-    ctx.fillText(`PiP ${loupe.magnification.toFixed(1)}×`, pos.x + 6, pos.y + 12);
+    ctx.fillText(`PiP ${scale.toFixed(1)}×`, pos.x + 6, pos.y + 12);
     ctx.restore();
   }
 

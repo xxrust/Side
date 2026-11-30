@@ -24,6 +24,7 @@ import {extractVectorOverlay} from '../node-output-model.js';
 import {createNativeSessionExecutor} from '../native-session-bridge.js';
 import {
   decidePresentation,
+  computeBounds,
   computeTurnVisibility,
   sameImageRef,
   LAYER_KIND,
@@ -120,6 +121,63 @@ function uid() {
   return globalThis.crypto?.randomUUID?.() || `id-${Date.now()}-${Math.random().toString(16).slice(2, 10)}`;
 }
 
+function normalizeAgentGeometry(shape) {
+  const g = shape.geometry ?? shape;
+  const kind = g.kind ?? shape.kind ?? 'rect';
+  const point = value => {
+    const [x, y] = Array.isArray(value) && value.length === 2 ? value : [value?.x, value?.y];
+    return Number.isFinite(x) && Number.isFinite(y) ? {x, y} : null;
+  };
+  const points = values => Array.isArray(values) ? Array.from(values, point) : null;
+  const corners = [[g.x1, g.y1], [g.x2, g.y2]];
+  switch (kind) {
+    case 'rect': {
+      let min, max;
+      if (g.min != null || g.max != null) {
+        min = point(g.min);
+        max = point(g.max);
+      } else if (g.bbox != null || g.x != null || g.y != null) {
+        const box = g.bbox ?? [g.x, g.y, g.width ?? g.w, g.height ?? g.h];
+        if (Array.isArray(box) && box.length === 4 && box.every(Number.isFinite)) {
+          const [x, y, w, h] = box;
+          min = {x, y};
+          max = point([x + w, y + h]);
+        }
+      } else {
+        [min, max] = points(corners);
+      }
+      if (!min || !max) return {kind};
+      return {
+        kind,
+        min: {x: Math.min(min.x, max.x), y: Math.min(min.y, max.y)},
+        max: {x: Math.max(min.x, max.x), y: Math.max(min.y, max.y)},
+      };
+    }
+    case 'line':
+    case 'measure': {
+      const ends = points(g.ends ??
+        (g.start != null || g.end != null ? [g.start, g.end] : null) ??
+        (g.from != null || g.to != null ? [g.from, g.to] : null) ??
+        g.points ?? g.vertices ?? corners);
+      return kind === 'line' && ends?.length > 2
+        ? {kind: 'polyline', vertices: ends}
+        : {kind, ends};
+    }
+    case 'polyline':
+    case 'polygon':
+      return {kind, vertices: points(g.vertices ?? g.points)};
+    case 'point':
+      return {kind, p: point(g.p ?? g.point ?? g)};
+    default:
+      return {kind};
+  }
+}
+
+const agentPointSchema = {anyOf: [
+  {type: 'object', properties: {x: {type: 'number'}, y: {type: 'number'}}, required: ['x', 'y']},
+  {type: 'array', items: {type: 'number'}, minItems: 2, maxItems: 2},
+]};
+
 export const V2_MCP_TOOLS = [
   {
     name: 'get_project_context',
@@ -141,7 +199,7 @@ export const V2_MCP_TOOLS = [
   },
   {
     name: 'annotate_overlay',
-    description: '在指定原图上以非破坏性 L2 Agent 叠层（青瓷虚线 a1, a2...）添加矢量标注或派生对比视图。绝不改写 L0 原图或 L1 人类标注，并严格按确定性呈现路由展示。',
+    description: '在指定原图上添加洋红色 L2 Agent 矢量标注（rect、line、measure、polyline、polygon、point）或派生对比视图。',
     inputSchema: {
       type: 'object',
       properties: {
@@ -155,12 +213,13 @@ export const V2_MCP_TOOLS = [
             properties: {
               id: {type: 'string'},
               label: {type: 'string'},
-              kind: {type: 'string', enum: ['rect', 'polygon', 'line', 'point', 'measure']},
-              min: {type: 'object'},
-              max: {type: 'object'},
-              p: {type: 'object'},
-              ends: {type: 'array'},
-              vertices: {type: 'array'},
+              kind: {type: 'string', enum: ['rect', 'polygon', 'polyline', 'line', 'point', 'measure']},
+              min: agentPointSchema,
+              max: agentPointSchema,
+              p: agentPointSchema,
+              ends: {type: 'array', items: agentPointSchema},
+              vertices: {type: 'array', items: agentPointSchema},
+              points: {type: 'array', items: agentPointSchema},
             },
           },
         },
@@ -713,8 +772,10 @@ export class SessionStore extends EventTarget {
     const viewport = this.currentViewportState();
     const decision = decidePresentation(viewport, this.activity, {eventId, trigger, complete: true, bundle});
     this.seenEvents.set(eventId, {decision, at: Date.now()});
+    if (decision.disposition === 'ERROR') return decision;
+    const applied = decision.disposition === 'APPLY' || decision.disposition === 'OPEN_TAB';
 
-    // Always persist L2 vector outputs regardless of presentation decision (Store != Present)
+    // Retain valid L2 vector outputs even when presentation is deferred.
     const baseImg = this.findImage(bundle?.base?.assetId || bundle?.base?.name);
     if (baseImg && Array.isArray(bundle?.outputs)) {
       const vectorOuts = bundle.outputs.filter(o => o.layer === LAYER_KIND.L2 || o.kind === 'vector');
@@ -737,8 +798,9 @@ export class SessionStore extends EventTarget {
         if (existingIdx >= 0) list[existingIdx] = turnEntry;
         else list.push(turnEntry);
         this.agentTurns.set(baseImg.id, list);
-        if (decision.disposition === 'APPLY') {
+        if (applied) {
           this.activeTurnByImage.set(baseImg.id, turnEntry.turnId);
+          if (turnEntry.shapes.length) this.layerVisibility.L2 = true;
         }
       }
     }
@@ -758,7 +820,7 @@ export class SessionStore extends EventTarget {
       return decision;
     }
 
-    if (decision.disposition === 'APPLY' || decision.disposition === 'OPEN_TAB') {
+    if (applied) {
       if (baseImg && this.project.data.activeId !== baseImg.id) {
         this.project.data.activeId = baseImg.id;
       }
@@ -1204,10 +1266,16 @@ export class SessionStore extends EventTarget {
       for (const [imgId, turns] of this.agentTurns.entries()) {
         const hit = turns.find(t => t.turnId === body);
         if (hit) {
-          this.selectImage(imgId, {fromUser: true});
+          if (this.activeImage()?.id !== imgId) this.selectImage(imgId, {fromUser: true});
           this.activeTurnByImage.set(imgId, hit.turnId);
+          this.layerVisibility.L2 = true;
+          this.accessory = {kind: 'NONE'};
           this.projection = 'stage';
-          this.emitChange('presentation-applied', {turnId: hit.turnId});
+          const targetBounds = computeBounds(hit.shapes);
+          this.emitChange('presentation-applied', {
+            turnId: hit.turnId,
+            decision: targetBounds ? {camera: 'FIT_TARGET', targetBounds} : null,
+          });
           return {ok: true, text: `已切换至历史回合叠加层 ${hit.turnId}`};
         }
       }
@@ -1223,7 +1291,7 @@ export class SessionStore extends EventTarget {
         const hMark = Number.isInteger(num) ? this.getHumanMarks(img.id).find(m => m.number === num) : null;
         const aShape = (this.agentTurns.get(img.id) || []).flatMap(t => t.shapes).find(s => s.id === anchorPart || s.label === anchorPart);
         const g = hMark?.geometry || aShape?.geometry;
-        if (g?.kind === 'rect') focusBounds = {minX: g.min.x, minY: g.min.y, maxX: g.max.x, maxY: g.max.y, width: g.max.x - g.min.x, height: g.max.y - g.min.y, cx: (g.min.x + g.max.x) / 2, cy: (g.min.y + g.max.y) / 2};
+        if (g) focusBounds = computeBounds([g]);
       }
       this.deliverVisualBundle({
         trigger,
@@ -1344,14 +1412,7 @@ export class SessionStore extends EventTarget {
         const shapes = (args.shapes || []).map((s, idx) => ({
           id: s.id || `a${idx + 1}`,
           label: s.label || `a${idx + 1}`,
-          geometry: s.geometry || {
-            kind: s.kind || 'rect',
-            ...(s.min ? {min: s.min} : {}),
-            ...(s.max ? {max: s.max} : {}),
-            ...(s.p ? {p: s.p} : {}),
-            ...(s.ends ? {ends: s.ends} : {}),
-            ...(s.vertices ? {vertices: s.vertices} : {}),
-          },
+          geometry: normalizeAgentGeometry(s),
         }));
         const subjects = [this.imageRefOf(img)];
         const outputs = [{id: `vec-${turnId}`, layer: LAYER_KIND.L2, kind: 'vector', shapes}];
@@ -1397,6 +1458,7 @@ export class SessionStore extends EventTarget {
             outputs,
           },
         });
+        if (decision.disposition === 'ERROR') throw new Error(decision.reason);
         return {
           content: [{
             type: 'text',

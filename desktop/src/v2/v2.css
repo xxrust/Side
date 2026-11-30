@@ -15,6 +15,7 @@
   --text-muted: #64748b;
   --amber: #eab308;
   --cyan: #38bdf8;
+  --magenta: #f472b6;
   --emerald: #34d399;
   --crimson: #f87171;
   --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Noto Sans SC", system-ui, sans-serif;
@@ -362,8 +363,9 @@ button, select, input {
 .v2-step-hud .v2-hud-btn { flex: none; }
 .v2-hud-btn:disabled { opacity: 0.5; cursor: default; }
 
-.v2-hud-pill.v2-hud-cyan {
-  border-color: rgba(56, 189, 248, 0.6);
+.v2-hud-pill.v2-hud-cyan,
+.v2-hud-pill.v2-hud-agent {
+  border-color: rgba(244, 114, 182, 0.65);
   top: 42px;
 }
 .v2-hud-btn {
@@ -516,7 +518,7 @@ button, select, input {
   background: var(--bg-elevated);
 }
 .v2-layer-btn[data-layer="L1"].is-active { color: var(--amber); border-color: rgba(234, 179, 8, 0.45); }
-.v2-layer-btn[data-layer="L2"].is-active { color: var(--cyan); border-color: rgba(56, 189, 248, 0.45); }
+.v2-layer-btn[data-layer="L2"].is-active { color: var(--magenta); border-color: rgba(244, 114, 182, 0.45); }
 .v2-layer-btn[data-layer="L3"].is-active { color: var(--emerald); border-color: rgba(52, 211, 153, 0.45); }
 .v2-layer-btn[data-layer="L4"].is-active { color: var(--text-secondary); border-color: rgba(148, 163, 184, 0.45); }
 .v2-layer-btn::before {

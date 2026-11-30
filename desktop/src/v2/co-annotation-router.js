@@ -86,6 +86,12 @@ export function isValidGeometry(geom) {
         (geom.ends[0].x !== geom.ends[1].x || geom.ends[0].y !== geom.ends[1].y);
     case 'rect':
       return pt(geom.min) && pt(geom.max) && geom.max.x > geom.min.x && geom.max.y > geom.min.y;
+    case 'polyline': {
+      if (!Array.isArray(geom.vertices) || geom.vertices.length < 2) return false;
+      const vertices = Array.from(geom.vertices);
+      const first = vertices[0];
+      return vertices.every(pt) && vertices.some(p => p.x !== first.x || p.y !== first.y);
+    }
     case 'polygon':
       return Array.isArray(geom.vertices) && geom.vertices.length >= 3 && geom.vertices.every(pt);
     default:
@@ -114,7 +120,7 @@ export function computeBounds(shapes = []) {
     } else if (g.kind === 'rect' && g.min && g.max) {
       push(g.min.x, g.min.y);
       push(g.max.x, g.max.y);
-    } else if (g.kind === 'polygon' && Array.isArray(g.vertices)) {
+    } else if ((g.kind === 'polygon' || g.kind === 'polyline') && Array.isArray(g.vertices)) {
       for (const v of g.vertices) push(v?.x, v?.y);
     }
   }
