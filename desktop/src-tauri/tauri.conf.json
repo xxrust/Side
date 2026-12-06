@@ -53,6 +53,7 @@
       "../scripts/agy-bridge.mjs": "bridge/agy-bridge.mjs",
       "../scripts/agy-role.mjs": "bridge/agy-role.mjs",
       "../scripts/codex-mcp-relay.mjs": "bridge/codex-mcp-relay.mjs",
+      "../scripts/project-codex-session.mjs": "bridge/project-codex-session.mjs",
       "../scripts/json-rpc-peer.mjs": "bridge/json-rpc-peer.mjs",
       "../node_modules/@agentclientprotocol/codex-acp/dist/index.js": "bridge/codex-acp/index.mjs",
       "../scripts/codex-role.mjs": "bridge/codex-role.mjs",

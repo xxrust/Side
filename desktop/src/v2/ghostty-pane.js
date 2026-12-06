@@ -12,6 +12,7 @@
  *                       into hover-preview + click-jump links.
  */
 
+import {COMPANION_COMMANDS, isCommandHelp} from './companion-commands.js';
 import {Ghostty, init as initGhostty, Terminal as GhosttyTerminal, FitAddon} from 'ghostty-web';
 import {invoke, isTauri} from '@tauri-apps/api/core';
 import {listen} from '@tauri-apps/api/event';
@@ -169,35 +170,12 @@ function stitchTerminalRows(getRow, lineNumber) {
 const BARE_FILE = /(?<![^\s\x22'\x60<([{=，。；：、])(?:(?:file:\/\/|\/|[a-z]:[\\/])[^\s\x22'\x60<>\[\]{}]+?\.(?:png|jpe?g|bmp|webp|gif|tiff?|md|json|txt|pdf))(?=$|[\s\x22'\x60>\])},;!?，。；：、]|\.(?=\s|$))/gi;
 const QUOTED_FILE = /([\x22'\x60])((?:file:\/\/|\/|[a-z]:[\\/])[^\x22'\x60\r\n]+?\.(?:png|jpe?g|bmp|webp|gif|tiff?|md|json|txt|pdf))\1/gi;
 
-const COMPANION_COMMANDS = new Map([
-  ['/open', [' [路径]', '打开 .agentcv 项目']],
-  ['/new-project', [' [名称]', '新建空白视觉项目']],
-  ['/save', ['', '保存当前工作区']],
-  ['/run', ['', '本图实算（原图+矢量）']],
-  ['/next', ['', '切换到下一张原图并实算']],
-  ['/batch', ['', '连续运行全图集']],
-  ['/stop', ['', '停止连续运行']],
-  ['/explain', [' [节点]', '让 Agent 对照源码用公式解释检测逻辑']],
-  ['/keys', ['', '显示/切换画布快捷键速查栏 (?)']],
-  ['/graph', ['', '打开方案流程图 (⌘G)']],
-  ['/ontology', ['', '打开项目本体 (⌘O)']],
-  ['/matrix', ['', '打开样本矩阵 (⌘4)']],
-  ['/history', ['', '打开验收账本 (⌘5)']],
-  ['/gc', ['', '清理孤儿资产并压缩工作区']],
-  ['/define', ['', '切换到定义语境']],
-  ['/implement', ['', '切换到实现语境']],
-  ['/verify', ['', '切换到验证语境']],
-  ['/pin', ['', '锁定视口']],
-  ['/unpin', ['', '解锁视口']],
-  ['/focus', [' <token>', '跳转到图像、ROI 或对照']],
-  ['/cv-help', ['', '显示 AgentCV 命令速查']],
-]);
-
 const PROMPT_CONTROL = /[\x00-\x1f\x7f]/;
 const BRACKETED_PASTE = /^\x1b\[200~([\s\S]*)\x1b\[201~$/;
 
 function companionCommand(line) {
   if (!line?.startsWith('/') || PROMPT_CONTROL.test(line)) return null;
+  if (isCommandHelp(line)) return '/cv-help';
   const [name, arg] = line.trimEnd().split(/\s+/, 2);
   const command = COMPANION_COMMANDS.get(name.toLowerCase());
   return command && (!arg || command[0]) ? name.toLowerCase() : null;
@@ -300,6 +278,8 @@ export class GhosttyPane {
     this.ptyDraftLine = '';
     this.showSlashHelp = false;
     this.ptyStarting = false;
+    this.spawnSequence = 0;
+    this.spawnQueue = Promise.resolve();
     this.disposed = false;
     this.localLine = '';
     this.localHistory = [];
@@ -328,6 +308,15 @@ export class GhosttyPane {
     this.store.addEventListener('saved', () => this._updateProjectButton());
     this.store.addEventListener('project-loaded', e => {
       this._updateProjectButton();
+      if (e.detail?.switched && this.term) {
+        this.localLine = '';
+        this.localHistory = [];
+        this.localHistoryIdx = -1;
+        this._resetPtyDraft();
+        this.term.reset?.();
+        this.term.clear?.();
+        if (isTauri()) this.spawnPty({fresh:Boolean(e.detail.fresh)});
+      }
       if (!isTauri() && this.term) {
         const title = e.detail?.title || this.store.projectTitle;
         const count = e.detail?.imageCount ?? 0;
@@ -491,6 +480,15 @@ export class GhosttyPane {
       return this._submitPtySlash(this.ptyDraftLine);
     }
 
+    if (this.issueQuote && (data === '\r' || data === '\n')) {
+      const context = this.issueQuote;
+      this.issueQuote = null;
+      if (context.book === this.store.issues && this.pty.agentProfile) {
+        const groupId = context.book.quotedQuestion(this.ptyDraftLine, context);
+        if (groupId) this._writePty(' （请先用 report_issue_case 将问题组 ' + groupId + ' 的标题概括为我观察到的现象。）');
+      }
+    }
+    if (data === '\x03' || data === '\x15') this.issueQuote = null;
     const previous = this.ptyDraftLine;
     const paste = data.match(BRACKETED_PASTE);
     const text = paste ? paste[1] : data;
@@ -509,6 +507,7 @@ export class GhosttyPane {
   }
 
   _resetPtyDraft(showHelp = false) {
+    this.issueQuote = null;
     this.ptyDraftLine = '';
     this.showSlashHelp = showHelp;
     this._renderDock();
@@ -679,7 +678,7 @@ export class GhosttyPane {
     try {
       const unlistenExit = await listen('ghostty-pty-exit', ev => {
         const {sessionId} = ev.payload || {};
-        if (!this.pty || sessionId !== this.pty.id) return;
+        if (!this.pty || this.pty.exited || sessionId !== this.pty.id) return;
         this.pty.exited = true;
         this._resetPtyDraft();
         this.term.writeln('\r\n\x1b[38;5;244m[ghostty]\x1b[0m 进程已退出，点击 ↻ 重启或切换引擎。');
@@ -712,7 +711,7 @@ export class GhosttyPane {
   }
 
   _updateProjectButton() {
-    const projectPath = this.store.projectPath;
+    const projectPath = this.store.agentCwd;
     this.projectBtn.hidden = !isTauri() || !this.term || this.ptyStarting ||
       !projectPath || projectPath === '/' || projectPath === this.pty?.projectPath;
   }
@@ -721,23 +720,26 @@ export class GhosttyPane {
     const cli = this.store.cliInfo || {};
     const bridge = this.store.bridgeInfo || {};
     const profile = this.profileSelect.value || 'codex';
-    const cwd = this.store.projectPath === '/' ? undefined : this.store.projectPath || undefined;
+    const cwd = this.store.agentCwd || this.store.projectPath || undefined;
     const env = {};
-    if (bridge.url) env.AGENTCV_BRIDGE_URL = bridge.url;
+    if (bridge.url) env.AGENTCV_BRIDGE_URL = bridge.url + '/' + this.store.bridgeScope;
     if (bridge.token) env.AGENTCV_BRIDGE_TOKEN = bridge.token;
     if (bridge.mcpScript) env.AGENTCV_MCP_SCRIPT = bridge.mcpScript;
     if (bridge.cliScript) env.AGENTCV_CLI_SCRIPT = bridge.cliScript;
-    if (cwd) env.AGENTCV_PROJECT_PATH = cwd;
+    if (this.store.projectPath) env.AGENTCV_PROJECT_PATH = this.store.projectPath;
 
     if (profile === 'codex' && cli.codex) {
       // Run Codex in its native full-screen alt-screen TUI so the prompt stays anchored at the bottom.
       const args = resumeSessionId ? ['resume', resumeSessionId] : [];
+      // The package is identified by AGENTCV_PROJECT_PATH and the project bridge.
+      // Opening it must not require a writable-root grant from the CLI.
       if (cwd) args.push('-C', cwd);
       if (bridge.mcpScript && cli.node) {
         args.push(
           '-c', `mcp_servers.agentcv.command=${tomlString(cli.node)}`,
           '-c', `mcp_servers.agentcv.args=[${tomlString(bridge.mcpScript)}]`,
           '-c', 'mcp_servers.agentcv.env_vars=["AGENTCV_BRIDGE_URL","AGENTCV_BRIDGE_TOKEN"]',
+          '-c', 'mcp_servers.agentcv.tool_timeout_sec=900',
         );
       }
       return {command: cli.codex, args, cwd, env};
@@ -751,41 +753,51 @@ export class GhosttyPane {
     return {command: cli.shell || '/bin/zsh', args: ['-l'], cwd, env, missingCli: profile === 'shell' ? null : profile};
   }
 
-  async spawnPty({fresh = false} = {}) {
-    if (!isTauri() || !this.term || this.ptyStarting || this.disposed) return;
+  spawnPty({fresh = false} = {}) {
+    if (!isTauri() || !this.term || this.disposed) return;
+    const sequence = ++this.spawnSequence;
+    const scope = this.store.bridgeScope;
+    const current = () => sequence === this.spawnSequence && scope === this.store.bridgeScope && !this.disposed;
+    if (fresh && this.profileSelect.value === 'codex') {
+      this.store.codexSince = Date.now();
+      this.store.setCodexSessionId(null);
+      this.store.saveCompanionState({immediate:true}).catch(err => this.store._reportCompanionSaveError(err));
+    }
     this.ptyStarting = true;
     this._updateProjectButton();
+    // Invalidate input/output synchronously, including a spawn still awaiting native acknowledgement.
+    if (this.pty) this.pty.exited = true;
+    this.spawnQueue = this.spawnQueue.then(() => this._replacePty(current, fresh));
+    return this.spawnQueue;
+  }
+
+  async _replacePty(current, fresh) {
     let pty;
     try {
+      if (!current()) return;
       await this._listenPtyEvents();
-      if (this.disposed) return;
+      if (!current()) return;
       if (this.pty) {
         await invoke('ghostty_pty_kill', {sessionId: this.pty.id});
         this.pty = null;
       }
-      if (this.disposed) return;
-      const projectPath = this.store.projectPath;
+      const cwd = await this.store.ensureAgentDirectory();
+      if (!current()) return;
+      if (!cwd) throw Error('无法创建当前项目的工作目录');
       const profile = this.profileSelect.value || 'codex';
-      let spec = this._buildSpawnSpec();
       let resumeId = null;
-      if (profile === 'codex' && this.store.cliInfo?.codex) {
-        if (fresh) {
-          this.store.setCodexSessionId(null);
-        } else {
-          resumeId = await invoke('ghostty_latest_codex_session', {
-            cwd: spec.cwd || null,
-            preferredSessionId: this.store.codexSessionId || null,
-            projectHint: this.store.projectTitle || null,
-          }).catch(() => null);
-          if (this.disposed || this.store.projectPath !== projectPath) return;
-          resumeId = (this.profileSelect.value || 'codex') === profile && typeof resumeId === 'string'
-            ? resumeId.trim() || null : null;
-          if ((this.profileSelect.value || 'codex') === profile) this.store.setCodexSessionId(resumeId);
-          spec = this._buildSpawnSpec({resumeSessionId: resumeId});
-        }
+      let lookupError;
+      if (!fresh && profile === 'codex' && this.store.cliInfo?.codex) {
+        resumeId = await invoke('ghostty_latest_codex_session', {
+          cwd, legacyCwd: this.store.legacyAgentCwd, since: this.store.codexSince,
+        }).catch(err => { lookupError = err; return null; });
+        if (!current()) return;
+        this.store.setCodexSessionId(resumeId);
       }
+      const spec = this._buildSpawnSpec({resumeSessionId: resumeId});
       this._resetPtyDraft();
       this.term.clear?.();
+      if (lookupError) this._ptyError('查询项目历史失败，已启动空白对话', lookupError);
       this.term.writeln(`\x1b[38;5;38magentcv\x1b[0m \x1b[38;5;244m▸ ghostty-vt · ${resumeId ? 'codex resume' : this.profileSelect.value} · mcp ${this.store.bridgeInfo ? 'online' : 'offline'}\x1b[0m`);
       if (spec.missingCli) this._ptyError('找不到所选引擎', `${spec.missingCli}，启动 ${spec.command}`);
       const id = `ghostty-${crypto.getRandomValues(new Uint32Array(2)).join('-')}`;
@@ -799,6 +811,7 @@ export class GhosttyPane {
         env: spec.env,
       });
       pty = {
+        agentProfile: !spec.missingCli && profile !== 'shell' ? profile : null,
         id, ready, writes: ready.catch(() => {}), projectPath: spec.cwd, queryTail: '', exited: false,
         osc8: createOsc8Tracker(), outputDecoder: new TextDecoder(),
       };
@@ -806,9 +819,9 @@ export class GhosttyPane {
       await ready;
     } catch (err) {
       if (pty && this.pty === pty) this.pty = null;
-      if (!this.disposed) this._ptyError('启动失败', err);
+      if (current()) this._ptyError('启动失败', err);
     } finally {
-      this.ptyStarting = false;
+      if (current()) this.ptyStarting = false;
       this._updateProjectButton();
     }
   }
@@ -830,6 +843,9 @@ export class GhosttyPane {
       this.store.emitChange('toast', {level: 'info', text: '浏览器预览模式无法唤起原生 Ghostty.app；桌面版可直接一键接管同一 MCP 会话'});
       return;
     }
+    const scope = this.store.bridgeScope;
+    await this.spawnQueue;
+    if (!await this.store.ensureAgentDirectory() || scope !== this.store.bridgeScope) return;
     const spec = this._buildSpawnSpec({resumeSessionId: this.store.codexSessionId});
     const quotedArgs = [spec.command, ...spec.args].map(a => `'${a.replace(/'/g, "'\\''")}'`);
     const commandLine = `exec ${quotedArgs.join(' ')}`;
@@ -865,6 +881,31 @@ export class GhosttyPane {
 
   focus() {
     this.term?.textarea?.focus({preventScroll: true});
+  }
+
+  rememberIssueQuote(token, panel, markNumber) {
+    if (!this.pty?.agentProfile || (token && !/^@(img|roi):/.test(token))) return;
+    const image = this.store.activeImage();
+    if (!image) return;
+    const number = markNumber || /^@roi:.*#(\d+)$/.exec(token)?.[1];
+    const book = this.store.issues;
+    const entry = book.capture(image, this.store.activeStepNodeId, null, {numbers: number ? [Number(number)] : undefined});
+    this.issueQuote = {book, token, image, entry, preview: panel.snapshot()};
+  }
+
+  async sendIssueTask(prompt) {
+    const pty = this.pty;
+    if (!pty?.agentProfile || pty.exited || !isTauri()) throw Error('请启动 Agent 终端后，在问题组中重试发送。');
+    if (pty.projectPath && pty.projectPath !== this.store.agentCwd) throw Error('终端正在切换项目，请稍后重试。');
+    if (this.ptyDraftLine !== '') throw Error('请先提交或清空终端中正在编辑的内容，再发送任务单。');
+    const project = this.store.project;
+    const send = pty.writes.then(async () => {
+      if (this.store.project !== project || this.ptyDraftLine !== '') throw Error('项目或终端草稿已经改变，请重试。');
+      if (this.pty !== pty || pty.exited) throw Error('Agent 会话已切换，请重试。');
+      await invoke('ghostty_pty_write', {sessionId: pty.id, dataBase64: utf8ToBase64('\x1b[200~' + prompt + '\x1b[201~\r')});
+    });
+    pty.writes = send.catch(() => {});
+    await send;
   }
 
   sendTerminalCommand(line) {
@@ -1016,7 +1057,7 @@ export class GhosttyPane {
         };
         options.append(btn);
       }
-      strip.append(options, el('div', 'v2-ghostty-slash-note', 'Codex 原生命令（/model /compact /mcp /new 等）直接回车执行'));
+      strip.append(options, el('div', 'v2-ghostty-slash-note', 'Codex 原生命令（/model /compact /mcp 等）直接回车执行'));
       this.dock.append(strip);
     }
     for (const chip of chips) {

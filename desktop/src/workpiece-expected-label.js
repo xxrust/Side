@@ -44,9 +44,13 @@ function resolveImage(project,image,scheme){
  if(Array.isArray(value.categoryIds)){
   if(value.categoryIds.length!==1)return unavailable('EXPECTED_FINAL_CATEGORY_NOT_UNIQUE');
   category=categories.find(c=>c.id===value.categoryIds[0]);
+  if(!category && value.datasetLabel) {
+   const matches=categories.filter(c => c.label===value.datasetLabel || c.title===value.datasetLabel);
+   if(matches.length===1)category=matches[0];
+  }
   if(!category){
    const labels=sourceMeaningLabels(image),meaning=image?.sourceMeaning;
-   if(meaning?.actor==='human'&&labels.length){
+   if(!value.datasetLabel&&meaning?.actor==='human'&&labels.length){
     const matches=labels.map(label=>categories.filter(c=>c.id===label||c.label===label)),ids=new Set(matches.flat().map(c=>c.id));
     if(matches.every(g=>g.length===1)&&ids.size===1)category=matches[0][0];
    }
@@ -67,7 +71,14 @@ export function resolveWorkpieceExpected(project,unit,scheme=(project.data||proj
  const image=readImage(project,ids[0]);if(!image)return {expected:null,reason:'EXPECTED_IMAGE_UNAVAILABLE',origin:{kind:'image-expected',imageId:ids[0]}};
  return resolveImage(project,image,scheme);
 }
-export function humanAnnotatedCategoryIssues(project,scheme){
+export function evaluationAnswer(resolution, allowedIds) {
+ const stored=resolution.origin?.stored;
+ if(resolution.reason!=='EXPECTED_CATEGORY_UNDEFINED' || !stored?.datasetLabel ||
+    stored.provenance?.type!=='human' || stored.provenance.status!=='confirmed' || !stored.provenance.ref ||
+    stored.categoryIds?.length!==1 || !allowedIds.has(stored.categoryIds[0])) return null;
+ return {expected:{categoryIds:[...stored.categoryIds],provenance:clone(stored.provenance)},origin:resolution.origin,reason:null};
+}
+export function humanAnnotatedCategoryIssues(project,scheme,{sampleEvaluation=false}={}){
  if(scheme?.execution?.unit!=='workpiece')return [];
  const data=project?.data||project||{},images=Array.isArray(data.images)?data.images:[];
  if(!images.length)return [];
@@ -75,11 +86,12 @@ export function humanAnnotatedCategoryIssues(project,scheme){
  const sources=(data.visualInquiry?.boards||[]).flatMap(b=>b.projectSpaces?.sources||[]);
  const scopedIds=sources.length?new Set(sources.flatMap(s=>s.imageIds||[])):null;
  const categories=Array.isArray(scheme?.classificationSpec?.categories)?scheme.classificationSpec.categories:[];
+ const evaluationIds=new Set(sampleEvaluation?(data.sampleCategories||[]).map(c=>c.id):[]);
  const missing=new Map(),record=label=>{const key=String(label||'').trim();if(key)missing.set(key,(missing.get(key)||0)+1);};
  for(const image of images){
   if(!image||references.has(image.id)||(scopedIds&&!scopedIds.has(image.id)))continue;
   const resolved=resolveImage(project,image,scheme);
-  if(resolved.expected)continue;
+  if(resolved.expected || (sampleEvaluation && evaluationAnswer(resolved,evaluationIds)))continue;
   if(resolved.reason==='EXPECTED_SOURCE_LABEL_UNMAPPED'){
    const labels=sourceMeaningLabels(image),quality=image?.sourceMeaning?.fields?.quality;
    let added=false;
@@ -87,6 +99,7 @@ export function humanAnnotatedCategoryIssues(project,scheme){
    if(!added&&labels.length>1)record(labels.join('＋'));
    else if(!added&&quality)record(({OK:'良品(OK)',NG:'不良品(NG)',UNKNOWN:'UNKNOWN'})[quality]||quality);
   }else if(resolved.reason==='EXPECTED_CATEGORY_UNDEFINED'){
+   if(image.expected?.datasetLabel){record(image.expected.datasetLabel);continue;}
    const labels=image?.sourceMeaning?.actor==='human'?sourceMeaningLabels(image):[];
    if(labels.length)for(const label of labels)record(label);
    else for(const id of image?.expected?.categoryIds||[])record(id);

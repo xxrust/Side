@@ -11,6 +11,7 @@ import {SessionStore} from './session-store.js';
 import {VisionStage} from './vision-stage.js';
 import {GhosttyPane} from './ghostty-pane.js';
 import {ProjectionHost, CommandPalette} from './projections.js';
+import {mountDatasetControls} from './dataset-controls.js';
 import './v2.css';
 
 function el(tag, cls, text) {
@@ -103,9 +104,17 @@ async function boot() {
     ghosttyPane.focus();
   };
 
+  const deliverIssueTask = async prompt => {
+    await ghosttyPane.sendIssueTask(prompt);
+    if (terminalHidden) toggleTerminalVisibility(false);
+  };
   const stage = new VisionStage({
     store,
-    onQuoteToken: token => ghosttyPane.injectToken(token),
+    onIssueTask: deliverIssueTask,
+    onQuoteToken: (token, label) => {
+      ghosttyPane.rememberIssueQuote(token, stage.issuePanel);
+      ghosttyPane.injectToken(label ? token + ' ' + JSON.stringify(label) : token);
+    },
     onRunStep: focusNodeId => runWithToast('current', {focusNodeId, diagnostics: true, preserveView: true}),
     onRequestFocusTerminal: () => {
       if (terminalHidden) toggleTerminalVisibility(false);
@@ -151,8 +160,23 @@ async function boot() {
     onReturnToStage: () => stage.root.focus(),
   });
 
+  store.addEventListener('marks-changed', event => {
+    const {mark, imageId} = event.detail;
+    if (mark && imageId === store.activeImage()?.id) {
+      // The stage paints the committed annotation before the next keyboard event.
+      queueMicrotask(() => {
+        if (imageId === store.activeImage()?.id) ghosttyPane.rememberIssueQuote(null, stage.issuePanel, mark.number);
+      });
+    }
+  });
+
   const palette = new CommandPalette({
     store,
+    onIssuePanel: mode => {
+      if (store.projection !== 'stage') store.setProjection('stage');
+      if (mode === 'submit') stage.issuePanel.grouping();
+      else stage.issuePanel.history();
+    },
     onRunTerminalCommand: line => {
       if (terminalHidden) toggleTerminalVisibility(false);
       return ghosttyPane.sendTerminalCommand(line);
@@ -164,6 +188,7 @@ async function boot() {
     onOpenExternalGhostty: () => ghosttyPane.openExternalGhostty(),
     onToggleFilmstrip: () => stage.toggleFilmstrip(),
   });
+  const datasetControls = mountDatasetControls(store,stage);
   cmdBtn.onclick = () => palette.open();
 
   // Hidden browser file input for non-Tauri `/open`
@@ -261,12 +286,17 @@ async function boot() {
     nextImgBtn.disabled = !hasNav;
 
     const hasSteps = Boolean(store.project.purposeScheme?.operatorGraph?.nodes?.length);
-    actions.hidden = !hasSteps;
     const isDatasetRunning = store.busy && store.runScope === 'dataset';
+    runCurrentBtn.hidden = !hasSteps;
     runCurrentBtn.disabled = store.busy || !img;
     runNextBtn.disabled = store.busy || imgs.length < 2;
-    runNextBtn.hidden = imgs.length < 2;
+    runNextBtn.hidden = !hasSteps || imgs.length < 2;
+    runBatchBtn.hidden = !hasSteps;
     runBatchBtn.disabled = (store.busy && !isDatasetRunning) || !imgs.length;
+    resultsBtn.hidden = !hasSteps;
+    stepBtn.textContent = hasSteps ? '流程图' : '流程图 · 未形成';
+    stepBtn.classList.toggle('is-empty', !hasSteps);
+    stepBtn.title = hasSteps ? '展开全屏方案流程图 (⌘G)' : '当前尚未形成流程图；点击查看说明 (⌘G)';
     runBatchBtn.classList.toggle('is-stop', isDatasetRunning);
     runCurrentBtn.textContent = store.runScope === 'current' ? '运行中…' : '▶ 运行本图';
     const progress = store.runProgress;
@@ -334,7 +364,7 @@ async function boot() {
   }, {capture: true});
 
   window.addEventListener('keydown', e => {
-    if (store.activity.composition || e.isComposing) return;
+    if (stage.markEditor?.open || document.querySelector('.v2-vm-export[open]') || datasetControls.dialog.open || stage.issuePanel.dialog.open || store.activity.composition || e.isComposing) return;
     const isMac = /mac/i.test(navigator.platform || navigator.userAgent);
     const inGhostty = ghosttyPane.containsFocus();
     // Preserve Unix/readline Ctrl+K/B/J/G/O inside real Ghostty PTY on macOS; use ⌘ for workbench accelerators.
@@ -344,6 +374,8 @@ async function boot() {
     if (meta && key === 'k') {
       e.preventDefault();
       if (palette.isOpen()) palette.close();
+      else if (store.projection === 'stage' && !inGhostty && store.issues.data.draft.length &&
+          !e.target?.closest?.('input,textarea,[contenteditable="true"]')) stage.issuePanel.grouping();
       else palette.open();
       return;
     }
@@ -414,6 +446,8 @@ async function boot() {
 
   if (isTauri()) {
     await listen('app-exit-requested', async () => {
+      await store.pendingSave?.promise?.catch(err => store.emitChange('toast', {level:'error',text:String(err)}));
+      await store.issues.flush().catch(err => store.emitChange('toast', {level: 'error', text: String(err)}));
       await store.saveCompanionState({immediate: true}).catch(err => {
         store.emitChange('toast', {level: 'warn', text: `无法保存 AgentCV v2 恢复资料：${err?.message || err}`});
       });

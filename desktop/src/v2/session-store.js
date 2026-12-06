@@ -1,3 +1,5 @@
+import {contourObjects, structuredOverlay} from './structured-overlay.js';
+import {rememberAlias} from './mark-aliases.js';
 /**
  * AgentCV v2 Session Command Boundary & Local MCP/CLI Dispatcher.
  *
@@ -7,6 +9,7 @@
 
 import {Channel, invoke, isTauri} from '@tauri-apps/api/core';
 import {listen} from '@tauri-apps/api/event';
+import {documentationSchema, reviewNodeDocumentation, setNodeDocumentation, validateNodeDocumentation} from '../node-documentation.js';
 import {Workspace} from '../workspace.js';
 import {decode, decodeBytes} from '../image.js';
 import {compactProjectForSave} from '../project-serialization.js';
@@ -16,7 +19,7 @@ import {auditSchemeUnderstanding} from '../semantic-scheme.js';
 import {adaptNativePipelineResponse, runDatasetScheme, runPurposeScheme} from '../algorithm-workspace.js';
 import {isWorkpiecePlan} from '../workpiece-plan.js';
 import {createInspectionRecords} from '../inspection-records.js';
-import {installProjectResources} from '../project-resources.js';
+import {addProjectResource, installProjectResources} from '../project-resources.js';
 import {DEFAULT_BATCH_ARTIFACT_RETENTION} from '../artifact-retention.js';
 import {workpieceArtifactPixel} from '../workpiece-live-state.js';
 import {purposeNodeTitle} from '../purpose-node-presentation.js';
@@ -37,6 +40,10 @@ import {
   planLazyPixelPayload,
   parsePromptReferences,
 } from './visual-ref-protocol.js';
+import {DatasetActions} from './dataset-actions.js';
+import {sampleRunInventory} from './sample-matrix.js';
+import {inspectionReport} from './inspection-report.js';
+import {IssueBook, issueTools, issueToolCall} from './issue-book.js';
 import {layoutFlowchart} from './tui-flowchart.js';
 
 const COMPANION_SCHEMA = 'agentcv-v2-companion-1';
@@ -45,6 +52,13 @@ const COMPANION_SAVE_EVENTS = [
   'marks-changed', 'image-selected', 'step-changed', 'presentation-applied',
   'project-loaded', 'codex-session-changed', 'chip-added', 'saved',
 ];
+
+async function legacyWorkspaceId(path) {
+  if (!path) return crypto.randomUUID();
+  const bytes = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(path)));
+  const hex = Array.from(bytes.slice(0, 16), byte => byte.toString(16).padStart(2, '0')).join('');
+  return [hex.slice(0,8), hex.slice(8,12), hex.slice(12,16), hex.slice(16,20), hex.slice(20)].join('-');
+}
 
 function recentCompanionProjects(projects, limit = 20) {
   return Object.fromEntries(Object.entries(projects || {})
@@ -72,36 +86,6 @@ const categoryOf = record => record.result || record.classification || record;
 const nodeWithNoRun = state => ['SKIPPED', 'PENDING', 'DECLARED'].includes(state?.status);
 const regressionOf = record => record.regression?.status || record.regressionStatus ||
   (typeof record.regression === 'string' ? record.regression : null);
-const contourObjects = run => (run?.structuredLayers || []).flatMap(layer => layer.objects || []);
-const isModel = item => item.id.endsWith('-model') && item.points.length >= 20;
-
-function structuredOverlay(run) {
-  const objects = contourObjects(run).map(({id = '', label = '', geometry}) => ({
-    id, label, points: (geometry?.points || []).map(point => {
-      const [x, y] = Array.isArray(point) ? point : [point?.x, point?.y];
-      return {x, y};
-    }).filter(({x, y}) => Number.isFinite(x) && Number.isFinite(y)),
-    group: id.startsWith('lid') ? 'lid' : id.startsWith('pkg') ? 'pkg' : 'other',
-  })).filter(item => item.points.length);
-  const models = new Set(objects.filter(isModel).map(item => item.group));
-  const edgeBadges = new Set();
-  const items = objects.map(item => {
-    const {id, label, points, group} = item;
-    const isSupport = id.endsWith('-support') || label.includes('像素支持');
-    const closed = !isSupport && isModel(item);
-    let badge = null;
-    if (closed) {
-      badge = {lid: 'lid 盖板', pkg: 'pkg 底座'}[group] || label;
-    } else if (!isSupport && points.length === 2 && group !== 'other' && !models.has(group) && !edgeBadges.has(group)) {
-      badge = group;
-      edgeBadges.add(group);
-    }
-    return {...item, color: {lid: '#38bdf8', pkg: '#34d399', other: '#f59e0b'}[group],
-      isSupport, closed, dashed: /estimated|推估/i.test(label), lineWidth: closed ? 2 : 1.25, badge};
-  });
-  return items.length ? {kind: 'structured', items} : null;
-}
-
 function legacyVerdictRecord(acceptance, imageId) {
   const judgement = acceptance?.judgement?.images?.find(image => image.imageId === imageId);
   if (!judgement) return null;
@@ -170,10 +154,12 @@ function normalizeAgentGeometry(shape) {
       if (!min || !max) return {kind};
       return {
         kind,
+        ...(g.angleDeg != null && {angleDeg:g.angleDeg}),
         min: {x: Math.min(min.x, max.x), y: Math.min(min.y, max.y)},
         max: {x: Math.max(min.x, max.x), y: Math.max(min.y, max.y)},
       };
     }
+    case 'arrow':
     case 'line':
     case 'measure': {
       const ends = points(g.ends ??
@@ -224,7 +210,7 @@ export const V2_MCP_TOOLS = [
   },
   {
     name: 'annotate_overlay',
-    description: '在指定原图上添加洋红色 L2 Agent 矢量标注（rect、line、polyline、polygon、circle、point、measure）或派生对比视图。',
+    description: '在指定原图上添加洋红色 L2 Agent 矢量标注（rect、arrow、line、polyline、polygon、circle、point、measure）或派生对比视图。',
     inputSchema: {
       type: 'object',
       properties: {
@@ -238,7 +224,8 @@ export const V2_MCP_TOOLS = [
             properties: {
               id: {type: 'string'},
               label: {type: 'string'},
-              kind: {type: 'string', enum: ['rect', 'line', 'polyline', 'polygon', 'circle', 'point', 'measure']},
+              kind: {type: 'string', enum: ['rect', 'arrow', 'line', 'polyline', 'polygon', 'circle', 'point', 'measure']},
+              angleDeg: {type:'number', description:'矩形绕中心顺时针旋转的角度；min/max 是旋转前的角点'},
               min: agentPointSchema,
               max: agentPointSchema,
               p: agentPointSchema,
@@ -285,6 +272,24 @@ export const V2_MCP_TOOLS = [
     inputSchema: {type: 'object', properties: {code: {type: 'string'}}, required: ['code']},
   },
   {
+    name: 'review_node_documentation',
+    description: '交付前检查当前方案各节点 L1。列出正文缺失或与摘要相同的节点；指定 node_id 可读回工程师看到的正文、程序与参数，逐项核对选中依据和失效条件。finding 为空仍需内容审阅。',
+    inputSchema: {type: 'object', properties: {node_id: {type: 'string'}}},
+  },
+  {
+    name: 'register_documentation_figure',
+    description: '保存固定样本的 PNG 工程配图。传入本地生成的 PNG 的 base64 内容，返回正文用的 Markdown 引用。图注应注明来源、步骤与坐标系。',
+    annotations: {readOnlyHint:false, destructiveHint:false, idempotentHint:true, openWorldHint:false},
+    inputSchema: {type:'object', properties:{name:{type:'string'}, png_base64:{type:'string'}, caption:{type:'string'}}, required:['name','png_base64','caption']},
+  },
+  {
+    name: 'set_node_documentation',
+    description: '仅更新当前方案的 L1 设计说明。随后用 review_node_documentation 读回核对。',
+    annotations: {readOnlyHint:false, destructiveHint:false, idempotentHint:true, openWorldHint:false},
+    inputSchema: {type:'object', properties:{node_id:{type:'string'}, scheme_id:{type:'string'}, documentation:documentationSchema},
+      required:['node_id','documentation']},
+  },
+  {
     name: 'update_scheme_node',
     description: '编辑当前方案内指定算子节点。提供 code 时默认 language: "rust"，Python 作为 fallback 可显式选择 language: "python"。保留未提供字段，并将项目标记为未保存。',
     inputSchema: {
@@ -294,7 +299,7 @@ export const V2_MCP_TOOLS = [
         language: {type: 'string', enum: ['rust', 'python']},
         code: {type: 'string'},
         parameters: {type: 'object'},
-        documentation: {type: 'string'},
+        documentation: documentationSchema,
         title: {type: 'string'},
       },
       required: ['node_id'],
@@ -302,13 +307,26 @@ export const V2_MCP_TOOLS = [
   },
   {
     name: 'run_inspection',
-    description: '执行当前方案的真实检测（scope: "current" 单件试算 或 "dataset" 全图集回归）。编写算子优先使用原生 Rust（language: "rust"），Python 作为 fallback。',
+    description: '直接后台运行算法。current 对本图或 image_id 试算，返回分类、逐节点量测值和耗时；dataset 运行全图集并返回统计。在 AgentCV 中执行检测时优先调用此工具。',
+    annotations: {readOnlyHint:false, destructiveHint:false, idempotentHint:false, openWorldHint:false},
     inputSchema: {
       type: 'object',
       properties: {
         scope: {type: 'string', enum: ['current', 'dataset'], default: 'current'},
+        image_id: {type:'string', description:'可选，单件试算的工件图像 ID'},
       },
     },
+  },
+  {
+    name: 'get_inspection_result',
+    description: '读取一张图最近一次检测的分类和节点量测值，无需重跑。用 node_id 单独查询某个节点。',
+    inputSchema: {type:'object', properties:{image_id:{type:'string'}, node_id:{type:'string'}}},
+  },
+  {
+    name: 'save_project',
+    description: '将当前工程和实算记录保存至工程包。首次保存需提供新的 .agentcv 绝对路径。',
+    annotations: {readOnlyHint:false, destructiveHint:false, idempotentHint:false, openWorldHint:false},
+    inputSchema: {type:'object', properties:{path:{type:'string',description:'仅首次保存使用'}}},
   },
   {
     name: 'open_projection',
@@ -326,14 +344,21 @@ export const V2_MCP_TOOLS = [
     description: '从磁盘重新载入当前已打开的 .agentcv 项目（例如在磁盘上修改方案后同步到当前画布），尽量保持当前活动图与 L1 人工标注不丢失。',
     inputSchema: {type: 'object', properties: {}},
   },
-].map(tool => ({...tool, annotations: companionToolAnnotations}));
+].map(tool => ({annotations:companionToolAnnotations, ...tool})).concat(issueTools);
 
 export class SessionStore extends EventTarget {
   constructor() {
     super();
     this.project = new Workspace();
+    this.issues = new IssueBook(this);
+    this.dataset = new DatasetActions(this);
     this.projectPath = null;
     this.projectTitle = '未命名项目';
+    this.project.data.agentWorkspaceId = crypto.randomUUID();
+    this.agentCwd = null;
+    this.legacyAgentCwd = null;
+    this.bridgeScope = crypto.randomUUID();
+    this.codexSince = 0;
     this.codexSessionId = null;
     this.companionState = {schema: COMPANION_SCHEMA, lastProjectPath: null, projects: {}};
     this.companionSaveTimer = null;
@@ -463,6 +488,10 @@ export class SessionStore extends EventTarget {
       activeImageName: activeImage?.name || null,
       activeStepNodeId: this.activeStepNodeId,
       codexSessionId: this.codexSessionId,
+      workspaceId: this.project.data.agentWorkspaceId,
+      codexSince: this.codexSince,
+      legacyAgentCwd: this.legacyAgentCwd,
+      markAliases:this.project.data.markAliases,
       humanMarksByImage: Object.fromEntries(marks),
       allocatorCounters: Object.fromEntries(counters),
       agentTurnsByImage: Object.fromEntries(turns),
@@ -477,6 +506,7 @@ export class SessionStore extends EventTarget {
     const activeImage = images.find(image => image.id === snapshot.activeImageId) ||
       images.find(image => image.name && image.name === snapshot.activeImageName);
     if (activeImage) this.project.data.activeId = activeImage.id;
+    if (snapshot.markAliases) this.project.data.markAliases = structuredClone(snapshot.markAliases);
     const stepId = snapshot.activeStepNodeId;
     this.activeStepNodeId = this.project.purposeScheme?.operatorGraph?.nodes?.some(node => node.id === stepId) ? stepId : null;
     this.activeStepArtifactId = null;
@@ -521,11 +551,43 @@ export class SessionStore extends EventTarget {
       ? activeId
       : (markedImages.at(-1)?.id || null);
     this.inspectionCleanView = false;
+    this.codexSince = snapshot.codexSince || 0;
     this.setCodexSessionId(snapshot.codexSessionId);
     this.emitChange('marks-changed');
     this.emitChange('step-changed', {nodeId: this.activeStepNodeId});
     this.emitChange('image-selected', {imageId: this.activeImage()?.id || null});
     this.emitChange('presentation-applied');
+  }
+
+  getRecentProjects() {
+    const entries = Object.entries(this.companionState?.projects || {})
+      .filter(([path, snap]) => typeof path === 'string' && path.trim() && snap && typeof snap === 'object')
+      .sort(([, a], [, b]) => (Number(b.savedAt) || 0) - (Number(a.savedAt) || 0));
+    const seen = new Set();
+    const list = [];
+    const push = (path, savedAt = 0) => {
+      if (!path || seen.has(path)) return;
+      seen.add(path);
+      const trimmed = path.replace(/[\\/]+$/, '');
+      const parts = trimmed.split(/[\\/]/);
+      const base = parts.pop() || trimmed;
+      const parent = parts.at(-1) || '';
+      const inManagedWorkspace = /[\\/]studio\.agentcv\.desktop[\\/]workspaces[\\/]/i.test(trimmed);
+      const name = base.replace(/\.agentcv$/i, '') || base;
+      list.push({
+        path,
+        name,
+        folder: inManagedWorkspace ? '工作区' : parent,
+        savedAt: Number(savedAt) || 0,
+        current: path === this.projectPath,
+      });
+    };
+    if (this.projectPath && !entries.some(([p]) => p === this.projectPath)) {
+      push(this.projectPath, Date.now());
+    }
+    for (const [path, snap] of entries) push(path, snap.savedAt);
+    if (this.companionState?.lastProjectPath) push(this.companionState.lastProjectPath, 0);
+    return list;
   }
 
   async loadCompanionState() {
@@ -590,15 +652,11 @@ export class SessionStore extends EventTarget {
       this.cliInfo = await invoke('ghostty_detect_clis');
       this.bridgeInfo = await invoke('session_bridge_start');
       await listen('agentcv-bridge-request', async event => {
-        const {requestId, channel, payload} = event.payload || {};
+        const {requestId} = event.payload || {};
         if (!requestId) return;
         let reply;
         try {
-          if (channel === 'mcp') {
-            reply = await this._handleMcpRequest(payload);
-          } else {
-            reply = await this.executeSlashCommand(payload?.raw || payload?.command || 'status');
-          }
+          reply = await this.dispatchBridgeRequest(event.payload);
         } catch (err) {
           reply = {error: err?.message || String(err)};
         }
@@ -610,6 +668,28 @@ export class SessionStore extends EventTarget {
       this.emitChange('toast', {level: 'warn', text: `Session Bridge 未就绪：${err?.message || err}`});
       return null;
     }
+  }
+
+  async dispatchBridgeRequest({scope, channel, payload}) {
+    if (scope !== this.bridgeScope) throw Error('此终端所属的项目会话已经切换。');
+    if (channel === 'mcp') {
+      const result = await this._handleMcpRequest(payload);
+      if (scope !== this.bridgeScope) throw Error('项目已切换，此请求已结束。');
+      return result;
+    }
+    return this.executeSlashCommand(payload?.raw || payload?.command || 'status');
+  }
+
+  async agentDirectory(id) {
+    if (!isTauri()) return null;
+    return invoke('project_agent_workspace', {workspaceId: id});
+  }
+
+  async ensureAgentDirectory() {
+    const project = this.project;
+    const cwd = this.agentCwd || await this.agentDirectory(project.data.agentWorkspaceId);
+    if (this.project === project) this.agentCwd = cwd;
+    return cwd;
   }
 
   activeImage() {
@@ -646,7 +726,8 @@ export class SessionStore extends EventTarget {
 
   async loadImageBitmap(img) {
     if (!img) return null;
-    const key = `${this.project.epoch}:${img.id}`;
+    const project = this.project;
+    const key = `${project.epoch}:${img.id}`;
     if (this.decodedCache.has(key)) return this.decodedCache.get(key);
     let dataURL = img.dataURL || img.dataUrl;
     if (!dataURL && typeof this.project.readImageAsset === 'function') {
@@ -655,6 +736,7 @@ export class SessionStore extends EventTarget {
     if (!dataURL) return null;
     const decoded = await decode(dataURL);
     const entry = {dataURL, bitmap: decoded.image || decoded.bitmap || decoded, width: decoded.width || img.width, height: decoded.height || img.height};
+    if (project !== this.project) throw Error('项目已切换');
     this.decodedCache.set(key, entry);
     return entry;
   }
@@ -779,6 +861,7 @@ export class SessionStore extends EventTarget {
       author: 'human',
       createdAt: new Date().toISOString(),
     };
+    if (label) rememberAlias(this.project.data.markAliases ??= {}, geometry.kind, label);
     const list = [...this.getHumanMarks(img.id), mark];
     this.humanMarks.set(img.id, list);
     this.lastAnnotatedImageId = img.id;
@@ -805,7 +888,7 @@ export class SessionStore extends EventTarget {
     return true;
   }
 
-  moveHumanMark(imageId, markId, geometry) {
+  moveHumanMark(imageId, markId, geometry, label) {
     const img = this.findImage(imageId);
     if (!img || !isValidGeometry(geometry)) return false;
     const list = [...this.getHumanMarks(img.id)];
@@ -814,7 +897,9 @@ export class SessionStore extends EventTarget {
     if (!before || before.geometry.kind !== geometry.kind) return false;
     const ref = this.imageRefOf(img);
     const revision = uid();
-    const mark = {...before, geometry, revision, uri: canonicalUri('roi', {
+    const nextLabel = label ?? before.label;
+    if (nextLabel && nextLabel !== before.label) rememberAlias(this.project.data.markAliases ??= {}, geometry.kind, nextLabel);
+    const mark = {...before, label:nextLabel, geometry, revision, uri: canonicalUri('roi', {
       assetId: ref.assetId, imageRev: ref.revision, frame: ref.frame, markId: `m${before.number}`, markRev: revision,
     })};
     list[index] = mark;
@@ -1016,6 +1101,28 @@ export class SessionStore extends EventTarget {
     };
   }
 
+  async inspectionResult(image, nodeId) {
+    const project = this.project;
+    const live = this.liveWorkpieceResults.get(image.id);
+    const execution = live ? null : this._savedImageExecution(image.id);
+    const unit = execution?.units.findLast(item => unitMatchesImage(item,image.id));
+    const acceptance = project.data.purposeAcceptance;
+    const record = live?.record || unit || legacyVerdictRecord(acceptance,image.id);
+    const runIds = new Set(unit?.runIds || acceptance?.runIds || []);
+    let runs = live?.runs || (project.data.algorithmRuns || []).filter(r =>
+      runIds.has(r.runId) && (unit || runMatchesImage(r,image.id)));
+    if (!live && unit?.recordRef && runs.length < runIds.size && (!nodeId || !runs.some(r => r.schemeNodeId === nodeId))) {
+      const saved = await createInspectionRecords(invoke).read(unit.recordRef);
+      if (this.project !== project || this._savedImageUnit(image.id) !== unit ||
+          saved.executionId !== execution.id || saved.record?.unitId !== unit.unitId || !unitMatchesImage(saved.record,image.id)) {
+        throw Error('检测记录已变更，请重新读取');
+      }
+      runs = (saved.runs || []).filter(r => runIds.has(r.runId));
+    }
+    if (!record && !runs.length) return null;
+    return inspectionReport(image, record, runs, this.getImageVerdict(image.id), nodeId);
+  }
+
   _imageRuns(imageId) {
     const live = this.liveWorkpieceResults.get(imageId)?.runs || [];
     const archived = this.archivedStep?.imageId === imageId && this.archivedStep.unit === this._savedImageUnit(imageId)
@@ -1024,6 +1131,12 @@ export class SessionStore extends EventTarget {
       [...live].reverse(),
       [...(archived ? [archived] : []), ...(this.project.data.algorithmRuns || []).filter(run => runMatchesImage(run, imageId)).reverse()],
     ];
+  }
+
+  runArtifactURL(imageId, run, artifact, unitId) {
+    const cached = this.liveWorkpieceResults.get(imageId)?.artifactsByRun?.get(run?.runId);
+    return artifact.dataURL || artifact.dataUrl || cached?.find(item => item.id === artifact.id)?.dataURL ||
+      workpieceArtifactPixel(this.project, run?.workpieceUnit?.id || unitId, run?.runId, artifact.id);
   }
 
   getStepViewForImage(imageId, nodeId) {
@@ -1036,11 +1149,9 @@ export class SessionStore extends EventTarget {
     if (!run && !nodeState) return null;
     const artifacts = [];
     const metadataOnlyArtifactNames = [];
-    const cached = live?.artifactsByRun?.get(run?.runId) || [];
     for (const artifact of run?.artifacts || []) {
       if (artifact.type !== 'image') continue;
-      const url = artifact.dataURL || artifact.dataUrl || cached.find(item => item.id === artifact.id)?.dataURL ||
-        workpieceArtifactPixel(this.project, run.workpieceUnit?.id || record?.unitId, run.runId, artifact.id);
+      const url = this.runArtifactURL(imageId, run, artifact, record?.unitId);
       if (typeof url === 'string' && /^(?:data:image\/|https?:\/\/|agentcv-memory:\/\/|asset:\/\/|blob:)/i.test(url)) {
         artifacts.push({...artifact, dataURL: url});
       } else {
@@ -1270,7 +1381,9 @@ export class SessionStore extends EventTarget {
     if (!isTauri()) throw new Error('浏览器预览模式不支持读取本地绝对路径，请拖入 .agentcv 文件夹或 JSON 文件');
     const project = this.project;
     const epoch = project.epoch;
+    const opening = ++this.projectLoadSequence;
     const loaded = await invoke('open_project_document', {path});
+    if (opening !== this.projectLoadSequence) throw Error('项目载入已被较新的操作取代');
     if (restore && (this.project !== project || project.epoch !== epoch || this.projectPath !== path)) {
       throw new Error('项目已切换，无法重新载入');
     }
@@ -1282,8 +1395,10 @@ export class SessionStore extends EventTarget {
       this.emitChange('request-browser-file-open');
       return {text: '已弹出浏览器文件选择器'};
     }
+    const opening = ++this.projectLoadSequence;
     const loaded = await invoke('open_project', {directory: this.projectPath ? this.projectPath.replace(/\/[^/]+$/, '') : null});
     if (!loaded) return {text: '已取消打开项目'};
+    if (opening !== this.projectLoadSequence) throw Error('项目载入已被较新的操作取代');
     return this._applyLoadedProject(loaded, loaded.documentPath || loaded.directory || null);
   }
 
@@ -1307,14 +1422,32 @@ export class SessionStore extends EventTarget {
     if (this.companionSaveTimer !== null) {
       this.saveCompanionState({immediate: true}).catch(err => this._reportCompanionSaveError(err));
     }
+    await this.pendingSave?.promise;
+    await this.issues.flush();
+    const issues = new IssueBook(this);
+    if (path) await issues.load(path);
+    const snapshots = this.companionState.projects;
+    const savedId = data.agentWorkspaceId;
+    const samePath = Boolean(path && path === this.projectPath);
+    const byPath = path && Object.hasOwn(snapshots, path) ? snapshots[path] : null;
+    const snapshot = restore || (savedId
+      ? [byPath, ...Object.values(snapshots)].find(item => item?.workspaceId === savedId)
+      : byPath);
+    const id = savedId || snapshot?.workspaceId || (samePath && this.project.data.agentWorkspaceId) || await legacyWorkspaceId(path);
+    project.data.agentWorkspaceId = id;
+    const switched = this.project.data.agentWorkspaceId !== id;
+    const cwd = (!switched && this.agentCwd) || await this.agentDirectory(id);
+    if (sequence !== this.projectLoadSequence) throw new Error('项目载入已被较新的操作取代');
+    this.issues = issues;
     this.project = project;
     this.projectPath = path;
-    this.projectTitle = data.name || (path ? path.split('/').filter(Boolean).pop().replace(/\.agentcv$/, '') : '已载入项目');
+    this.projectTitle = data.name || (path ? path.split(/[\\/]/).filter(Boolean).pop().replace(/\.agentcv$/, '') : '已载入项目');
+    this.agentCwd = cwd;
+    this.legacyAgentCwd = snapshot?.legacyAgentCwd || (!savedId ? path : null);
+    if (switched) this.bridgeScope = crypto.randomUUID();
     this._resetProjectSessionState();
-    const snapshots = this.companionState.projects;
-    const snapshot = restore || (path && Object.hasOwn(snapshots, path) ? snapshots[path] : null);
     if (snapshot) this.restoreProjectSessionState(snapshot);
-    this.emitChange('project-loaded', {title: this.projectTitle, path: this.projectPath, imageCount: (this.project.data.images || []).length});
+    this.emitChange('project-loaded', {title: this.projectTitle, path: this.projectPath, imageCount: (this.project.data.images || []).length, switched});
     return {
       ok: true,
       title: this.projectTitle,
@@ -1340,18 +1473,37 @@ export class SessionStore extends EventTarget {
   async newProject(name = '新视觉项目') {
     const sequence = ++this.projectLoadSequence;
     if (this.projectPath) await this.saveCompanionState({immediate: true}).catch(err => this._reportCompanionSaveError(err));
+    await this.pendingSave?.promise;
+    await this.issues.flush();
+    const id = crypto.randomUUID();
+    const cwd = await this.agentDirectory(id);
     if (sequence !== this.projectLoadSequence) throw new Error('项目载入已被较新的操作取代');
+    this.issues = new IssueBook(this);
     this.project = new Workspace();
+    this.project.data.agentWorkspaceId = id;
+    this.agentCwd = cwd;
+    this.legacyAgentCwd = null;
+    this.bridgeScope = crypto.randomUUID();
     this._wireWorkspaceStorage();
     this.project.data.name = name;
     this.projectPath = null;
     this.projectTitle = name;
     this._resetProjectSessionState();
-    this.emitChange('project-loaded', {title: this.projectTitle, path: null, imageCount: 0});
+    this.emitChange('project-loaded', {title: this.projectTitle, path: null, imageCount: 0, switched: true, fresh: true});
     return {ok: true, title: name, text: `已新建空白项目「${name}」。将图像直接拖入左侧视觉舞台，或在终端执行 /import。`};
   }
 
   _resetProjectSessionState() {
+    this.runAbortController?.abort();
+    this.busy = false;
+    this.runScope = null;
+    this.directive = null;
+    this.emitChange('directive-changed', {directive:null});
+    this.pendingProposals = [];
+    this.seenEvents.clear();
+    this.codexSince = 0;
+    this.dataset.close();
+    this.dataset.labelUndo=[];
     this.decodedCache.clear();
     this._resetInspection();
     this.allocator = new AnchorAllocator();
@@ -1370,36 +1522,35 @@ export class SessionStore extends EventTarget {
   }
 
   async importLocalFiles(fileList) {
-    const files = Array.from(fileList || []).filter(f => /\.(png|jpe?g|bmp|webp|tif|tiff)$/i.test(f.name));
-    if (!files.length) return {ok: false, text: '未检测到可导入的图像文件'};
-    let added = 0;
-    for (const file of files) {
-      const dataURL = await new Promise((resolve, reject) => {
-        const reader = new FileReader();
-        reader.onload = () => resolve(String(reader.result));
-        reader.onerror = () => reject(reader.error || new Error('读取图像失败'));
-        reader.readAsDataURL(file);
-      });
-      const decoded = await decode(dataURL);
-      const id = uid();
-      this.project.data.images.push({
-        id,
-        name: file.name,
-        width: decoded.width,
-        height: decoded.height,
-        dataURL,
-        sourcePath: file.path || file.name,
-      });
-      if (!this.project.data.activeId) this.project.data.activeId = id;
-      added++;
-    }
-    this.project.dirty = true;
-    this.navEpoch++;
-    this.emitChange('project-loaded', {title: this.projectTitle, imageCount: this.project.data.images.length});
-    return {ok: true, added, text: `已导入 ${added} 张图像，当前共 ${this.project.data.images.length} 张`};
+    return this.dataset.import('', fileList);
   }
 
-  async saveProject() {
+  persistDatasetEdits() {
+    if (!this.projectPath && this.pendingSave?.project !== this.project) return Promise.resolve();
+    return this.saveProject();
+  }
+
+  saveProject(firstPath = null) {
+    const project = this.project;
+    if (this.pendingSave?.project === project) {
+      if (firstPath && firstPath !== this.pendingSave.firstPath) throw Error('正在保存到另一位置');
+      this.pendingSave.again = true;
+      return this.pendingSave.promise;
+    }
+    const job = {project, firstPath, again:false};
+    this.pendingSave = job;
+    job.promise = (async () => {
+      let result;
+      do {
+        job.again = false;
+        result = await this._saveProject(firstPath);
+      } while (result.ok && job.again && this.project === project);
+      return result;
+    })().finally(() => { if (this.pendingSave === job) this.pendingSave = null; });
+    return job.promise;
+  }
+
+  async _saveProject(firstPath) {
     if (!isTauri()) {
       this.project.dirty = false;
       this.emitChange('saved');
@@ -1409,11 +1560,14 @@ export class SessionStore extends EventTarget {
     const compacted = compactProjectForSave(project.data);
     const savedPath = await invoke('save_project_document', {
       content: JSON.stringify(compacted),
-      path: this.projectPath || null,
+      path: this.projectPath || firstPath || null,
+      ...(firstPath && !this.projectPath && {createNew:true}),
     });
     if (!savedPath) return {ok: false, text: '已取消保存'};
     if (this.project === project) {
       this.projectPath = savedPath;
+      this.issues.path = savedPath;
+      await this.issues.flush();
       project.dirty = false;
       this.emitChange('saved', {path: savedPath});
     }
@@ -1456,21 +1610,25 @@ export class SessionStore extends EventTarget {
     return null;
   }
 
-  async runInspection(scope = 'current', {focusNodeId, diagnostics, preserveView = false} = {}) {
+  async runInspection(scope = 'current', {focusNodeId, diagnostics, preserveView = false, imageId} = {}) {
     if (!isTauri()) return {ok: false, text: '浏览器预览模式无法执行 Python/Rust 实算，请在桌面版 AgentCV.app 中运行'};
     if (this.busy) return {ok: false, text: '当前已有检测任务正在运行'};
     const project = this.project;
     const epoch = project.epoch;
     const scheme = project.purposeScheme;
     const batch = scope === 'dataset';
-    const img = batch ? null : this.activeImage();
+    if (imageId && (batch || (!isWorkpiecePlan(scheme) && imageId !== this.activeImage()?.id))) return {ok: false, text: '当前方案未提供按工件单独执行的入口'};
+    const img = batch ? null : imageId ? project.data.images.find(i => i.id === imageId) : this.activeImage();
     if (!batch && !img) return {ok: false, text: '请先选择一张图像'};
     if (!scheme?.operatorGraph?.nodes?.length) {
       return {ok: false, text: '当前项目尚无已编译方案节点，请在终端让 Agent 建立方案'};
     }
     const wantDiagnostics = !batch && (diagnostics ?? Boolean(focusNodeId || this.activeStepNodeId != null));
     const isCurrentProject = () => this.project === project && project.epoch === epoch;
-    if (!preserveView) this._beginInspectionView({batch});
+    if (!preserveView) {
+      this.dataset.close();
+      this._beginInspectionView({batch});
+    }
     const followNavEpoch = this.navEpoch;
     const batchTracker = {lastImageId: null, displayedId: null, lastPaintAt: 0};
     const controller = new AbortController();
@@ -1499,6 +1657,8 @@ export class SessionStore extends EventTarget {
       const result = isWorkpiecePlan(scheme)
         ? await runDatasetScheme(project, execute, {
           ...(!batch && {units: [{id: img.id, imageIds: [img.id]}]}),
+          sampleEvaluation: true,
+          snapshotSampleSources: sampleRunInventory,
           executeSession,
           signal: controller.signal,
           fileBackedInputs: true,
@@ -1510,7 +1670,7 @@ export class SessionStore extends EventTarget {
             let streamedImageId = null;
             if (batch) {
               this.runProgress = progress;
-              streamedImageId = this._followBatchUnit(progress, followNavEpoch, batchTracker);
+              if (!preserveView) streamedImageId = this._followBatchUnit(progress, followNavEpoch, batchTracker);
             } else {
               const entry = project.data.datasetExecutions.at(-1);
               if (entry?.id === progress.id) entry.inspectionScope = 'current';
@@ -1568,11 +1728,13 @@ export class SessionStore extends EventTarget {
       if (isCurrentProject()) this.emitChange('run-completed', {scope, error});
       throw error;
     } finally {
-      if (this.runAbortController === controller) this.runAbortController = null;
-      this.runProgress = null;
-      this.runScope = null;
-      this.busy = false;
-      this.emitChange('busy', {busy: false, scope});
+      if (this.runAbortController === controller) {
+        this.runAbortController = null;
+        this.runProgress = null;
+        this.runScope = null;
+        this.busy = false;
+        this.emitChange('busy', {busy: false, scope});
+      }
     }
   }
 
@@ -1639,11 +1801,20 @@ export class SessionStore extends EventTarget {
     const argStr = parts.slice(1).join(' ').trim();
 
     switch (cmd) {
+      case 'import':
+        return this.dataset.import(trimmed.replace(/^\/?import\b/i,'').trim());
+      case 'label':
+        return this.dataset.label(trimmed.replace(/^\/?label\b/i,'').trim());
       case 'new-project':
       case 'new':
         return this.newProject(argStr || '新视觉项目');
       case 'open':
-        return argStr ? this.openProjectByPath(argStr) : this.openProjectDialog();
+        if (argStr) return this.openProjectByPath(argStr);
+        if (this.hasProjectPicker && this.getRecentProjects().length) {
+          this.emitChange('open-project-picker');
+          return {ok: true, text: '选择最近项目或浏览系统文件夹'};
+        }
+        return this.openProjectDialog();
       case 'save':
         return this.saveProject();
       case 'run':
@@ -1658,11 +1829,22 @@ export class SessionStore extends EventTarget {
       case 'view':
         return {...this.setProjection('stage'), text: '已返回主视觉画布'};
       case 'graph':
-      case 'flow':
-        return {...this.setProjection('graph'), text: '已全屏展开方案流程图（按 Esc 返回画布）'};
+      case 'flow': {
+        const hasGraph = Boolean(this.project.purposeScheme?.operatorGraph?.nodes?.length);
+        return {
+          ...this.setProjection('graph'),
+          text: hasGraph
+            ? '已全屏展开方案流程图（按 Esc 返回画布）'
+            : '当前尚未形成流程图，已打开状态说明（按 Esc 返回画布）',
+        };
+      }
       case 'ontology':
       case 'onto':
         return {...this.setProjection('ontology'), text: '已全屏展开项目本体规格（按 Esc 返回画布）'};
+      case 'confusion':
+        this.setProjection('matrix');
+        this.emitChange('open-confusion');
+        return {ok:true,text:'已打开混淆矩阵'};
       case 'matrix':
       case 'stats':
         return {...this.setProjection('matrix'), text: '已展开全图集实算矩阵与统计（按 Esc 返回画布）'};
@@ -1741,6 +1923,7 @@ export class SessionStore extends EventTarget {
             '  /explain [节点]  让 Agent 对照源码用数学公式解释检测逻辑',
             '  /keys           显示画布快捷键速查条（画布内也可按 ? 显隐）',
             '  /graph (⌘G)     全屏流程图      /ontology (⌘O) 项目本体规格',
+            '  /import [folder 或路径…] 导图       /label [类别名] 连续或单张分类',
             '  /matrix (⌘4)    样本精度矩阵    /history (⌘5)  版本与验收历史',
             '  /open [路径]    打开项目        /new-project   新建项目',
             '  /save | /gc     保存工作区 / 压缩清理    /focus <token> 聚焦图像或 ROI',
@@ -1836,7 +2019,7 @@ export class SessionStore extends EventTarget {
    * Materialize real lossless PNG base64 crops (Clean Overview + Native ROI Crops + Pairwise Union Crop)
    * using OffscreenCanvas / HTMLCanvasElement on the active decoded pixels.
    */
-  async materializeVisualRef({refs = [], image_id = null} = {}) {
+  async materializeVisualRef({refs = [], image_id = null} = {}, snapshotMarks = null) {
     const parsed = refs.flatMap(r => {
       const hit = parsePromptReferences(String(r));
       return hit.length ? hit : [{kind: 'img', target: String(r), number: null}];
@@ -1849,7 +2032,7 @@ export class SessionStore extends EventTarget {
     if (!decoded) throw new Error(`无法解码图像像素：${img.name}`);
 
     const refNumbers = new Set(parsed.filter(p => p.number != null).map(p => p.number));
-    const allMarks = this.getHumanMarks(img.id);
+    const allMarks = snapshotMarks ?? this.getHumanMarks(img.id);
     const chosenMarks = refNumbers.size ? allMarks.filter(m => refNumbers.has(m.number)) : allMarks;
 
     const frame = this.imageRefOf({...img, width: decoded.width, height: decoded.height});
@@ -1891,6 +2074,12 @@ export class SessionStore extends EventTarget {
     };
   }
 
+  _setNodeDocumentation(args) {
+    const result = setNodeDocumentation(this.project, args.node_id, args.documentation, {schemeId:args.scheme_id});
+    if (result.changed) this.emitChange('node-documentation-updated', {nodeId:result.nodeId});
+    return result;
+  }
+
   /**
    * Handle MCP JSON-RPC requests arriving from real Ghostty CLI (`codex` / `agy` / `claude`).
    */
@@ -1906,6 +2095,7 @@ export class SessionStore extends EventTarget {
     const name = params.name;
     const args = params.arguments || {};
 
+    if (issueTools.some(tool => tool.name === name)) return issueToolCall(this, name, args);
     switch (name) {
       case 'compile_rust_operator': {
         if (typeof args.code !== 'string' || !args.code.trim()) throw new Error('需要 Rust 算子源码');
@@ -1915,6 +2105,30 @@ export class SessionStore extends EventTarget {
         } catch (error) {
           return {isError: true, content: [{type: 'text', text: String(error?.message || error)}]};
         }
+      }
+      case 'review_node_documentation': {
+        const nodes = reviewNodeDocumentation(this.project.purposeScheme, args.node_id);
+        return {content:[{type:'text', text:JSON.stringify(nodes)}]};
+      }
+      case 'register_documentation_figure': {
+        const caption = typeof args.caption === 'string' ? args.caption.trim() : '';
+        if (!caption || /[\]\r\n]/.test(caption)) throw Error('图注须为单行文字，不能包含 ]');
+        if (typeof args.png_base64 !== 'string' || !args.png_base64.trim()) throw Error('需要 PNG 的 base64 内容');
+        let raw;
+        try {
+          raw = atob(args.png_base64.trim());
+        } catch {
+          throw Error('PNG base64 编码无效');
+        }
+        const bytes = Uint8Array.from(raw, c => c.charCodeAt(0));
+        if (bytes.length > 8 * 1024 * 1024) throw Error('单张说明配图不能超过 8 MiB');
+        if (bytes.length < 8 || ![137,80,78,71,13,10,26,10].every((v,i) => bytes[i] === v)) throw Error('配图须为 PNG 文件');
+        const resource = await addProjectResource(this.project, {name:args.name, mime:'image/png', bytes:bytes.buffer});
+        return {content:[{type:'text', text:JSON.stringify({sha256:resource.sha256, markdown:`![${caption}](agentcv-figure:${resource.sha256})`})}]};
+      }
+      case 'set_node_documentation': {
+        const result = this._setNodeDocumentation(args);
+        return {content:[{type:'text', text:JSON.stringify(result)}]};
       }
       case 'update_scheme_node': {
         const project = this.project;
@@ -1932,7 +2146,10 @@ export class SessionStore extends EventTarget {
         if ('parameters' in patch && (!patch.parameters || typeof patch.parameters !== 'object' || Array.isArray(patch.parameters))) {
           throw new Error('parameters 须为对象');
         }
-        if (Object.keys(patch).length) {
+        validateNodeDocumentation(patch.documentation);
+        if (Object.keys(patch).length === 1 && 'documentation' in patch) {
+          this._setNodeDocumentation(args);
+        } else if (Object.keys(patch).length) {
           project.mutate('scheme_node_updated', () => {
             Object.assign(node, structuredClone(patch));
             project.stale('Purpose 方案改变');
@@ -1959,6 +2176,11 @@ export class SessionStore extends EventTarget {
               imageCount: (this.project.data.images || []).length,
               activeImage: img ? {id: img.id, name: img.name, width: img.width, height: img.height} : null,
               humanMarks: marks.map(m => ({number: m.number, token: formatQuoteToken({kind: 'roi', imageName: img?.name, number: m.number}), geometry: m.geometry, label: m.label})),
+              projection:this.projection,
+              schemeNodes:(this.project.purposeScheme?.operatorGraph?.nodes || []).map(node => ({
+                id:node.id,title:purposeNodeTitle(this.project.purposeScheme,node),kind:node.kind,
+              })),
+              schemeEdges:(this.project.purposeScheme?.operatorGraph?.edges || []).map(({from,to}) => ({from,to})),
               schemeStatus: status.label,
               ontologyExceptions: {conflict: ex.conflict, unsettled: ex.unsettled, unverified: ex.unverified},
             }),
@@ -2055,8 +2277,34 @@ export class SessionStore extends EventTarget {
         };
       }
       case 'run_inspection': {
-        const res = await this.runInspection(args.scope || 'current');
-        return {content: [{type: 'text', text: JSON.stringify(res)}]};
+        const scope = args.scope ?? 'current';
+        if (!['current','dataset'].includes(scope)) throw Error('scope 应为 current 或 dataset');
+        if (scope === 'dataset' && args.image_id != null) throw Error('全图集运行不接受 image_id');
+        const image = args.image_id == null ? this.activeImage() :
+          this.project.data.images.find(item => item.id === args.image_id);
+        if (scope === 'current' && !image) throw Error('没有找到待检图像');
+        const project = this.project;
+        const res = await this.runInspection(scope, {preserveView:true, diagnostics:false, imageId:args.image_id});
+        if (this.project !== project) throw Error('项目已切换');
+        if (res.ok) {
+          res.result = scope === 'current' ? await this.inspectionResult(image) : this.getDatasetSummary();
+          if (scope === 'dataset') res.cancelled = Boolean(this.batchRunSummary?.cancelled);
+        }
+        return {isError:!res.ok, content:[{type:'text',text:JSON.stringify(res)}]};
+      }
+      case 'get_inspection_result': {
+        const image = args.image_id == null ? this.activeImage() : this.project.data.images.find(i => i.id === args.image_id);
+        if (!image) throw Error('没有找到指定图像');
+        const report = await this.inspectionResult(image,args.node_id);
+        if (!report) throw Error('此图尚无检测记录');
+        return {content:[{type:'text',text:JSON.stringify(report)}]};
+      }
+      case 'save_project': {
+        if (this.busy) throw Error('检测仍在运行，完成后可保存');
+        if (!this.projectPath && !args.path) throw Error('首次保存需要 .agentcv 绝对路径');
+        if (this.projectPath && args.path && this.projectPath !== args.path) throw Error('当前工程已有保存路径');
+        const res = await this.saveProject(this.projectPath ? null : args.path);
+        return {isError:!res.ok, content:[{type:'text',text:JSON.stringify(res)}]};
       }
       case 'open_projection': {
         const res = this.setProjection(args.view || 'stage');

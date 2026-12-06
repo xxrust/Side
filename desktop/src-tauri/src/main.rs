@@ -69,6 +69,8 @@ mod inspection_files;
 mod source_store;
 mod project_documents;
 mod ghostty_pty;
+mod issue_book;
+mod vm_export;
 mod session_bridge;
 
 struct PiProcess {
@@ -373,6 +375,10 @@ fn pi_send(command: Value, state: tauri::State<Session>) -> Result<(), String> {
     process.stdin.flush().map_err(|_| "Pi 写入失败".to_string())
 }
 fn main() {
+    if std::env::args().nth(1).as_deref() == Some("--write-vm43") {
+        if let Err(error) = vm_export::write_headless() { eprintln!("{error}"); std::process::exit(1); }
+        return;
+    }
     if std::env::args().nth(1).as_deref()==Some("--cv-resident-headless") {if let Err(error)=cv_runtime::headless_service(){eprintln!("{error}");std::process::exit(1);}return;}
     let app = tauri::Builder::default()
         .manage(Session::default())
@@ -461,7 +467,7 @@ fn main() {
             git_workspace::export_solution_project,
             git_workspace::import_solution_project,
             cv_runtime::read_recorded_algorithm_sources,
-            source_store::import_dataset_images,source_store::read_workspace_asset,source_store::read_workspace_image_bytes,source_store::open_dataset_workspace,
+            source_store::preview_image_import,source_store::index_selected_images,source_store::import_dataset_images,source_store::read_workspace_asset,source_store::read_workspace_image_bytes,source_store::open_dataset_workspace,
             inspection_files::save_inspection_unit,inspection_files::read_inspection_unit,inspection_files::list_inspection_units,inspection_files::read_inspection_artifact,inspection_files::prepare_external_run_files,inspection_files::open_external_run_file,
             app_session::read_app_session,
             app_session::write_app_session,
@@ -489,7 +495,13 @@ fn main() {
             pi_start,
             pi_send,
             ghostty_pty::ghostty_detect_clis,
+            ghostty_pty::project_agent_workspace,
             ghostty_pty::ghostty_latest_codex_session,
+            vm_export::export_vm43_operator,
+            vm_export::build_vm43_operator,
+            issue_book::read_issue_book,
+            issue_book::save_issue_book,
+            issue_book::read_issue_preview,
             ghostty_pty::v2_read_companion_state,
             ghostty_pty::v2_write_companion_state,
             ghostty_pty::ghostty_pty_spawn,

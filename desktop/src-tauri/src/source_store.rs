@@ -82,6 +82,63 @@ pub async fn import_dataset_images(app:tauri::AppHandle,folder:bool)->Result<Val
     let root=app.path().app_data_dir().map_err(|_|"无法建立图像来源目录")?.join("image-sources").join(&source_id);
     tauri::async_runtime::spawn_blocking(move||{let result=index_dataset_files(&root,&paths,&source_id).map(|mut result|{if let Some(images)=result["images"].as_array_mut(){for (image,path) in images.iter_mut().zip(paths.iter()){let relative=selected_root.as_ref().and_then(|r|path.strip_prefix(r).ok().map(|p|r.file_name().map(|n|PathBuf::from(n).join(p)).unwrap_or_else(||p.to_path_buf()))).unwrap_or_else(||PathBuf::from(path.file_name().unwrap_or_default()));image["sourceRelativePath"]=json!(relative.to_string_lossy().replace('\\',"/"));}}result["fileStructure"]=json!(structure);result});if result.is_err(){let _=fs::remove_dir_all(&root);}result}).await.map_err(|_|"图像来源索引服务失败")?
 }
+// The preview reads directory entries only. Copy original bytes after confirmation.
+fn inspect_import_selection(selected: Vec<PathBuf>) -> Result<Value, String> {
+    let mut rows = Vec::new();
+    let mut directory = None;
+    for path in &selected {
+        let path = path.canonicalize().map_err(|_| format!("路径不存在：{}", path.display()))?;
+        if path.is_dir() {
+            if selected.len() != 1 { return Err("请一次选择一个目录，或选择多张图片".into()); }
+            let title = path.file_name().unwrap_or_default().to_string_lossy().to_string();
+            let mut files = vec![];
+            collect(&path, &path, &mut files, &mut vec![], 0)?;
+            files.sort();
+            for file in files {
+                let relative = file.strip_prefix(&path).map_err(|e| e.to_string())?;
+                let group = relative.parent().and_then(|p| p.components().next())
+                    .map(|s| s.as_os_str().to_string_lossy().into_owned()).unwrap_or_else(|| title.clone());
+                rows.push(json!({"path":file, "group":group, "relative":relative}));
+            }
+            directory = Some(path);
+        } else {
+            if image_mime(&path).is_none() { return Err(format!("不支持的图片格式：{}", path.display())); }
+            rows.push(json!({"path":path, "group":"", "relative":path.file_name().unwrap_or_default().to_string_lossy()}));
+        }
+    }
+    Ok(json!({"directory":directory, "files":rows}))
+}
+
+#[tauri::command]
+pub async fn preview_image_import(folder: bool, paths: Vec<String>) -> Result<Value, String> {
+    let selected: Vec<PathBuf> = if paths.is_empty() {
+        let picker = rfd::AsyncFileDialog::new().set_title("导入图像源");
+        if folder { picker.pick_folder().await.into_iter().map(|f| f.path().to_owned()).collect() }
+        else { picker.add_filter("图片", &["bmp","png","jpg","jpeg","webp"]).pick_files().await
+            .unwrap_or_default().into_iter().map(|f| f.path().to_owned()).collect() }
+    } else {
+        paths.into_iter().map(|s| {
+            if let Some(rest) = s.strip_prefix("~/") {
+                if let Some(home) = std::env::var_os("HOME") { return PathBuf::from(home).join(rest); }
+            }
+            PathBuf::from(s)
+        }).collect()
+    };
+    tauri::async_runtime::spawn_blocking(move || inspect_import_selection(selected)).await.map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn index_selected_images(app:tauri::AppHandle, paths: Vec<PathBuf>) -> Result<Value,String> {
+    let id = format!("dataset-{}-{}",std::process::id(),std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH).map_err(|e| e.to_string())?.as_nanos());
+    let root = app.path().app_data_dir().map_err(|e| e.to_string())?.join("image-sources").join(&id);
+    tauri::async_runtime::spawn_blocking(move || {
+        let result = index_dataset_files(&root, &paths, &id);
+        if result.is_err() { let _ = fs::remove_dir_all(root); }
+        result
+    }).await.map_err(|e| e.to_string())?
+}
+
 #[tauri::command]
 pub async fn read_workspace_asset(root:String,asset:Value)->Result<Value,String>{
     tauri::async_runtime::spawn_blocking(move||{let bytes=crate::workspace::read_workspace_asset_bytes(Path::new(&root),&asset)?;let mime=asset["mime"].as_str().ok_or("图像类型缺失")?;if !mime.starts_with("image/"){return Err("此接口只读取图像资产".into());}Ok(json!({"dataUrl":format!("data:{mime};base64,{}",STANDARD.encode(&bytes)),"mime":mime,"sha256":asset["sha256"],"size":bytes.len()}))}).await.map_err(|_|"图像来源读取服务失败")?
@@ -104,6 +161,26 @@ pub async fn open_dataset_workspace(root:String)->Result<String,String>{
 mod tests{
  use super::*;
  fn temporary()->PathBuf{let path=std::env::temp_dir().join(format!("agentcv-dataset-{}-{}",std::process::id(),std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));fs::create_dir_all(&path).unwrap();path}
+ #[test]
+ fn command_preview_handles_files_nested_categories_and_selected_category_root() {
+    let root=temporary();
+    let group=root.join("划伤");
+    fs::create_dir_all(group.join("班次 A")).unwrap();
+    for file in [group.join("01 A.png"),group.join("班次 A/02.png"),root.join("03.png")] {
+        fs::write(file,b"metadata preview does not decode").unwrap();
+    }
+    let all=inspect_import_selection(vec![root.clone()]).unwrap();
+    let rows=all["files"].as_array().unwrap();
+    assert_eq!(rows.len(),3);
+    assert_eq!(rows.iter().filter(|v|v["group"]=="划伤").count(),2);
+    let selected=inspect_import_selection(vec![group.clone()]).unwrap();
+    assert!(selected["files"].as_array().unwrap().iter().any(|r|r["relative"]=="01 A.png" && r["group"]=="划伤"));
+    let loose=inspect_import_selection(vec![root.join("03.png"),group.join("01 A.png")]).unwrap();
+    assert_eq!(loose["files"].as_array().unwrap().len(),2);
+    assert!(loose["directory"].is_null());
+    assert!(inspect_import_selection(vec![root.join("missing")]).is_err());
+    fs::remove_dir_all(root).unwrap();
+ }
  #[test]
  fn source_tree_keeps_empty_folders_and_other_file_names_without_reading_contents(){
   let root=temporary();fs::create_dir(root.join("NG")).unwrap();fs::create_dir(root.join("empty")).unwrap();

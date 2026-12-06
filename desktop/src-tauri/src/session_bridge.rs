@@ -56,7 +56,7 @@ fn generate_token() -> String {
     hex
 }
 
-fn resolve_script(app: &tauri::AppHandle, name: &str) -> Result<PathBuf, String> {
+pub(crate) fn resolve_script(app: &tauri::AppHandle, name: &str) -> Result<PathBuf, String> {
     let dev = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .parent()
         .ok_or("找不到 desktop 目录")?
@@ -154,7 +154,8 @@ fn handle_client(
         return;
     }
 
-    if method != "POST" || (path != "/mcp" && path != "/command") {
+    let (scope, endpoint) = path.trim_start_matches('/').split_once('/').unwrap_or(("", ""));
+    if method != "POST" || scope.len() != 36 || !matches!(endpoint, "mcp" | "command") {
         write_http_response(&mut stream, "404 Not Found", &json!({"error": "not found"}));
         return;
     }
@@ -189,7 +190,8 @@ fn handle_client(
         "agentcv-bridge-request",
         json!({
             "requestId": req_id,
-            "channel": if path == "/mcp" { "mcp" } else { "cli" },
+            "scope": scope,
+            "channel": if endpoint == "mcp" { "mcp" } else { "cli" },
             "payload": payload,
         }),
     );

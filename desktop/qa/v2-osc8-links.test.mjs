@@ -170,13 +170,14 @@ test('file detection preserves a complete one-row path and defers to OSC 8', () 
   assert.deepEqual(plain.calls, [[path, {external: false}]]);
 });
 
-test('every advertised v2 companion tool has the local read-only annotations', async () => {
+test('issue reporting advertises local writes and existing companion annotations stay compatible', async () => {
   const {tools} = await new SessionStore()._handleMcpRequest({method: 'tools/list'});
   assert.equal(tools, V2_MCP_TOOLS);
   assert.ok(tools.some(tool => tool.name === 'reload_project'));
   for (const tool of tools) {
+    const writes = ['report_issue_case', 'record_visual_issue', 'save_project', 'run_inspection', 'set_node_documentation', 'register_documentation_figure'].includes(tool.name);
     assert.deepEqual(tool.annotations, {
-      readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false,
+      readOnlyHint: !writes, destructiveHint: false, idempotentHint: !writes || ['register_documentation_figure', 'set_node_documentation'].includes(tool.name), openWorldHint: false,
     }, tool.name);
   }
 });

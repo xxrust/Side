@@ -10,22 +10,29 @@
  * - Collapsible sample filmstrip (⌘B / CONTACT mode).
  */
 
+import {paintStructuredOverlay} from './structured-overlay.js';
+import {loadRaster, pixelReading, wheelScale, zoomAt} from './image-pixels.js';
 import {formatQuoteToken} from './visual-ref-protocol.js';
+import {circleThroughThreePoints, rectCorners, markHandles, reshapeMark} from './mark-geometry.js';
+import {openMarkEditor} from './mark-editor.js';
+import {IssuePanel} from './issue-panel.js';
 import {isValidGeometry} from './co-annotation-router.js';
 
 const ANNOTATION_TOOLS = [
-  ['select', '选择', '选择/移动/删除标注', 'v'],
+  ['select', '选择', '选择/拖动手柄调整标注', 'v'],
   ['point', '点', '单击标定关键点/角点/圆心/微缺陷中心', 'k'],
   ['line', '直线', '两点拖拽标定直边并测距/倾角', 'l'],
+  ['arrow', '箭头', '从箭尾拖到要指出的位置', 'a'],
   ['polyline', '折线', '逐点标定非闭合边缘/裂纹，双击或回车完成', 'e'],
   ['rect', '矩形框', '拖拽矩形框圈定 ROI 区域', 'r'],
   ['polygon', '多边形', '逐点标定闭合轮廓，双击或回车完成', 'p'],
-  ['circle', '圆', '圆心拖拽半径标定孔/焊球/圆角', 'c'],
+  ['circle', '圆', '依次点选圆周上三个点，第三点完成圆', 'c'],
 ];
 
 const TOOL_ICON_SVG = {
   select: '<path d="m6 3.5 12 7.8-5.6 1.3-2.5 5.9Z"/>',
   point: '<path d="M12 3v5M12 16v5M3 12h5M16 12h5"/><circle cx="12" cy="12" r="2.1" fill="currentColor" stroke="none"/>',
+  arrow: '<path d="M4 20 19 5M10 5h9v9"/>',
   line: '<path d="M6.6 17.4 17.4 6.6"/><circle cx="5.2" cy="18.8" r="2"/><circle cx="18.8" cy="5.2" r="2"/>',
   polyline: '<path d="M4 17.5 9.5 7.5 15 14.5 20 6"/><circle cx="4" cy="17.5" r="1.7" fill="currentColor" stroke="none"/><circle cx="9.5" cy="7.5" r="1.7" fill="currentColor" stroke="none"/><circle cx="15" cy="14.5" r="1.7" fill="currentColor" stroke="none"/><circle cx="20" cy="6" r="1.7" fill="currentColor" stroke="none"/>',
   rect: '<rect x="4" y="5.5" width="16" height="13" rx="1.2"/>',
@@ -46,12 +53,8 @@ function hitsGeometry(g, pt, scale) {
   const pad = 8 / scale;
   if (g.kind === 'point') return distance(pt, g.p) <= 10 / scale;
   if (g.kind === 'circle') return distance(pt, g.center) <= g.r + pad;
-  if (g.kind === 'rect') {
-    return pt.x >= g.min.x - pad && pt.x <= g.max.x + pad &&
-      pt.y >= g.min.y - pad && pt.y <= g.max.y + pad;
-  }
-  const path = g.vertices || g.ends;
-  const closed = g.kind === 'polygon';
+  const path = g.kind === 'rect' ? rectCorners(g) : g.vertices || g.ends;
+  const closed = g.kind === 'polygon' || g.kind === 'rect';
   let inside = false;
   for (let i = closed ? 0 : 1; i < path.length; i++) {
     const a = path.at(i - 1), b = path[i];
@@ -72,7 +75,7 @@ function dragGeometry({kind, start, end}) {
       max: {x: Math.max(start.x, end.x), y: Math.max(start.y, end.y)},
     };
   }
-  return kind === 'circle' ? {kind, center: start, r: distance(start, end)} : {kind, ends: [start, end]};
+  return {kind, ends: [start, end]};
 }
 
 function translateGeometry(g, from, to) {
@@ -115,13 +118,6 @@ function stepButton(label, active, action) {
   return button;
 }
 
-async function loadRaster(src) {
-  const bitmap = new Image();
-  bitmap.src = src;
-  await bitmap.decode();
-  return {bitmap, width: bitmap.naturalWidth, height: bitmap.naturalHeight};
-}
-
 function el(tag, cls, text) {
   const n = document.createElement(tag);
   if (cls) n.className = cls;
@@ -130,7 +126,7 @@ function el(tag, cls, text) {
 }
 
 export class VisionStage {
-  constructor({store, onQuoteToken, onRequestFocusTerminal, onRunStep}) {
+  constructor({store, onQuoteToken, onRequestFocusTerminal, onRunStep, onIssueTask}) {
     this.store = store;
     this.onQuoteToken = onQuoteToken;
     this.onRunStep = onRunStep;
@@ -167,13 +163,12 @@ export class VisionStage {
     this.filmstrip.hidden = true;
     this.filmstripVisible = false;
 
-    // 26px optical telemetry hairline + Zellij-style toggleable keyhint bar (visible on first open, toggle with ? or /keys)
     this.telemetry = el('footer', 'v2-telemetry');
     this.keybar = el('div', 'v2-keybar');
     this.keybar.setAttribute('aria-label', '常用快捷键速查');
-    let savedKeybarHidden = false;
-    try { savedKeybarHidden = globalThis.localStorage?.getItem('agentcv-v2-keybar') === 'hidden'; } catch { /* ignore */ }
-    this.keybarVisible = !savedKeybarHidden;
+    this.keybarVisible = true;
+    try { this.keybarVisible = globalThis.localStorage?.getItem('agentcv-v2-keybar') !== 'hidden'; } catch { /* ignore */ }
+    this.showToolHints = false;
     this._buildKeybar();
     this.root.append(this.stepBar, this.canvasWrap, this.filmstrip, this.telemetry, this.keybar);
 
@@ -202,6 +197,7 @@ export class VisionStage {
     this.pixelProbeCanvas.width = this.pixelProbeCanvas.height = 1;
     this.pixelProbeCtx = this.pixelProbeCanvas.getContext('2d', {willReadFrequently: true});
 
+    this.issuePanel = new IssuePanel(this, onIssueTask);
     this._buildTelemetry();
     this._bindEvents();
     this._bindStore();
@@ -292,7 +288,8 @@ export class VisionStage {
   _buildKeybar() {
     const items = [
       ['[ / ]', '切图'],
-      ['V K L E R P C', '标注'],
+      ...(this.showToolHints ? [['M', '标记问题图'], ['Enter', '选图归组']] : []),
+      ...(this.showToolHints ? ANNOTATION_TOOLS.map(([, label, , key]) => [key.toUpperCase(), label]) : []),
       ['Shift+画', '连标'],
       ['1-4', '图层'],
       ['Q', '引用'],
@@ -300,7 +297,6 @@ export class VisionStage {
       ['Space', '平移'],
       ['⌘G', '流程图'],
       ['⌘K', '命令'],
-      ['/cv-help', '速查'],
     ];
     const list = el('div', 'v2-keybar-list');
     for (const [k, label] of items) {
@@ -317,8 +313,9 @@ export class VisionStage {
   }
 
   toggleKeybar(force) {
-    this.keybarVisible = typeof force === 'boolean' ? force : !this.keybarVisible;
-    this.keybar.hidden = !this.keybarVisible;
+    this.keybarVisible = typeof force === 'boolean' ? force : !this.showToolHints;
+    this.showToolHints = this.keybarVisible;
+    this._buildKeybar();
     try { globalThis.localStorage?.setItem('agentcv-v2-keybar', this.keybarVisible ? 'visible' : 'hidden'); } catch { /* ignore */ }
     this._syncTelemetryButtons();
     this.resizeAndPaint();
@@ -368,6 +365,7 @@ export class VisionStage {
       });
     };
     this.store.addEventListener('project-loaded', () => {
+      this.markEditor?.close();
       this._clearDrawing();
       this.camera.fitted = true;
       this.selectedMarkId = null;
@@ -375,6 +373,7 @@ export class VisionStage {
       refresh();
     });
     this.store.addEventListener('image-selected', () => {
+      this.markEditor?.close();
       this._clearDrawing();
       this.camera.fitted = true;
       this.selectedMarkId = null;
@@ -601,7 +600,7 @@ export class VisionStage {
       ? formatQuoteToken({kind: 'roi', imageName: img.name, number: sel.number})
       : formatQuoteToken({kind: 'img', imageName: img.name, id: img.id});
     this.store.stampOrigin();
-    this.onQuoteToken?.(token);
+    this.onQuoteToken?.(token, sel?.label);
   }
 
   _stepSplit() {
@@ -812,15 +811,11 @@ export class VisionStage {
       const sy = e.clientY - rect.top;
       const {frame, offsetX, cam} = this._pointerSurface(sx);
       const before = {x: (sx - offsetX - cam.x) / cam.scale, y: (sy - cam.y) / cam.scale};
-      const factor = Math.exp(-e.deltaY * 0.0018);
-      const nextScale = Math.max(0.05, Math.min(32, this.camera.scale * factor));
-      this.camera.x += before.x * (cam.scale - nextScale);
-      this.camera.y += before.y * (cam.scale - nextScale);
       if (offsetX) {
-        this.camera.x += (this.primaryFrame.width - frame.width) * (cam.scale - nextScale) / 2;
-        this.camera.y += (this.primaryFrame.height - frame.height) * (cam.scale - nextScale) / 2;
+        before.x += (this.primaryFrame.width - frame.width) / 2;
+        before.y += (this.primaryFrame.height - frame.height) / 2;
       }
-      this.camera.scale = nextScale;
+      zoomAt(this.camera, before, wheelScale(this.camera.scale, e.deltaY));
       this.camera.fitted = false;
       this.store.navEpoch++;
       this._publishViewportMetrics();
@@ -848,6 +843,21 @@ export class VisionStage {
       if (e.button === 0 && this.tool === 'select' && !this.spaceDown && !this.store.externalPreview) {
         const {frame, cam, offsetX} = this._pointerSurface(sx);
         const img = this.store.activeImage();
+        if (img && this._canMarkAt(sx) && this.selectedMarkId && this.store.layerVisibility.L1 && !this.store.inspectionCleanView) {
+          const mark = this.store.getHumanMarks(img.id).find(m => m.id === this.selectedMarkId);
+          const pt = this.screenToSource(sx, sy);
+          const handle = mark && this._hitHandle(mark, pt, cam.scale);
+          if (handle) {
+            this._beginMarkDrag(mark, pt, e.pointerId, handle);
+            return;
+          }
+        }
+        const label = this._markAtBadge(sx, sy);
+        if (label) {
+          this._beginMarkDrag(label, this.screenToSource(sx, sy), e.pointerId);
+          this.markDrag.aliasClick = true;
+          return;
+        }
         if (img && (frame === this.primaryFrame || this._stepMatchesOriginal())) {
           const hit = this._hitTestAgentShape(img.id, {
             x: (sx - offsetX - cam.x) / cam.scale,
@@ -882,9 +892,18 @@ export class VisionStage {
           return;
         }
 
-        if (this.tool === 'polygon' || this.tool === 'polyline') {
+        if (this.tool === 'circle' || this.tool === 'polygon' || this.tool === 'polyline') {
           this.draft ??= {kind: this.tool, vertices: [], cursor: null};
           const {vertices} = this.draft;
+          if (this.tool === 'circle' && vertices.length) {
+            if (vertices.length === 2) {
+              const circle = circleThroughThreePoints(...vertices, clamped);
+              if (circle) this._commitMark(circle, e.shiftKey);
+              else this.store.emitChange('toast', {level:'info', text:'请把第三点选在远离前两点连线的圆弧上'});
+              return;
+            }
+            if (distance(clamped, vertices[0]) <= 0.25) return;
+          }
           if (this.tool === 'polygon' && vertices.length >= 3 && distance(clamped, vertices[0]) * this.camera.scale < 12) {
             this._commitPathDraft(e.shiftKey);
             return;
@@ -906,14 +925,7 @@ export class VisionStage {
       if (img) {
         const hitMark = this._hitTestHumanMark(img.id, pt);
         if (hitMark) {
-          this.selectedMarkId = hitMark.id;
-          this.selectedAgentShape = null;
-          this.markDrag = {mark: hitMark, start: pt, geometry: hitMark.geometry, pointerId: e.pointerId};
-          this.store.activity.pointerCapture = true;
-          this.canvas.setPointerCapture?.(e.pointerId);
-          this._syncTelemetryButtons();
-          this._renderHud();
-          this.paint();
+          this._beginMarkDrag(hitMark, pt, e.pointerId);
           return;
         }
       }
@@ -952,6 +964,9 @@ export class VisionStage {
       const {frame, offsetX, cam} = this._pointerSurface(sx);
       const pt = {x: (sx - offsetX - cam.x) / cam.scale, y: (sy - cam.y) / cam.scale};
       this._updateCursorProbe(pt, frame);
+      if (this.tool === 'select' && !this.spaceDown && !this.markDrag) {
+        this.canvas.style.cursor = this._markAtBadge(sx, sy) ? 'pointer' : 'default';
+      }
 
       if (this.markDrag && this.markDrag.pointerId === e.pointerId) {
         this._updateMarkDrag(this.screenToSource(sx, sy));
@@ -976,13 +991,14 @@ export class VisionStage {
       if (wasPanning || !drag) return;
       if (this.markDrag) {
         this._updateMarkDrag(pt);
-        const {mark, geometry} = this.markDrag;
+        const {mark, geometry, aliasClick} = this.markDrag;
         this.markDrag = null;
-        if (geometry !== mark.geometry) this.store.moveHumanMark(mark.imageId, mark.id, geometry);
+        if (aliasClick) this._editSelected(mark, true);
+        else if (geometry !== mark.geometry) this.store.moveHumanMark(mark.imageId, mark.id, geometry);
       } else {
         const geom = dragGeometry({...drag, end: this._clampSource(pt)});
         const size = geom.kind === 'rect' ? Math.min(geom.max.x - geom.min.x, geom.max.y - geom.min.y)
-          : geom.kind === 'circle' ? geom.r : distance(...geom.ends);
+          : distance(...geom.ends);
         if (size >= 2) {
           this._commitMark(geom, e.shiftKey);
           return;
@@ -1005,7 +1021,7 @@ export class VisionStage {
     this.canvas.addEventListener('lostpointercapture', cancelPointer);
 
     this.canvas.addEventListener('dblclick', e => {
-      if (e.button !== 0 || !this.draft?.vertices) return;
+      if (e.button !== 0 || !this.draft?.vertices || this.draft.kind === 'circle') return;
       const {vertices} = this.draft;
       const rect = this.canvas.getBoundingClientRect();
       const pt = this.screenToSource(e.clientX - rect.left, e.clientY - rect.top);
@@ -1019,15 +1035,48 @@ export class VisionStage {
     this.canvas.addEventListener('contextmenu', e => e.preventDefault());
   }
 
+  _hitHandle(mark, pt, scale) {
+    let nearest = null, limit = 7 / scale;
+    for (const handle of markHandles(mark.geometry, scale)) {
+      const d = distance(pt, handle.p);
+      if (d <= limit) { nearest = handle; limit = d; }
+    }
+    return nearest;
+  }
+
+  _markAtBadge(x, y) {
+    if (!this.markBadges?.length || !this.store.layerVisibility.L1 ||
+        this.store.inspectionCleanView || !this._canMarkAt(x)) return null;
+    const hit = this.markBadges.findLast(b => x >= b.x && x < b.x + b.width && y >= b.y && y < b.y + b.height);
+    return hit?.mark.imageId === this.store.activeImage()?.id ? hit?.mark : null;
+  }
+
+  _beginMarkDrag(mark, start, pointerId, handle = null) {
+    this.selectedMarkId = mark.id;
+    this.selectedAgentShape = null;
+    this.markDrag = {mark, start, geometry:mark.geometry, pointerId, handle};
+    this.store.activity.pointerCapture = true;
+    this.canvas.setPointerCapture?.(pointerId);
+    this._syncTelemetryButtons();
+    this._renderHud();
+    this.paint();
+  }
+
   _updateMarkDrag(pt) {
-    const {mark, start} = this.markDrag;
-    this.markDrag.geometry = distance(start, pt) * this.camera.scale >= 3
-      ? translateGeometry(mark.geometry, start, pt)
-      : mark.geometry;
+    const {mark, start, handle} = this.markDrag;
+    let geometry = mark.geometry;
+    if (distance(start, pt) * this.camera.scale >= 3) {
+      this.markDrag.aliasClick = false;
+      geometry = handle ? reshapeMark(geometry, handle, {
+        x:handle.p.x + pt.x - start.x, y:handle.p.y + pt.y - start.y,
+      }) : translateGeometry(geometry, start, pt);
+    }
+    if (isValidGeometry(geometry)) this.markDrag.geometry = geometry;
   }
 
   _commitPathDraft(keepTool) {
     const {kind, vertices} = this.draft;
+    if (kind === 'circle') return false;
     const geometry = {kind, vertices: [...vertices]};
     if (!isValidGeometry(geometry)) return false;
     return this._commitMark(geometry, keepTool);
@@ -1036,12 +1085,42 @@ export class VisionStage {
   _commitMark(geometry, keepTool) {
     const img = this.store.activeImage();
     if (!img) return false;
-    const mark = this.store.addHumanMark(img.id, geometry);
-    this.selectedMarkId = mark.id;
-    this.selectedAgentShape = null;
-    this._renderHud();
+    this._clearDrawing();
     this.setTool(keepTool ? this.tool : 'select');
+    this._openMarkEditor(geometry, null, (next, label) => {
+      const mark = this.store.addHumanMark(img.id, next, label);
+      this.selectedMarkId = mark.id;
+      this.selectedAgentShape = null;
+      this._syncTelemetryButtons();
+      this._renderHud();
+      this.paint();
+    });
     return true;
+  }
+
+  _openMarkEditor(geometry, mark, save, aliasOnly = false) {
+    const project = this.store.project, imageId = this.store.activeImage()?.id;
+    this.pendingMarkGeometry = mark ? null : geometry;
+    this.store.activity.geometryDraft = true;
+    this.paint();
+    this.markEditor = openMarkEditor(this.root, {geometry, mark, aliasOnly, history:project.data.markAliases,
+      onConfirm:(next,label) => {
+        if (this.store.project === project && this.store.activeImage()?.id === imageId) save(next,label);
+      },
+      onClose:() => {
+        this.markEditor = null;
+        this.pendingMarkGeometry = null;
+        this.store.activity.geometryDraft = false;
+        this.root.focus({preventScroll:true});
+        this.paint();
+      },
+    });
+  }
+
+  _editSelected(mark, aliasOnly = false) {
+    this._openMarkEditor(mark.geometry, mark, (geometry,label) => {
+      if (geometry !== mark.geometry || label !== mark.label) this.store.moveHumanMark(mark.imageId,mark.id,geometry,label);
+    }, aliasOnly);
   }
 
   _updateCursorProbe(pt, frame) {
@@ -1049,15 +1128,7 @@ export class VisionStage {
     const ix = Math.floor(pt.x);
     const iy = Math.floor(pt.y);
     this.coordEl.textContent = `${ix}, ${iy} px`;
-    this.pixelEl.textContent = '—';
-    if (frame && ix >= 0 && iy >= 0 && ix < frame.width && iy < frame.height) {
-      try {
-        this.pixelProbeCtx.clearRect(0, 0, 1, 1);
-        this.pixelProbeCtx.drawImage(frame.bitmap, ix, iy, 1, 1, 0, 0, 1, 1);
-        const d = this.pixelProbeCtx.getImageData(0, 0, 1, 1).data;
-        this.pixelEl.textContent = d[0] === d[1] && d[1] === d[2] ? `Gray ${d[0]}` : `RGB ${d[0]},${d[1]},${d[2]}`;
-      } catch { /* Unavailable pixel data. */ }
-    }
+    this.pixelEl.textContent = pixelReading(this.pixelProbeCtx, frame, ix, iy);
   }
 
   _hitTestHumanMark(imageId, pt) {
@@ -1121,9 +1192,16 @@ export class VisionStage {
     if (k === '2') { this.toggleLayer('L2'); e.preventDefault(); return true; }
     if (k === '3') { this.toggleLayer('L3'); e.preventDefault(); return true; }
     if (k === '4') { this.toggleLayer('L4'); e.preventDefault(); return true; }
+    if (k === 'm' && this.issuePanel) {
+      if (!e.repeat && !this.draft && !this.markDrag) this.issuePanel.toggle();
+      e.preventDefault();
+      return true;
+    }
     if (k === 'q') { this.quoteSelectedOrImage(); e.preventDefault(); return true; }
-    if (k === '[') { this.store.stepImage(-1); e.preventDefault(); return true; }
-    if (k === ']') { this.store.stepImage(1); e.preventDefault(); return true; }
+    // Some input methods report the physical bracket key before resolving its punctuation.
+    const unresolvedKey = !e.shiftKey && (k === 'process' || k === 'unidentified');
+    if (k === '[' || k === '【' || (unresolvedKey && e.code === 'BracketLeft')) { this.store.stepImage(-1); e.preventDefault(); return true; }
+    if (k === ']' || k === '】' || (unresolvedKey && e.code === 'BracketRight')) { this.store.stepImage(1); e.preventDefault(); return true; }
     if (e.key === '?' || (e.shiftKey && k === '/')) { this.toggleKeybar(); e.preventDefault(); return true; }
     if (k === 'w' && this.store.layout.mode === 'CURTAIN') {
       this.store.layout.divider = this.store.layout.divider > 0.6 ? 0.5 : 0.75;
@@ -1157,6 +1235,11 @@ export class VisionStage {
         e.preventDefault();
         return true;
       }
+      if (this.issuePanel?.expanded) {
+        this.issuePanel.escape();
+        e.preventDefault();
+        return true;
+      }
       if (this.store.exitComparison()) return true;
       if (this.selectedMarkId || this.selectedAgentShape) {
         this.selectedMarkId = null;
@@ -1164,6 +1247,10 @@ export class VisionStage {
         this._syncTelemetryButtons();
         this._renderHud();
         this.paint();
+        return true;
+      }
+      if (!e.repeat && this.issuePanel?.escape()) {
+        e.preventDefault();
         return true;
       }
       return false;
@@ -1174,6 +1261,12 @@ export class VisionStage {
         e.preventDefault();
         return true;
       }
+      if (this.issuePanel && this.store.issues?.data.draft.length && e.target?.tagName !== 'BUTTON') {
+        if (!e.repeat) this.issuePanel.grouping();
+        e.preventDefault();
+        return true;
+      }
+      if (e.target?.tagName === 'BUTTON') return false;
       // Idle Enter on stage jumps seamlessly into Ghostty terminal
       this.onRequestFocusTerminal?.();
       e.preventDefault();
@@ -1306,6 +1399,21 @@ export class VisionStage {
       close.type = 'button';
       close.onclick = () => this.store.exitComparison();
       pill.append(close);
+      this.overlayHud.append(pill);
+    }
+
+    const selected = img && this.store.getHumanMarks(img.id).find(m => m.id === this.selectedMarkId);
+    if (selected && this.store.layerVisibility.L1 && !this.store.inspectionCleanView) {
+      const pill = el('div', 'v2-hud-pill');
+      const edit = el('button', 'v2-hud-btn', '编辑标注');
+      edit.type = 'button';
+      edit.title = '修改别名、坐标和尺寸';
+      edit.onclick = () => this._editSelected(selected);
+      const label = el('button', 'v2-hud-btn', '#' + selected.number + (selected.label ? ' ' + selected.label : ''));
+      label.type = 'button';
+      label.title = '修改别名';
+      label.onclick = () => this._editSelected(selected, true);
+      pill.append(label, edit);
       this.overlayHud.append(pill);
     }
 
@@ -1451,6 +1559,7 @@ export class VisionStage {
   }
 
   _paintSingleSurface(ctx, bitmap, cam, offsetX, imageId, isPrimary, stepRaster = false) {
+    if (isPrimary) this.markBadges = [];
     ctx.imageSmoothingEnabled = cam.scale < 4;
     const dx = offsetX + cam.x;
     const dy = cam.y;
@@ -1507,30 +1616,42 @@ export class VisionStage {
         const selected = this.selectedMarkId === mark.id;
         const hovered = this.hoverHighlight?.kind === 'roi' && this.hoverHighlight?.number === mark.number;
         const geometry = isPrimary && this.markDrag?.mark.id === mark.id ? this.markDrag.geometry : mark.geometry;
-        this._paintGeometry(ctx, geometry, cam, offsetX, {
+        const badge = this._paintGeometry(ctx, geometry, cam, offsetX, {
           stroke: COLOR.l1Stroke,
           fill: selected || hovered ? 'rgba(234, 179, 8, 0.20)' : COLOR.l1Fill,
           dashed: false,
           lineWidth: selected || hovered ? 2.2 : 1.35,
-          badge: `#${mark.number}`,
+          badge: '#' + mark.number + (mark.label ? ' ' + mark.label : ''),
           badgeBg: '#eab308',
           badgeFg: '#090b0e',
         });
+        if (isPrimary && badge) this.markBadges.push({mark, ...badge});
       }
+    }
+
+    if (isPrimary && this.tool === 'select' && this.store.layerVisibility.L1 && !this.store.inspectionCleanView && this.selectedMarkId) {
+      const mark = this.store.getHumanMarks(imageId).find(m => m.id === this.selectedMarkId);
+      if (mark) this._paintHandles(ctx, this.markDrag?.geometry || mark.geometry, cam, offsetX);
+    }
+    if (isPrimary && this.pendingMarkGeometry) {
+      this._paintGeometry(ctx, this.pendingMarkGeometry, cam, offsetX, {stroke:COLOR.l1Stroke, fill:COLOR.l1Fill});
     }
 
     // Active drawing draft
     if (isPrimary && this.draft) {
-      const {kind, vertices, cursor, end} = this.draft;
-      const geom = vertices ? {kind, vertices} : dragGeometry(this.draft);
-      this._paintGeometry(ctx, geom, cam, offsetX, {
-        stroke: '#facc15',
-        fill: 'rgba(250, 204, 21, 0.12)',
-        lineWidth: 1.5,
-        draft: true,
-        cursor,
-        radiusEnd: kind === 'circle' ? end : null,
-      });
+      const {kind, vertices, cursor} = this.draft;
+      const style = {stroke:'#facc15', fill:'rgba(250, 204, 21, 0.12)', lineWidth:1.5, draft:true, cursor};
+      if (kind === 'circle') {
+        const preview = vertices.length === 2 && cursor && circleThroughThreePoints(...vertices, cursor);
+        if (preview) this._paintGeometry(ctx, preview, cam, offsetX, {...style, radiusEnd:cursor});
+        for (const [i, p] of vertices.entries()) {
+          const badge = i === vertices.length - 1 ? `点选第 ${i + 2} 个圆周点` : '';
+          this._paintGeometry(ctx, {kind:'point', p}, cam, offsetX, {...style, badge});
+        }
+      } else {
+        const geom = vertices ? {kind, vertices} : dragGeometry(this.draft);
+        this._paintGeometry(ctx, geom, cam, offsetX, style);
+      }
     }
   }
 
@@ -1554,6 +1675,28 @@ export class VisionStage {
       }
       ctx.restore();
     }
+  }
+
+  _paintHandles(ctx, geometry, cam, offsetX) {
+    const grips = markHandles(geometry, cam.scale);
+    const screen = p => this.sourceToScreen(p.x,p.y,cam,offsetX);
+    ctx.save();
+    ctx.strokeStyle = '#facc15';
+    ctx.fillStyle = '#18222d';
+    ctx.lineWidth = 1.5;
+    for (const grip of grips) {
+      const {x,y} = screen(grip.p);
+      ctx.beginPath();
+      if (grip.rotate) {
+        const top = screen(grips[1].p);
+        ctx.moveTo(top.x,top.y); ctx.lineTo(x,y); ctx.stroke();
+        ctx.beginPath(); ctx.arc(x,y,4.5,0,2*Math.PI);
+      } else {
+        ctx.rect(x-3.5,y-3.5,7,7);
+      }
+      ctx.fill(); ctx.stroke();
+    }
+    ctx.restore();
   }
 
   _paintGeometry(ctx, g, cam, offsetX, style) {
@@ -1592,19 +1735,28 @@ export class VisionStage {
     let endpoints = null;
     let badge = style.badge;
     if (g.kind === 'rect' && g.min && g.max) {
-      const p0 = toScreen(g.min);
-      const p1 = toScreen(g.max);
+      const [p0,...corners] = rectCorners(g).map(toScreen);
       ctx.beginPath();
-      ctx.rect(p0.x, p0.y, p1.x - p0.x, p1.y - p0.y);
+      ctx.moveTo(p0.x,p0.y);
+      for (const p of corners) ctx.lineTo(p.x,p.y);
+      ctx.closePath();
       ctx.fill();
       stroke();
       anchorPt = p0;
-    } else if ((g.kind === 'line' || g.kind === 'measure') && g.ends?.length === 2) {
+    } else if ((g.kind === 'arrow' || g.kind === 'line' || g.kind === 'measure') && g.ends?.length === 2) {
       const [p0, p1] = g.ends.map(toScreen);
       ctx.beginPath();
       ctx.moveTo(p0.x, p0.y);
       ctx.lineTo(p1.x, p1.y);
       stroke();
+      if (g.kind === 'arrow') {
+        const angle = Math.atan2(p1.y-p0.y,p1.x-p0.x);
+        const head = Math.min(14,distance(p0,p1)*0.55);
+        ctx.beginPath();
+        ctx.moveTo(p1.x,p1.y);
+        for (const delta of [-0.46,0.46]) ctx.lineTo(p1.x-head*Math.cos(angle+delta),p1.y-head*Math.sin(angle+delta));
+        ctx.closePath(); ctx.fillStyle = style.stroke; ctx.fill();
+      }
       endpoints = [p0, p1];
       anchorPt = {x: (p0.x + p1.x) / 2, y: (p0.y + p1.y) / 2};
       if (style.draft || (!badge && !style.casing && g.kind === 'measure')) {
@@ -1671,6 +1823,7 @@ export class VisionStage {
       }
     }
 
+    let badgeBounds;
     if (badge && anchorPt) {
       ctx.font = '600 11px ui-monospace, SFMono-Regular, Menlo, monospace';
       const tw = ctx.measureText(badge).width;
@@ -1682,8 +1835,10 @@ export class VisionStage {
       ctx.fillRect(bx, by, bw, bh);
       ctx.fillStyle = style.badgeFg || '#f8fafc';
       ctx.fillText(badge, bx + 5, by + 12);
+      badgeBounds = {x:bx, y:by, width:bw, height:bh};
     }
     ctx.restore();
+    return badgeBounds;
   }
 
   _paintBadge(ctx, label, x, y, color) {
@@ -1699,33 +1854,8 @@ export class VisionStage {
 
   _paintAlgorithmOverlay(ctx, overlay, cam, offsetX) {
     if (overlay.kind === 'structured') {
-      const badges = [];
-      for (const item of overlay.items) {
-        const points = item.points.map(({x, y}) => this.sourceToScreen(x, y, cam, offsetX));
-        const [first, ...rest] = points;
-        ctx.save();
-        ctx.strokeStyle = ctx.fillStyle = item.color;
-        ctx.lineWidth = item.lineWidth;
-        if (item.isSupport || !rest.length) {
-          ctx.globalAlpha = item.isSupport ? 0.35 : 1;
-          ctx.beginPath();
-          for (const point of points) ctx.rect(point.x - 0.75, point.y - 0.75, 1.5, 1.5);
-          ctx.fill();
-        } else {
-          if (item.dashed) ctx.setLineDash([5, 4]);
-          ctx.beginPath();
-          ctx.moveTo(first.x, first.y);
-          for (const point of rest) ctx.lineTo(point.x, point.y);
-          if (item.closed) ctx.closePath();
-          ctx.stroke();
-        }
-        ctx.restore();
-        if (item.badge) {
-          const top = points.reduce((best, point) => point.y < best.y ? point : best, first);
-          badges.push({...top, label: item.badge, color: item.color});
-        }
-      }
-      for (const {x, y, label, color} of badges) this._paintBadge(ctx, label, x, Math.max(2, y - 19), color);
+      paintStructuredOverlay(ctx, overlay, ({x, y}) => this.sourceToScreen(x, y, cam, offsetX),
+        (label, x, y, color) => this._paintBadge(ctx, label, x, y, color));
       return;
     }
     const items = overlay.shapes || overlay.primitives || overlay.elements || [

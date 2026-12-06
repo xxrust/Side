@@ -4,7 +4,7 @@ use tauri::Manager;
 use sha2::{Digest,Sha256};
 static DOCUMENTS:OnceLock<Mutex<BTreeMap<String,String>>>=OnceLock::new();
 fn validate_article(document:&str)->Result<(),String>{
- if document.len()>2*1024*1024||!document.trim_start().to_ascii_lowercase().starts_with("<!doctype html>"){return Err("节点文章须为2MB以内的完整HTML".into())}Ok(())
+ if document.len()>16*1024*1024||!document.trim_start().to_ascii_lowercase().starts_with("<!doctype html>"){return Err("节点文章须为16MB以内的完整HTML".into())}Ok(())
 }
 #[tauri::command]
 pub fn open_node_article(app:tauri::AppHandle,document:String,print:bool)->Result<String,String>{

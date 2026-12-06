@@ -88,10 +88,15 @@ function rawVisualBlock(lines,index){
 }
 const isBlock=(lines,index)=>!lines[index]?.trim()||fence(lines[index])||heading(lines[index])||quote(lines[index])||horizontal(lines[index])||listItem(lines[index])||/^\s*(?:<!doctype\s+html|<html\b|<svg\b|<\?xml\b|<(?:div|section|article|main|figure|canvas)\b)/i.test(lines[index])||(lines[index]?.includes('|')&&separator(lines[index+1]||''));
 
+const figureReference = line => /^!\[([^\]\n]+)\]\(agentcv-figure:([a-f0-9]{64})\)\s*$/.exec(line);
 function appendBlocks(parent,lines,options,depth=0){
   const doc=parent.ownerDocument;if(depth>16){parent.append(make(doc,'p',lines.join('\n')));return}
   for(let i=0;i<lines.length;){
     const line=lines[i];if(!line.trim()){i++;continue}
+    if (options.renderFigure && line.startsWith('![')) {
+      const match = figureReference(line);
+      if (match) { parent.append(options.renderFigure(match[2], match[1])); i++; continue; }
+    }
     if(options.renderVisual){const raw=rawVisualBlock(lines,i);if(raw){const metadata={...raw,index:++options.visualState.index,title:options.tableState.title||'',raw:true,complete:true},visual=options.renderVisual(metadata);if(visual){parent.append(visual);i+=raw.lineCount;continue;}}}
     const f=fence(line);
     if(f){const body=[];i++;while(i<lines.length&&!new RegExp(`^ {0,3}${f[1][0]}{${f[1].length},}\\s*$`).test(lines[i]))body.push(lines[i++]);const complete=i<lines.length;if(complete)i++;
@@ -121,12 +126,12 @@ function appendBlocks(parent,lines,options,depth=0){
       const index=++options.tableState.index,metadata={table,source:lines.slice(start,i).join('\n'),index,title:options.tableState.title||'',rowCount:rows.length,columnCount:headers.length,headers,rows};
       const custom=options.renderTable?.(metadata);if(custom){parent.append(custom)}else{const wrap=make(doc,'div');wrap.className='md-table-wrap';wrap.append(table);parent.append(wrap)}continue;
     }
-    const paragraph=[line];i++;while(i<lines.length&&!isBlock(lines,i))paragraph.push(lines[i++]);const p=make(doc,'p');appendInline(p,paragraph.join('\n'),options);parent.append(p);
+    const paragraph=[line];i++;while(i<lines.length&&!isBlock(lines,i)&&!(options.renderFigure&&figureReference(lines[i])))paragraph.push(lines[i++]);const p=make(doc,'p');appendInline(p,paragraph.join('\n'),options);parent.append(p);
   }
 }
 
 /** Render assistant Markdown. Source remains in chat data for save/copy/history. */
-export function renderChatMarkdown(source,{document:doc=globalThis.document,openLink,allowHttp=true,renderTable,renderVisual}={}){
+export function renderChatMarkdown(source,{document:doc=globalThis.document,openLink,allowHttp=true,renderTable,renderVisual,renderFigure}={}){
   const root=make(doc,'div');root.className='text markdown-body';
-  appendBlocks(root,String(source??'').replace(/\r\n?/g,'\n').replace(/\t/g,'    ').split('\n'),{openLink,allowHttp,renderTable,renderVisual,visualState:{index:0},tableState:{index:0,title:''}});return root;
+  appendBlocks(root,String(source??'').replace(/\r\n?/g,'\n').replace(/\t/g,'    ').split('\n'),{openLink,allowHttp,renderTable,renderVisual,renderFigure,visualState:{index:0},tableState:{index:0,title:''}});return root;
 }

@@ -1,3 +1,5 @@
+import {rectCorners} from './mark-geometry.js';
+
 /**
  * AgentCV v2 Bidirectional Visual <-> Ghostty Reference Protocol.
  *
@@ -138,7 +140,9 @@ export function parsePromptReferences(text = '') {
 function geometryBox(g) {
   if (!g) return null;
   if (g.kind === 'rect') {
-    return {minX: g.min.x, minY: g.min.y, maxX: g.max.x, maxY: g.max.y};
+    const points = rectCorners(g);
+    const xs = points.map(p => p.x), ys = points.map(p => p.y);
+    return {minX:Math.min(...xs), minY:Math.min(...ys), maxX:Math.max(...xs), maxY:Math.max(...ys)};
   }
   if (g.kind === 'point') {
     if (!g.p || !Number.isFinite(g.p.x) || !Number.isFinite(g.p.y)) return null;
@@ -149,7 +153,7 @@ function geometryBox(g) {
     if (!center || !Number.isFinite(center.x) || !Number.isFinite(center.y) || !Number.isFinite(r) || r <= 0) return null;
     return {minX: center.x - r, minY: center.y - r, maxX: center.x + r, maxY: center.y + r};
   }
-  if (g.kind === 'line' || g.kind === 'measure') {
+  if (g.kind === 'arrow' || g.kind === 'line' || g.kind === 'measure') {
     return {
       minX: Math.min(g.ends[0].x, g.ends[1].x),
       minY: Math.min(g.ends[0].y, g.ends[1].y),

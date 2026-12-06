@@ -94,6 +94,25 @@ test('illustrated node article uses isolated diagrams and its controls update th
   assert.equal(exportedDOM.querySelectorAll('main table').length,1);
   assert.equal(exportedDOM.querySelectorAll('main script').length,0);
 
+  const sha = 'a'.repeat(64);
+  const missingSha = 'b'.repeat(64);
+  const pngDataUrl = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
+  const figNode = {
+   title: '固定样本说明',
+   documentation: `固定参考图说明。\n\n![原图搜索范围](agentcv-figure:${sha})\n\n![缺失样例](agentcv-figure:${missingSha})\n\n![远程图不加载](https://example.com/nope.png)`,
+  };
+  const figHtml = buildNodeDocumentationPage(figNode, {
+   document: h.w.document,
+   resources: [{sha256: sha, name: 'seed.png', mime: 'image/png', size: 68, dataURL: pngDataUrl}],
+  });
+  const figDom = new h.w.DOMParser().parseFromString(figHtml, 'text/html');
+  const imgs = figDom.querySelectorAll('main figure img');
+  assert.equal(imgs.length, 1);
+  assert.equal(imgs[0].getAttribute('src'), pngDataUrl);
+  assert.equal(imgs[0].getAttribute('alt'), '原图搜索范围');
+  assert.match(figDom.querySelector('main').textContent, /固定样本配图缺失 · bbbbbbbbbbbb/);
+  assert.match(figDom.querySelector('main').textContent, /\[图片：远程图不加载\]/);
+
   const {JSDOM}=require('../../qa/node_modules/jsdom');
   const demo=new JSDOM([...frames].find(frame=>frame.title.startsWith('互动示意')).srcdoc,{runScripts:'dangerously'});
   try{
@@ -119,7 +138,7 @@ test('illustrated node article uses isolated diagrams and its controls update th
    assert.match(stats()[0].textContent,/y=262 px/);assert.match(stats()[1].textContent,/y=298 px/);
    const probe=doc.querySelector('#normal .probe').getAttribute('y1');
    progress.value=90;progress.dispatchEvent(new evidence.window.Event('input'));assert.notEqual(doc.querySelector('#normal .probe').getAttribute('y1'),probe);
-   click('#next');assert.equal(root.dataset.phase,'2');click('#next');assert.equal(root.dataset.phase,'3');click('#next');assert.equal(root.dataset.phase,'4');assert.match(stats()[1].textContent,/细化后 lid/);
+   click('#next');assert.equal(root.dataset.phase,'2');click('#next');assert.equal(root.dataset.phase,'3');click('#next');assert.equal(root.dataset.phase,'4');assert.match(stats()[1].textContent,/[細细]化[後后] lid/);
    click('#restart');assert.equal(root.dataset.side,'0');assert.equal(root.dataset.phase,'0');assert.ok(scheduled);
    const step=()=>{const fn=scheduled;scheduled=null;time+=100;fn(time)};
    for(let i=0;i<21;i++)step();assert.equal(root.dataset.phase,'1');

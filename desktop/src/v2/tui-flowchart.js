@@ -1,6 +1,7 @@
-const COL_GAP = 40;
-const ROW_GAP = 76;
-const PAD = 28;
+import {routeFlowchart} from './flowchart-routing.js';
+
+const COL_GAP = 36;
+const ROW_GAP = 70;
 const svgNS = 'http://www.w3.org/2000/svg';
 const clamp = (value, min, max) => Math.min(max, Math.max(min, value));
 let chartId = 0;
@@ -59,28 +60,70 @@ export function layoutFlowchart(nodes, edges) {
     links.push(link);
     from.outgoing.push(link);
     to.incoming.push(link);
-    to.pending++;
   }
-  const queue = [...byId.values()].filter(item => !item.pending);
-  for (const item of queue) {
-    for (const {to} of item.outgoing) {
-      to.rank = Math.max(to.rank, item.rank + 1);
-      if (--to.pending === 0) queue.push(to);
+  const items = [...byId.values()];
+  const rankItems = feedback => {
+    for (const item of items) {
+      item.rank = 0;
+      item.pending = item.incoming.filter(link => !feedback.has(link)).length;
     }
+    const queue = items.filter(item => !item.pending);
+    for (const item of queue) {
+      for (const link of item.outgoing) {
+        if (feedback.has(link)) continue;
+        link.to.rank = Math.max(link.to.rank, item.rank + 1);
+        if (--link.to.pending === 0) queue.push(link.to);
+      }
+    }
+    return queue.length;
+  };
+  const feedback = new Set();
+  if (rankItems(feedback) < items.length) {
+    // Ignore DFS back edges for ranking only; the router draws them as returns.
+    const seen = new Set(), active = new Set();
+    for (const root of items) {
+      if (seen.has(root)) continue;
+      const stack = [{item:root, next:0}];
+      seen.add(root); active.add(root);
+      while (stack.length) {
+        const frame = stack.at(-1), link = frame.item.outgoing[frame.next++];
+        if (!link) { active.delete(frame.item); stack.pop(); continue; }
+        if (active.has(link.to)) feedback.add(link);
+        else if (!seen.has(link.to)) {
+          seen.add(link.to); active.add(link.to); stack.push({item:link.to, next:0});
+        }
+      }
+    }
+    rankItems(feedback);
   }
 
   const layers = [];
-  const items = [...byId.values()];
   const isFault = ({node}) => node.kind === 'system-exit';
-  const lastRank = queue.reduce((max, item) => Math.max(max, item.rank), -1);
   const decisionRank = items.find(({node}) => node.kind === 'decision')?.rank ?? 0;
   for (const item of items) {
-    if (item.pending) item.rank = lastRank + 1;
     if (item.node.kind === 'system-exit') item.rank = Math.max(item.rank, decisionRank);
     (layers[item.rank] ??= []).push(item);
   }
 
-  let step = 0, top = 0, left = 0, right = 0, faultRail = 0;
+  // Order parallel operators by their neighbours. Ties retain the scheme order.
+  const position = new Map();
+  const order = (layer, parents) => {
+    const score = item => {
+      const peers = (parents ? item.incoming : item.outgoing)
+        .filter(link => !feedback.has(link)).map(link => parents ? link.from : link.to)
+        .filter(peer => position.has(peer) && !isFault(peer));
+      return peers.length ? peers.reduce((sum, peer) => sum + position.get(peer), 0) / peers.length : 0;
+    };
+    if (layer.every(item => item.node.kind !== 'category')) {
+      const scores = new Map(layer.map(item => [item, score(item)]));
+      layer.sort((a, b) => scores.get(a) - scores.get(b));
+    }
+    layer.filter(item => !isFault(item)).forEach((item, index, row) => position.set(item, index - (row.length - 1) / 2));
+  };
+  for (const layer of layers) if (layer) order(layer, true);
+  for (const layer of [...layers].reverse()) if (layer) order(layer, false);
+
+  let step = 0, top = 0;
   for (const layer of layers) {
     if (!layer) continue;
     const main = layer.filter(item => !isFault(item));
@@ -98,58 +141,11 @@ export function layoutFlowchart(nodes, edges) {
       item.x = x + item.w / 2;
       x += item.w + COL_GAP;
     }
-    if (main.length) {
-      left = Math.min(left, -total / 2);
-      right = Math.max(right, total / 2);
-    }
-    faultRail = Math.max(faultRail, right + COL_GAP);
-    let faultX = faultRail + 52;
-    for (const item of layer.filter(isFault)) {
-      item.x = faultX + item.w / 2;
-      item.rail = faultRail;
-      faultX += item.w + COL_GAP;
-    }
-    if (faultX > faultRail + 52) right = faultX - COL_GAP;
-    top += height + ROW_GAP;
+    const channels = main.filter(item => item.outgoing.some(link => !isFault(link.to) && link.to.rank === item.rank + 1)).length;
+    top += height + Math.max(ROW_GAP, 34 + channels * 12);
   }
-
-  function port(item, link, outgoing) {
-    const siblings = (outgoing ? item.outgoing : item.incoming)
-      .filter(edge => edge.to.node.kind !== 'system-exit')
-      .sort((a, b) => outgoing ? a.to.x - b.to.x : a.from.x - b.from.x);
-    const spacing = Math.min(18, item.w / Math.max(1, siblings.length * 3));
-    const offset = link.to.rail !== undefined ? item.w / 3 : (siblings.indexOf(link) - (siblings.length - 1) / 2) * spacing;
-    const halfHeight = item.h / 2 * (item.node.kind === 'decision' ? 1 - Math.abs(offset) / (item.w / 2) : 1);
-    return {x: item.x + offset, y: item.y + (outgoing ? halfHeight : -halfHeight)};
-  }
-
-  const wires = links.map(link => {
-    const {from, to} = link;
-    const start = port(from, link, true), end = port(to, link, false);
-    const mid = from.y + Math.max(...layers[from.rank].map(item => item.h)) / 2 + ROW_GAP / 2;
-    if (to.rail !== undefined) {
-      const tip = to.x - to.w / 2;
-      const outside = layers[from.rank].every(item => isFault(item) || item.x <= from.x);
-      const lead = outside ? `M${from.x + from.w / 2},${from.y}` : `M${start.x},${start.y} V${mid + 16}`;
-      return {...link, d: `${lead} H${to.rail} V${to.y} H${tip}`,
-        lx: (to.rail + tip) / 2, ly: to.y - 10, fault: true,
-        showLabel: link === (to.incoming.find(edge => edge.executed) || to.incoming[0])};
-    }
-    if (to.rank !== from.rank + 1) {
-      const rail = left -= 22;
-      const entry = to.y - Math.max(...layers[to.rank].map(item => item.h)) / 2 - ROW_GAP / 3;
-      return {...link, d: `M${start.x},${start.y} V${mid} H${rail} V${entry} H${end.x} V${end.y}`,
-        lx: rail - 4, ly: (mid + entry) / 2, anchor: 'end', showLabel: true};
-    }
-    const converge = to.incoming.length > 1;
-    const lane = mid + clamp((Math.abs(end.x - start.x) - 70) / 8, -9, 14);
-    return {...link, d: `M${start.x},${start.y} V${lane} H${end.x} V${end.y}`,
-      lx: converge ? start.x : end.x, ly: converge ? start.y + 16 : end.y - 9, showLabel: true};
-  });
+  const {wires, bounds} = routeFlowchart(layers, links);
   const ordered = layers.flatMap(layer => layer.slice().sort((a, b) => a.x - b.x));
-  const bounds = {x: left - PAD - (wires.some(w => w.anchor) ? 130 : 0), y: -PAD - ROW_GAP / 3};
-  bounds.w = right + PAD - bounds.x;
-  bounds.h = Math.max(PAD * 2, top + PAD - ROW_GAP / 3 - bounds.y);
   return {items: ordered, wires, bounds};
 }
 
@@ -158,6 +154,33 @@ function silhouette({node, w, h}) {
   if (node.kind === 'decision') return svg('path', {d: `M0,${-y} L${x},0 0,${y} ${-x},0 Z`});
   if (node.kind === 'system-exit') return svg('path', {d: `M${14 - x},${-y} H${x - 14} L${x},0 ${x - 14},${y} H${14 - x} L${-x},0 Z`});
   return svg('rect', {x: -x, y: -y, width: w, height: h, rx: node.kind === 'category' ? 18 : 5});
+}
+
+// At a true crossing, break the lower wire for a few pixels. Shared stems,
+// arrowheads and T-junctions retain their continuous stroke.
+function crossingGaps(wires) {
+  const horizontal = [], vertical = [];
+  const gaps = wires.map(() => new Map());
+  wires.forEach((wire, order) => {
+    for (let i = 1; i < wire.points.length; i++) {
+      const a = wire.points[i - 1], b = wire.points[i];
+      const alongX = a.y === b.y;
+      const fixed = alongX ? a.y : a.x;
+      const lo = alongX ? Math.min(a.x,b.x) : Math.min(a.y,b.y);
+      const hi = alongX ? Math.max(a.x,b.x) : Math.max(a.y,b.y);
+      (alongX ? horizontal : vertical).push({wire, order, fixed, lo, hi});
+    }
+  });
+  horizontal.sort((a, b) => a.fixed - b.fixed);
+  for (const v of vertical) {
+    for (const h of horizontal) {
+      if (h.fixed >= v.hi - 7) break;
+      if (h.fixed <= v.lo + 7 || v.fixed <= h.lo + 7 || v.fixed >= h.hi - 7) continue;
+      if (h.wire.from === v.wire.from || h.wire.to === v.wire.to) continue;
+      gaps[Math.max(h.order, v.order)].set(v.fixed + ',' + h.fixed, {cx:v.fixed, cy:h.fixed});
+    }
+  }
+  return gaps;
 }
 
 export function mountFlowchart(container, layout, rows) {
@@ -175,10 +198,16 @@ export function mountFlowchart(container, layout, rows) {
 
   const text = (cls, x, y, value, attrs) => svg('text', {class: `v2-flow-svg-${cls}`, x, y, ...attrs}, value);
   const paths = svg('g'), labels = svg('g');
-  for (const wire of [...wires].sort((a, b) => Number(a.executed) - Number(b.executed))) {
+  const paintOrder = [...wires].sort((a, b) => Number(a.executed) - Number(b.executed) || Number(b.fault) - Number(a.fault));
+  const gaps = crossingGaps(paintOrder);
+  for (const [index, wire] of paintOrder.entries()) {
     const tone = wire.fault ? wire.executed ? 'error' : 'fault' : wire.executed ? 'ok' : 'muted';
+    for (const gap of gaps[index].values()) paths.append(svg('circle', {class:'v2-flow-svg-crossing', ...gap, r:3.8}));
     paths.append(svg('path', {class: 'v2-flow-svg-wire', 'data-flow': tone, d: wire.d, 'marker-end': `url(#${id}-${tone})`}));
-    if (wire.showLabel) labels.append(text('label', wire.lx, wire.ly, wire.label, {'text-anchor': wire.anchor || 'middle', 'data-flow': tone}));
+    if (wire.showLabel) {
+      const labelTone = wire.fault && wire.to.incoming.some(link => link.executed) ? 'error' : tone;
+      labels.append(text('label', wire.lx, wire.ly, wire.label, {'text-anchor':'middle', 'data-flow':labelTone}));
+    }
   }
   chart.append(paths, labels);
 
@@ -206,6 +235,11 @@ export function mountFlowchart(container, layout, rows) {
     if (ordinal) group.append(text('ordinal', 12 - item.w / 2, -22, ordinal));
     group.addEventListener('click', row.select);
     group.addEventListener('dblclick', row.enter);
+    if (row.exportVm) group.addEventListener('contextmenu', event => {
+      event.preventDefault();
+      row.select();
+      row.exportVm(event);
+    });
     chart.append(group);
     row.element = group;
   });

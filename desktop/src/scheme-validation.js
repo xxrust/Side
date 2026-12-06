@@ -4,12 +4,12 @@ import {resourceBindingIssues} from './project-resources.js';
 import {humanAnnotatedCategoryIssues} from './workpiece-expected-label.js';
 // Context validation supplements, never replaces, the shared structural and
 // semantic compiler. It uses metadata; it cannot assert algorithm accuracy.
-export function validateProjectScheme(project,scheme,{mode='scheme'}={}){
+export function validateProjectScheme(project,scheme,{mode='scheme',sampleEvaluation=false}={}){
  const compilation=compileScheme(scheme,{mode,policy:'strict'});
  const semantic=scheme?.execution?.unit==='workpiece'?auditSchemeUnderstanding(project,scheme):null;
  const errors=[...(compilation.errors||[]),...(semantic?.errors||[]),...resourceBindingIssues(project,scheme)];
  if(mode!=='draft'&&scheme?.execution?.unit==='workpiece'){
-  errors.push(...humanAnnotatedCategoryIssues(project,scheme));
+  errors.push(...humanAnnotatedCategoryIssues(project,scheme,{sampleEvaluation}));
   const references=scheme.execution.referenceInputs;
   if(references&&typeof references==='object'&&!Array.isArray(references))for(const [slot,id]of Object.entries(references)){
    if(typeof id==='string'&&!project.data.images.some(image=>image.id===id))errors.push({code:'REFERENCE_IMAGE_UNAVAILABLE',path:`execution.referenceInputs.${slot}`,message:'固定参考图像不存在于目前项目。',hint:'用 get_dataset_images 取得真实 image id，或先从面板导入参考图。'});

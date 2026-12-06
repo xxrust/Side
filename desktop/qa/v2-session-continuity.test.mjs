@@ -118,9 +118,142 @@ test('Codex spawn spec resumes the exact conversation with cwd and MCP arguments
     '-c', 'mcp_servers.agentcv.command="/bin/node"',
     '-c', 'mcp_servers.agentcv.args=["/app/agentcv-mcp.mjs"]',
     '-c', 'mcp_servers.agentcv.env_vars=["AGENTCV_BRIDGE_URL","AGENTCV_BRIDGE_TOKEN"]',
+    '-c', 'mcp_servers.agentcv.tool_timeout_sec=900',
   ];
   assert.deepEqual(pane._buildSpawnSpec({resumeSessionId: sessionId}).args, [
     'resume', sessionId, '-C', projectPath, ...mcpArgs,
   ]);
   assert.deepEqual(pane._buildSpawnSpec().args, ['-C', projectPath, ...mcpArgs]);
+});
+
+test('saved packages open and resume without requiring additional writable roots', async () => {
+  const pane = Object.create(GhosttyPane.prototype);
+  pane.profileSelect = {value:'codex'};
+  const cwd = '/Library/Application Support/AgentCV/workspaces/project-a';
+  for (const path of [cwd + '/padC-离线测量.agentcv', '/Volumes/工程/padC.agentcv']) {
+    const store = new SessionStore();
+    store.agentDirectory = async () => cwd;
+    pane.store = store;
+    store.cliInfo = {codex:'/bin/codex'};
+    await store._applyLoadedProject({path, project:{name:'padC',schema:'agentcv-workspace-0.9',images:[]}});
+    for (const resumeSessionId of [null, sessionId]) {
+      const spec = pane._buildSpawnSpec({resumeSessionId});
+      assert.deepEqual(spec.args, [...(resumeSessionId ? ['resume', sessionId] : []), '-C', cwd]);
+      assert.equal(spec.env.AGENTCV_PROJECT_PATH, path);
+    }
+  }
+});
+
+test('two identically named drafts get different directories and reject messages from a previous activation', async () => {
+  const store = new SessionStore();
+  store.agentDirectory = async id => '/workspaces/' + id;
+  await store.executeSlashCommand('/new 相同名称');
+  const projectA = structuredClone(store.project.data);
+  const cwdA = store.agentCwd, scopeA = store.bridgeScope;
+  await store.executeSlashCommand('/new 相同名称');
+  const cwdB = store.agentCwd, scopeB = store.bridgeScope;
+  assert.notEqual(cwdA, cwdB);
+  assert.notEqual(scopeA, scopeB);
+  const request = {channel:'cli', payload:{raw:'/define'}};
+  await assert.rejects(store.dispatchBridgeRequest({...request,scope:scopeA}), /已.*切换/);
+  assert.equal(store.directive, null);
+  await store.dispatchBridgeRequest({...request,scope:scopeB});
+  assert.equal(store.directive, 'define');
+  await store._applyLoadedProject(projectA, '/tmp/已改名.agentcv');
+  assert.equal(store.agentCwd, cwdA);
+  assert.notEqual(store.bridgeScope, scopeA);
+  await assert.rejects(store.dispatchBridgeRequest({...request,scope:scopeA}), /已.*切换/);
+});
+
+test('first save preserves live terminal identity and persists workspace id across file renames', async t => {
+  const oldWindow = globalThis.window, oldTauri = globalThis.isTauri;
+  t.after(()=>{globalThis.window=oldWindow;globalThis.isTauri=oldTauri;});
+  globalThis.isTauri = true;
+  let document;
+  globalThis.window={__TAURI_INTERNALS__:{invoke:async (name,args)=>{
+    if (name==='project_agent_workspace') return '/test/'+args.workspaceId;
+    if (name==='save_project_document') {
+      document=JSON.parse(args.content);return '/tmp/A.agentcv';
+    }
+  }}};
+  const store=new SessionStore();
+  await store.newProject('A');
+  const scope=store.bridgeScope, cwd=store.agentCwd;
+  await store.saveProject();
+  assert.equal(store.bridgeScope,scope);
+  assert.equal(store.agentCwd,cwd);
+  assert.equal(document.agentWorkspaceId,store.project.data.agentWorkspaceId);
+  await store.newProject('B');
+  await store._applyLoadedProject(document,'/tmp/renamed.agentcv');
+  assert.equal(store.agentCwd,cwd);
+  await store.saveCompanionState({immediate:true});
+});
+
+test('an older open finishing after /new cannot reattach its document', async t => {
+  const oldWindow = globalThis.window, oldTauri = globalThis.isTauri;
+  t.after(()=>{globalThis.window=oldWindow;globalThis.isTauri=oldTauri;});
+  let release;
+  globalThis.isTauri=true;
+  globalThis.window={__TAURI_INTERNALS__:{invoke:async name=>{
+    if(name==='open_project_document') return new Promise(resolve=>{release=resolve;});
+    if(name==='project_agent_workspace') return '/test/B';
+  }}};
+  const store=new SessionStore();
+  const pending=store.openProjectByPath('/tmp/A.agentcv');
+  await store.newProject('B');
+  release({project:{schema:'agentcv-workspace-0.9',images:[]},path:'/tmp/A.agentcv'});
+  await assert.rejects(pending,/取代/);
+  assert.equal(store.projectTitle,'B');
+});
+
+test('a fresh conversation rejects earlier threads from the same second and threads from another cwd', async () => {
+  const {latestProjectThread} = await import('../scripts/project-codex-session.mjs');
+  const cwd = process.cwd();
+  const since = 1800000000100;
+  const thread = (time, dir = cwd) => {
+    const hex = time.toString(16).padStart(12, '0');
+    const id = hex.slice(0, 8) + '-' + hex.slice(8) + '-7000-8000-000000000000';
+    return {id, cwd:dir, createdAt:Math.floor(time / 1000), source:'cli'};
+  };
+  const before = thread(since - 1);
+  const after = thread(since + 1);
+  const other = thread(since + 2, '/');
+  assert.equal(latestProjectThread([before, other], cwd, since), null);
+  assert.equal(latestProjectThread([before, other, after], cwd, since), after.id);
+});
+
+test('rapid switches retire an in-flight PTY and only start the last requested project', async t => {
+  const previousWindow = globalThis.window, previousTauri = globalThis.isTauri;
+  t.after(() => { globalThis.window = previousWindow; globalThis.isTauri = previousTauri; });
+  const pane = Object.create(GhosttyPane.prototype);
+  Object.assign(pane, {
+    term:{writeln() {}, clear() {}}, projectBtn:{}, profileSelect:{value:'shell'},
+    spawnSequence:0, spawnQueue:Promise.resolve(), _listenPtyEvents:async () => {}, _resetPtyDraft() {},
+    store:{bridgeScope:'A', agentCwd:'/A', ensureAgentDirectory() { return this.agentCwd; }},
+  });
+  const started = Promise.withResolvers();
+  const first = Promise.withResolvers();
+  const spawns = [], killed = [];
+  globalThis.isTauri = true;
+  globalThis.window = {__TAURI_INTERNALS__:{invoke:async (name, args) => {
+    if (name === 'ghostty_pty_kill') killed.push(args.sessionId);
+    if (name === 'ghostty_pty_spawn') {
+      spawns.push(args.cwd);
+      if (args.cwd === '/A') { started.resolve(args.sessionId); await first.promise; }
+    }
+  }}};
+  pane.spawnPty();
+  const oldId = await started.promise;
+  pane.store.bridgeScope = 'B';
+  pane.store.agentCwd = '/B';
+  pane.spawnPty();
+  assert.equal(pane.pty.exited, true);
+  pane.store.bridgeScope = 'C';
+  pane.store.agentCwd = '/C';
+  const switched = pane.spawnPty();
+  first.resolve();
+  await switched;
+  assert.deepEqual(spawns, ['/A', '/C']);
+  assert.deepEqual(killed, [oldId]);
+  assert.equal(pane.pty.projectPath, '/C');
 });

@@ -49,8 +49,8 @@ const limitedFacts=(value,count)=>compactFacts(value).sort((a,b)=>a.priority-b.p
 /** A reader for one real, immutable programmable-CV run. It does not execute or
  * certify the program and never turns a program-authored check into acceptance. */
 export class AlgorithmRunView{
- constructor({onReference,onClose,isCurrent,onOpenExternal,loadRunDetails}={}){
-  Object.assign(this,{onReference,onClose,isCurrent,onOpenExternal,loadRunDetails});this.openGeneration=0;
+ constructor({onReference,onClose,isCurrent,onOpenExternal,loadRunDetails,getResources}={}){
+  Object.assign(this,{onReference,onClose,isCurrent,onOpenExternal,loadRunDetails,getResources});this.openGeneration=0;
   this.dialog=el('dialog',undefined,'algorithm-run-dialog');this.dialog.id='algorithmRunDialog';this.dialog.setAttribute('aria-label','算法程序 · 图像结果与节点文档');
   document.body.append(this.dialog);this.section='document';this.index=0;this.page=0;this.camera=null;this.rotation=0;this.run=null;this.repeat=null;
   this.dialog.addEventListener('close',()=>{this.openGeneration++;this.stopRepeat();this.run=null;this.dialog.replaceChildren();this.onClose?.()});
@@ -146,7 +146,7 @@ export class AlgorithmRunView{
   }else box.append(el('span',short(item.value,220)));
   parent.append(box);
  }
- renderExplanation(parent){parent.append(nodeDocumentationActions(this.run),renderNodeDocumentation(this.run));}
+ renderExplanation(parent){parent.append(nodeDocumentationActions(this.run,this.getResources?.()),renderNodeDocumentation(this.run,this.getResources?.()));}
  bindViewport(){
   const viewport=this.viewport;viewport.onwheel=event=>{event.preventDefault();const rect=viewport.getBoundingClientRect(),point={x:event.clientX-rect.left,y:event.clientY-rect.top};this.zoomBy(Math.exp(-event.deltaY*.002),point)};viewport.onpointerdown=event=>{if(event.button!==0&&event.button!==1)return;event.preventDefault();if(!this.camera)this.fit();this.drag={x:event.clientX,y:event.clientY,left:this.camera?.x||0,top:this.camera?.y||0};viewport.setPointerCapture?.(event.pointerId);viewport.classList.add('panning')};viewport.onpointermove=event=>{if(!this.drag||!this.camera)return;this.camera.x=this.drag.left+event.clientX-this.drag.x;this.camera.y=this.drag.top+event.clientY-this.drag.y;this.camera.fitted=false;this.paintImage()};for(const name of ['pointerup','pointercancel'])viewport.addEventListener(name,()=>{this.drag=null;viewport.classList.remove('panning')});viewport.oncontextmenu=event=>{event.preventDefault();this.showReferenceMenu(event.clientX,event.clientY)};
  }

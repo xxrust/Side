@@ -7,7 +7,7 @@ use serde_json::{json, Value};
 use std::{
     collections::HashMap,
     fs,
-    io::{BufRead, BufReader, Read, Write},
+    io::{Read, Write},
     path::{Path, PathBuf},
     process::Command,
     sync::{
@@ -113,6 +113,7 @@ fn pty_workdir(cwd: Option<&str>) -> Result<PathBuf, String> {
                 return Ok(dir);
             }
         }
+        return Err(format!("终端工作目录不可用：{cwd}"));
     }
 
     // Finder launches the app from /. home_dir also resolves the account home
@@ -196,177 +197,33 @@ fn is_session_uuid(id: &str) -> bool {
         })
 }
 
-fn latest_codex_session(
-    root: PathBuf,
-    target: Option<PathBuf>,
-    preferred: Option<String>,
-    hint: Option<String>,
-) -> Result<Option<String>, String> {
-    let mut pending = vec![root.clone()];
-    let mut files = Vec::new();
-    while let Some(dir) = pending.pop() {
-        let entries = match fs::read_dir(&dir) {
-            Ok(entries) => entries,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
-            Err(error) if dir == root => return Err(error.to_string()),
-            Err(_) => continue,
-        };
-        for entry in entries.flatten() {
-            let Ok(kind) = entry.file_type() else {
-                continue;
-            };
-            let path = entry.path();
-            if kind.is_dir() {
-                pending.push(path);
-            } else if kind.is_file() && path.extension().is_some_and(|ext| ext == "jsonl") {
-                if let Ok(mtime) = entry.metadata().and_then(|metadata| metadata.modified()) {
-                    files.push((mtime, path));
-                }
-            }
-        }
-    }
-    files.sort_unstable_by(|a, b| b.cmp(a));
-
-    const MIGRATION_SCAN_BYTES: u64 = 512 * 1024;
-    let migration_cwd = std::env::home_dir().and_then(|dir| dir.canonicalize().ok());
-    let hint = hint.map(|hint| hint.trim().to_ascii_lowercase());
-    let hint = hint.as_deref().filter(|hint| !hint.is_empty());
-    let (mut cwd_match, mut migration_match) = (None, None);
-    for (_, path) in files.into_iter().take(50) {
-        let Ok(file) = fs::File::open(&path) else {
-            continue;
-        };
-        let mut first_line = String::new();
-        if BufReader::new(file).read_line(&mut first_line).is_err() {
-            continue;
-        }
-        let Ok(meta) = serde_json::from_str::<Value>(&first_line) else {
-            continue;
-        };
-        let payload = &meta["payload"];
-        if meta["type"] != "session_meta"
-            || payload["source"] != "cli"
-            || payload["originator"] != "codex-tui"
-        {
-            continue;
-        }
-        let Some(id) = payload["id"].as_str().filter(|id| is_session_uuid(id)) else {
-            continue;
-        };
-        if preferred.as_deref() == Some(id) {
-            return Ok(Some(id.to_owned()));
-        }
-        let cwd = payload["cwd"]
-            .as_str()
-            .and_then(|cwd| Path::new(cwd).canonicalize().ok());
-        if cwd_match.is_none() && target.is_some() && cwd == target {
-            cwd_match = Some(id.to_owned());
-        } else if cwd_match.is_none()
-            && migration_match.is_none()
-            && migration_cwd.is_some()
-            && cwd == migration_cwd
-        {
-            let mut bytes = Vec::new();
-            if fs::File::open(&path)
-                .and_then(|file| file.take(MIGRATION_SCAN_BYTES).read_to_end(&mut bytes))
-                .is_ok()
-            {
-                let text = String::from_utf8_lossy(&bytes).to_ascii_lowercase();
-                if text.contains("agentcv") || hint.is_some_and(|hint| text.contains(hint)) {
-                    migration_match = Some(id.to_owned());
-                }
-            }
-        }
-    }
-    Ok(cwd_match.or(migration_match))
+#[tauri::command]
+pub fn project_agent_workspace(app: tauri::AppHandle, workspace_id: String) -> Result<String, String> {
+    if !is_session_uuid(&workspace_id) { return Err("无效的项目工作区 ID".into()); }
+    let dir = app.path().app_data_dir().map_err(|e| e.to_string())?
+        .join("workspaces").join(workspace_id);
+    fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    Ok(dir.canonicalize().map_err(|e| e.to_string())?.to_string_lossy().into_owned())
 }
 
 #[tauri::command]
-pub async fn ghostty_latest_codex_session(
-    cwd: Option<String>,
-    preferred_session_id: Option<String>,
-    project_hint: Option<String>,
-) -> Result<Option<String>, String> {
-    let Some(home) = std::env::var_os("CODEX_HOME")
-        .filter(|path| !path.is_empty())
-        .map(PathBuf::from)
-        .or_else(|| std::env::home_dir().map(|home| home.join(".codex")))
-    else {
-        return Ok(None);
-    };
+pub async fn ghostty_latest_codex_session(app: tauri::AppHandle, cwd: String, legacy_cwd: Option<String>,
+    since: Option<u64>) -> Result<Option<String>, String> {
+    let script = crate::session_bridge::resolve_script(&app, "project-codex-session.mjs")?;
     tauri::async_runtime::spawn_blocking(move || {
-        let target = pty_workdir(cwd.as_deref()).ok();
-        latest_codex_session(
-            home.join("sessions"),
-            target,
-            preferred_session_id,
-            project_hint,
-        )
-    })
-    .await
-    .map_err(|error| error.to_string())?
-}
-
-#[cfg(test)]
-mod session_tests {
-    use super::*;
-    use std::time::{Duration, UNIX_EPOCH};
-
-    #[test]
-    fn prefers_known_interactive_session_before_newest_canonical_cwd_match() {
-        let root = std::env::temp_dir().join(format!(
-            "agentcv-session-test-{}-{}",
-            std::process::id(),
-            COMPANION_TEMP_ID.fetch_add(1, Ordering::Relaxed)
-        ));
-        let sessions = root.join("sessions");
-        let rolls = sessions.join("2026/11/29");
-        let project = root.join("project.agentcv");
-        let other = root.join("other.agentcv");
-        for dir in [&rolls, &project, &other] {
-            fs::create_dir_all(dir).unwrap();
-        }
-        let old_id = "019ae71e-c75d-7461-9af6-38d4d1c355f1";
-        let recent_id = "019ae71e-c75d-7461-9af6-38d4d1c355f2";
-        let exec_id = "019ae71e-c75d-7461-9af6-38d4d1c355f3";
-        let preferred_id = "019ae71e-c75d-7461-9af6-38d4d1c355f4";
-        for (i, (id, cwd, source, originator)) in [
-            (old_id, project.clone(), "cli", "codex-tui"),
-            (recent_id, project.join("."), "cli", "codex-tui"),
-            (exec_id, project.clone(), "exec", "codex_exec"),
-            (preferred_id, other, "cli", "codex-tui"),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            let mut file = fs::File::create(rolls.join(format!("{i}.jsonl"))).unwrap();
-            writeln!(
-                file,
-                "{}",
-                json!({
-                    "type": "session_meta",
-                    "payload": {"id": id, "cwd": cwd, "source": source, "originator": originator}
-                })
-            )
-            .unwrap();
-            file.set_modified(UNIX_EPOCH + Duration::from_secs(1_700_000_000 + i as u64))
-                .unwrap();
-        }
-        let target = project.canonicalize().unwrap();
-        let resolve = |preferred: Option<&str>| {
-            latest_codex_session(
-                sessions.clone(),
-                Some(target.clone()),
-                preferred.map(str::to_owned),
-                None,
-            )
-            .unwrap()
-        };
-        assert_eq!(resolve(None).as_deref(), Some(recent_id));
-        assert_eq!(resolve(Some(exec_id)).as_deref(), Some(recent_id));
-        assert_eq!(resolve(Some(preferred_id)).as_deref(), Some(preferred_id));
-        fs::remove_dir_all(root).unwrap();
-    }
+        let node = find_executable("node").ok_or("缺少 Node.js")?;
+        let codex = find_executable("codex").ok_or("缺少 Codex")?;
+        let cwd = Path::new(&cwd).canonicalize().map_err(|e| e.to_string())?;
+        // A standalone JSON file can share a parent with many other projects.
+        // Only a dedicated project package can own a legacy cwd.
+        let legacy = legacy_cwd.map(PathBuf::from)
+            .filter(|p| p.is_dir() && p.join("manifest.agentcv.json").is_file())
+            .and_then(|p| p.canonicalize().ok()).unwrap_or_default();
+        let out = Command::new(node).arg(script).arg(codex).arg(cwd).arg(legacy)
+            .arg(since.unwrap_or(0).to_string()).output().map_err(|e| e.to_string())?;
+        if !out.status.success() { return Err("无法查询 Codex 项目会话索引".into()); }
+        serde_json::from_slice(&out.stdout).map_err(|e| e.to_string())
+    }).await.map_err(|e| e.to_string())?
 }
 
 #[tauri::command]

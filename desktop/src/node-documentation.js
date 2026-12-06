@@ -18,6 +18,25 @@ export function nodeDocumentation(node){
  if(node?.explanationEvidenceGap)paragraphs.push('历史记录缺口：'+node.explanationEvidenceGap);
  return {text:paragraphs.filter(Boolean).join('\n\n'),legacy:paragraphs.length>0};
 }
+// These observations identify drafts for editorial review. Design correctness needs
+// comparison with the operator and its evidence, outside the inspection hot path.
+export function reviewNodeDocumentation(scheme, nodeId) {
+ const nodes = scheme?.operatorGraph?.nodes || [];
+ const selected = nodeId === undefined ? nodes : nodes.filter(node => node.id === nodeId);
+ if (nodeId !== undefined && !selected.length) throw Error('找不到目前方案的节点');
+ return selected.map(node => {
+  const documentation = node.documentation?.trim() || '';
+  const normalize = value => typeof value === 'string' ? value.replace(/\s+/gu, ' ').trim() : '';
+  const summaryFields = [node.title, node.description, node.justification?.tool?.reason, node.rationale?.tool?.reason];
+  const finding = !documentation ? 'missing_documentation' :
+   summaryFields.some(value => normalize(value) === normalize(documentation)) ? 'duplicates_summary' : null;
+  const review = {nodeId:node.id, title:node.title, finding};
+  if (nodeId === undefined) return review;
+  return {...review, documentation:nodeDocumentation(node).text, code:node.code,
+   nativePlan:node.nativePlan, parameters:node.parameters, inputs:node.inputs, outputs:node.expected_outputs};
+ });
+}
+
 export function setNodeDocumentation(project,nodeId,documentation,{schemeId}={}){
  validateNodeDocumentation(documentation);
  if(typeof documentation!=='string')throw Error('请提供节点文档');

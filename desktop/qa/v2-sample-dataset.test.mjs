@@ -1,0 +1,124 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import {fileURLToPath} from 'node:url';
+import {SessionStore} from '../src/v2/session-store.js';
+import {importPaths, prepareImport, sampleCategories} from '../src/v2/dataset-actions.js';
+import {sampleRunInventory, confusionModel} from '../src/v2/sample-matrix.js';
+import {resolveWorkpieceExpected,evaluationAnswer,humanAnnotatedCategoryIssues} from '../src/workpiece-expected-label.js';
+import {workpieceRegression} from '../src/workpiece-product.js';
+
+function setup() {
+  const store=new SessionStore(), p=store.project;
+  p.data.images=['a','b','c'].map(id=>({id,name:id+'.png',objects:[],expected:{},width:64,height:64}));
+  p.data.activeId='a';
+  p.data.purposeScheme={id:'s',execution:{unit:'workpiece'},classificationSpec:{id:'class',categories:[{id:'ok',label:'正常',quality:'good'}]}};
+  return store;
+}
+test('path arguments preserve whitespace, escapes and literal punctuation',()=>{
+  assert.deepEqual(importPaths('"/a b" \'/c d\' /e\\ f /g-$a'),['/a b','/c d','/e f','/g-$a']);
+  assert.throws(()=>importPaths('"unfinished'));
+});
+test('directory reimport preserves membership and a new human class can be evaluated separately from release',async()=>{
+  const store=setup(),p=store.project;
+  const relative='../../research/opencv-traditional-10-2026-10-25/assets/box.png';
+  const bytes=fs.readFileSync(fileURLToPath(new URL(relative,import.meta.url)));
+  const file={name:'new.png',dataUrl:'data:image/png;base64,'+bytes.toString('base64'),sourcePath:'/批次/划伤/new.png'};
+  const record={path:file.sourcePath,group:'划伤',relative:'划伤/new.png'};
+  const plan=prepareImport(p,{directory:'/批次',files:[record,record]});
+  assert.equal(plan.duplicates,1);
+  await store.dataset.commit(p,plan,[file],new Map([['划伤','划伤']]));
+  const added=p.data.images.at(-1);
+  assert.equal(added.expected.datasetLabel,'划伤');
+  assert.equal(prepareImport(p,{files:[record]}).duplicates,1);
+  const group=p.data.visualInquiry.boards.flatMap(b=>b.projectSpaces.sources).find(s=>s.id===added.sourceId);
+  assert.deepEqual(group.imageIds,[added.id]);assert.equal(group.title,'批次');
+  assert.deepEqual(sampleCategories(p).map(c=>c.name),['正常','划伤']);
+  assert.equal(p.purposeScheme.classificationSpec.categories.length,1);
+  const more={...record,path:'/批次/other.png'};
+  await store.dataset.commit(p,prepareImport(p,{directory:'/批次',files:[more]}),[{...file,sourcePath:more.path}],new Map());
+  assert.equal(p.data.images.at(-1).sourceId,added.sourceId);
+  assert.deepEqual(p.data.images.at(-1).expected,{});
+  const evaluation=new Set([added.expected.categoryIds[0]]);
+  const resolved=resolveWorkpieceExpected(p,{imageIds:[added.id]});
+  assert.equal(resolved.reason,'EXPECTED_CATEGORY_UNDEFINED');
+  assert.equal(humanAnnotatedCategoryIssues(p,p.purposeScheme).length,1);
+  assert.equal(humanAnnotatedCategoryIssues(p,p.purposeScheme,{sampleEvaluation:true}).length,0);
+  const report=workpieceRegression(p.purposeScheme.classificationSpec,evaluationAnswer(resolved,evaluation),{valid:true,categoryIds:['ok']},{knownCategoryIds:['ok',...evaluation]});
+  assert.equal(report.regression.status,'MISMATCH');
+  assert.equal(evaluationAnswer({...resolved,reason:'EXPECTED_IMAGE_CONTENT_CHANGED'},evaluation),null);
+});
+test('slash label mode skips, undoes, closes on Escape action or exhaustion, single-image command stays put',async()=>{
+  const store=setup(),data=store.dataset;
+  await store.executeSlashCommand('/label');
+  data.setAnswer(store.activeImage(),'正常');assert.equal(store.activeImage().id,'b');
+  data.undo();assert.equal(store.activeImage().id,'a');assert.deepEqual(store.activeImage().expected,{});
+  data.advance(true);assert.equal(store.activeImage().id,'b');
+  data.close();assert.equal(data.mode,null);
+  await store.executeSlashCommand('/label 缺胶');assert.equal(store.activeImage().id,'b');
+  await store.executeSlashCommand('/label');data.setAnswer(store.activeImage(),'正常');
+  data.setAnswer(store.activeImage(),'缺胶');data.setAnswer(store.activeImage(),'正常');
+  assert.equal(data.mode,null);assert.equal(store.project.data.images[2].expected.datasetLabel,'缺胶');
+});
+test('matrix uses the selected run, recorded answers, source membership, cancellations and multi-label cells',()=>{
+  const {project:p}=setup();
+  const inventory=sampleRunInventory(p,['a','b','c']);
+  inventory.sources=[{id:'one',title:'第一组',imageIds:['a','b']}];
+  const row=(id,t,pred)=>({unitId:id,imageIds:[id],expectedClassification:{categoryIds:t},categoryIds:pred,execution:'COMPLETED',regression:'MISMATCH'});
+  const run={total:3,sampleInventory:inventory,schemeSnapshot:p.purposeScheme,units:[row('a',['bad'],['ok']),{...row('b',['ok'],[]),execution:'FAULT'}]};
+  p.data.images[0].expected={categoryIds:['ok']};
+  let m=confusionModel(p,run);
+  assert.equal(m.cells.get('["bad","ok"]')[0].imageId,'a');
+  assert.deepEqual(m.counts,{labelled:2,unlabelled:0,fault:1,unavailable:0,notRun:1});
+  assert.equal(confusionModel(p,run,'one').counts.notRun,0);
+  run.units.push(row('c',['ok','bad'],['bad']));
+  m=confusionModel(p,run);
+  assert.equal(m.multi,true);assert.equal(m.cells.get('["ok","FN"]')[0].imageId,'c');
+  assert.equal(m.cells.get('["bad","TP"]')[0].imageId,'c');
+  assert.equal(confusionModel(p,{...run,units:[{...row('c',[],[]),execution:'CANCELLED'}]}).counts.notRun,3);
+});
+
+test('keyboard /label reviews an already classified dataset once, including legacy directory labels', async t=>{
+  const {createRequire}=await import('node:module');
+  const {JSDOM}=createRequire(import.meta.url)('../../qa/node_modules/jsdom');
+  const {mountDatasetControls}=await import('../src/v2/dataset-controls.js');
+  const dom=new JSDOM('<main tabindex="0"><div></div></main>');
+  const original={window:globalThis.window,document:globalThis.document};
+  Object.assign(globalThis,{window:dom.window,document:dom.window.document});
+  t.after(()=>{Object.assign(globalThis,original);dom.window.close();});
+  const store=setup(), [a,b,c]=store.project.data.images;
+  a.expected={status:'OK'};
+  b.sourceMeaning={actor:'human',fields:{category:'未焊'}};
+  c.expected={categoryIds:['ok']};
+  store.selectImage(b.id);
+  const root=document.querySelector('main');
+  mountDatasetControls(store,{root,canvasWrap:root.firstElementChild});
+  const bar=root.querySelector('aside');
+  const key=(key,options={})=>root.dispatchEvent(new window.KeyboardEvent('keydown',{key,bubbles:true,...options}));
+  await store.executeSlashCommand('/label');
+  assert.match(bar.textContent,/逐张复核 · 剩余 3 张.*未焊/);
+  key('x');key('9');key('1',{repeat:true});
+  assert.equal(store.activeImage(),b);
+  assert.equal(store.dataset.mode.remaining.size,3);
+  key('1');assert.equal(store.activeImage(),c);assert.match(bar.textContent,/剩余 2 张/);
+  key('z');assert.equal(store.activeImage(),b);assert.match(bar.textContent,/剩余 3 张.*未焊/);
+  key('s');assert.equal(store.activeImage(),c);
+  key('1');assert.equal(store.activeImage(),a);
+  key('s');assert.equal(store.dataset.mode,null);
+  assert.deepEqual(a.expected,{status:'OK'});
+  await store.executeSlashCommand('/label');key('Escape');assert.equal(store.dataset.mode,null);
+});
+
+test('mixed /label starts on the selected labelled image then visits only pending images',async()=>{
+  const store=setup(),[a,b,c]=store.project.data.images;
+  a.expected={status:'OK'};b.sourceMeaning={actor:'human',fields:{category:'划伤'}};
+  await store.executeSlashCommand('/label');
+  assert.equal(store.dataset.mode.review,false);
+  assert.equal(store.dataset.mode.remaining.size,2);
+  store.dataset.advance();assert.equal(store.activeImage(),c);
+  store.dataset.setAnswer(c,'正常');assert.equal(store.dataset.mode,null);
+  assert.deepEqual(b.expected,{});
+  store.project.data.images=[a];store.project.data.activeId=a.id;
+  await store.executeSlashCommand('/label');store.dataset.setAnswer(a,'缺胶');
+  assert.equal(a.expected.datasetLabel,'缺胶');assert.equal(store.dataset.mode,null);
+});

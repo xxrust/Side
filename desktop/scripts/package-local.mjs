@@ -1,10 +1,10 @@
-// Build without touching a running bundle; deliver the signed app at the repo root.
+// Verify the build before stopping the installed app for replacement.
 import fs from 'node:fs/promises';
 import {deepStrictEqual} from 'node:assert/strict';
 import os from 'node:os';
 import path from 'node:path';
-import {spawnSync,execFileSync} from 'node:child_process';
-import {installLocalBundle} from './install-local-bundle.mjs';
+import {spawnSync} from 'node:child_process';
+import {installVerifiedAgentCV} from './install-local-bundle.mjs';
 const desktop=path.resolve(import.meta.dirname,'..'),repo=path.dirname(desktop);
 const cli=path.join(desktop,'node_modules/.bin/tauri'),staging=path.join(desktop,'runtime/local-package-target');
 function run(cmd,args,env=process.env){const r=spawnSync(cmd,args,{cwd:desktop,stdio:'inherit',env});if(r.error)throw r.error;if(r.status!==0)throw Error(cmd+' exited '+r.status);}
@@ -68,18 +68,9 @@ run(cli,['bundle','--bundles','app'],{...process.env,CARGO_TARGET_DIR:staging});
 const bundle=path.join(staging,'release/bundle/macos/AgentCV.app'),target=path.join(repo,'AgentCV.app');
 run('codesign',['--verify','--deep','--strict',bundle]);
 await smokeSignedRustOperator(bundle);
-const active=execFileSync('ps',['-axo','comm='],{encoding:'utf8'}).split('\n').some(s=>s.trim()===path.join(target,'Contents/MacOS/agentcv-desktop'));
-const destination=active?path.join(repo,'AgentCV-待替换.app'):target;
 const temporary=path.join(repo,`.AgentCV-install-${process.pid}.app`);
 run('ditto',[bundle,temporary]);run('codesign',['--verify','--deep','--strict',temporary]);
-await installLocalBundle(temporary,destination);
-const version=JSON.parse(await fs.readFile(path.join(desktop,'package.json'),'utf8')).version;
-let fileTypeRegistered=false;
-if(!active){
- const registration=spawnSync('/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister',['-f',destination],{stdio:'inherit'});
- fileTypeRegistered=registration.status===0;
-}
-const receipt={version,path:destination,backup:null,runningAppReplaced:false,requiresQuit:active,fileTypeRegistered,builtAt:new Date().toISOString()};
-await fs.writeFile(path.join(desktop,'runtime/local-app-install.json'),JSON.stringify(receipt,null,2)+'\n');
+await installVerifiedAgentCV(temporary, target, desktop);
 await fs.rm(bundle,{recursive:true,force:true});
-console.log(active?'目前根目录程序仍在运行；新版已保存为 '+destination+'，退出后可替换。':'已交付 '+destination+' · '+version);
+run('open',[target]);
+console.log('已安装并打开 '+target);

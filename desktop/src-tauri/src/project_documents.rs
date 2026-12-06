@@ -62,8 +62,9 @@ pub fn take_project_open(state: tauri::State<PendingDocuments>) -> Option<String
     state.0.lock().ok()?.pop_front()
 }
 #[tauri::command]
-pub async fn save_project_document(content: String, path: Option<String>) -> Result<Option<String>, String> {
+pub async fn save_project_document(content: String, path: Option<String>, create_new: Option<bool>) -> Result<Option<String>, String> {
     let _save_in_progress = crate::workspace::SaveInProgress::begin();
+    if create_new == Some(true) && path.is_none() { return Err("首次保存需要 .agentcv 绝对路径".into()); }
     let target = if let Some(path) = path { PathBuf::from(path) } else {
         let Some(file) = rfd::AsyncFileDialog::new().set_title("保存 AgentCV 项目")
             .set_file_name("未命名.agentcv").add_filter("AgentCV 项目", &["agentcv"])
@@ -74,7 +75,17 @@ pub async fn save_project_document(content: String, path: Option<String>) -> Res
         }
         path
     };
-    tauri::async_runtime::spawn_blocking(move || save_document(&target,&content).map(Some))
+    tauri::async_runtime::spawn_blocking(move || {
+        if create_new == Some(true) {
+            if !target.is_absolute() || target.extension().and_then(|s|s.to_str()) != Some("agentcv") {
+                return Err("首次保存需要 .agentcv 绝对路径".into());
+            }
+            fs::create_dir(&target).map_err(|e| format!("无法新建工程目录 {}：{e}", target.display()))?;
+        }
+        let result = save_document(&target,&content).map(Some);
+        if result.is_err() && create_new == Some(true) { let _ = fs::remove_dir(&target); }
+        result
+    })
         .await.map_err(|_| "项目保存工作中止")?
 }
 

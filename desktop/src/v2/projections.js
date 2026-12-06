@@ -5,8 +5,13 @@ import {buildCurrentSchemeFlow} from '../current-scheme-flow.js';
 import {understandingState, understandingEntries} from '../project-understanding.js';
 import {renderChatMarkdown} from '../chat-markdown.js';
 import {nodeDocumentation} from '../node-documentation.js';
-import {documentationVisual, buildNodeDocumentationPage, buildNodeAnimationPage} from '../node-documentation-page.js';
+import {documentationFigures, documentationVisual, buildNodeDocumentationPage, buildNodeAnimationPage} from '../node-documentation-page.js';
+import {COMPANION_COMMANDS, isCommandHelp} from './companion-commands.js';
 import {formatQuoteToken} from './visual-ref-protocol.js';
+import {confusionModel} from './sample-matrix.js';
+import {showVmExport, vmExportMenu} from './vm-export-dialog.js';
+import {structuredOverlay} from './structured-overlay.js';
+import {inspectionImage} from './inspection-image.js';
 import {layoutFlowchart, mountFlowchart} from './tui-flowchart.js';
 
 function el(tag, cls, text) {
@@ -286,32 +291,65 @@ function extractRunMetrics(run) {
   const r = run.result;
   const metrics = [];
   const push = (label, value) => { if (value !== undefined && value !== null) metrics.push([label, formatCompactValue(value)]); };
+  const minimum = (value, percent = false) => Number.isFinite(value)
+    ? ` · 下限 ${percent ? `${(value * 100).toFixed(1)}%` : value}` : '';
   if (Array.isArray(r.bbox) && r.bbox.length === 4) push('定位框 bbox', `${r.bbox[0]}, ${r.bbox[1]}, ${r.bbox[2]}×${r.bbox[3]} px`);
   if (r.classificationHint != null) push('判定倾向', r.classificationHint);
   if (r.skewSupported != null) push('越界支持', r.skewSupported ? '是' : '否');
   if (r.containedSupported != null) push('包含支持', r.containedSupported ? '是' : '否');
   if (r.modelClearance?.nominalPx != null) push('名义间隙', `${Number(r.modelClearance.nominalPx).toFixed(2)} px`);
   if (r.modelClearance?.candidateFamilyMinimumPx != null) push('候选簇最小间隙', `${Number(r.modelClearance.candidateFamilyMinimumPx).toFixed(2)} px`);
-  if (Number.isFinite(r.ringBrightFraction ?? r.brightFrac)) push('焊缝亮带占比', `${((r.ringBrightFraction ?? r.brightFrac) * 100).toFixed(1)}%`);
-  if (Number.isFinite(r.minSideBrightFraction ?? r.minSideBrightFrac)) push('单边最小亮带', `${((r.minSideBrightFraction ?? r.minSideBrightFrac) * 100).toFixed(1)}%`);
+  if (Number.isFinite(r.ringBrightFraction ?? r.brightFrac)) push('焊缝亮带占比', `${((r.ringBrightFraction ?? r.brightFrac) * 100).toFixed(1)}%${minimum(r.thresholds?.minRingBrightFrac, true)}`);
+  if (Number.isFinite(r.minSideBrightFraction ?? r.minSideBrightFrac)) push('单边最小亮带', `${((r.minSideBrightFraction ?? r.minSideBrightFrac) * 100).toFixed(1)}%${minimum(r.thresholds?.minSideBrightFrac, true)}`);
   if (Number.isFinite(r.ringMean ?? r.bandMean)) push('环带均值', (r.ringMean ?? r.bandMean).toFixed(1));
   if (Number.isFinite(r.interiorMedian)) push('内部中位数', r.interiorMedian.toFixed(1));
   const b = r.workpieceBbox;
   const bounds = Array.isArray(b) ? b : isParameterRecord(b) ? [b.x, b.y, b.w, b.h] : [];
   push('工件框 workpieceBbox', bounds.length === 4 && bounds.every(Number.isFinite)
     ? `${bounds[0]}, ${bounds[1]}, ${bounds[2]}×${bounds[3]} px` : b);
-  if (Number.isFinite(r.ringContrastDelta ?? r.contrastDelta)) push('内外对比差 ΔI', (r.ringContrastDelta ?? r.contrastDelta).toFixed(1));
+  if (Number.isFinite(r.ringContrastDelta ?? r.contrastDelta)) push('内外对比差 ΔI', `${(r.ringContrastDelta ?? r.contrastDelta).toFixed(1)}${minimum(r.thresholds?.minRingContrastDelta)}`);
   if (Number.isFinite(r.bandPixels)) push('环带像素数', r.bandPixels);
   if (!metrics.length) {
     for (const [k, v] of Object.entries(r)) {
-      if (['boundaryChecks', 'scope', 'decisionTrials', 'candidateSummary', 'selectedModel', 'directionalSource', 'plausibleCandidateKeys'].includes(k)) continue;
+      if (['boundaryChecks', 'scope', 'measurementOutputs', 'selectedLine', 'selectedCandidateId', 'selectedCandidate', 'decisionTrials', 'candidateSummary', 'selectedModel', 'directionalSource', 'plausibleCandidateKeys'].includes(k)) continue;
       if (v == null || (typeof v === 'object' && !Array.isArray(v))) continue;
       push(k, v);
       if (metrics.length >= 8) break;
     }
   }
-  const checks = Array.isArray(r.boundaryChecks) ? r.boundaryChecks : [];
+  const checks = Array.isArray(r.boundaryChecks) ? r.boundaryChecks.filter(isParameterRecord) : [];
   return {metrics, checks};
+}
+
+// Draw only endpoints recorded in the active image's original-pixel coordinate system.
+function recordedLines(image, run) {
+  if (!image || !run) return null;
+  const result = run.result || {};
+  const lines = [];
+  const addLine = line => {
+    const {from, to} = line?.geometry || line || {};
+    if ([from?.x, from?.y, to?.x, to?.y].every(Number.isFinite)) lines.push({from, to});
+  };
+  if ((result.selectedLine?.coordinateSpace ?? result.coordinateSpace) === 'original-pixels') addLine(result.selectedLine);
+  const outputs = Array.isArray(result.measurementOutputs) ? result.measurementOutputs : [];
+  const reasons = [result.selectedLine?.reason].filter(Boolean);
+  for (const output of outputs) {
+    if (output?.imageId !== image.id || output.coordinateSpace !== 'original-pixels') continue;
+    for (const line of Object.values(output.lines || {})) addLine(line);
+    if (output.selection?.reason) reasons.push(output.selection.reason);
+  }
+  const layers = run.structuredLayers?.filter(layer => layer.imageId === image.id);
+  const overlay = layers?.length ? structuredOverlay({structuredLayers: layers}) : null;
+  if (!lines.length && !overlay) return null;
+  return {lines, overlay, caption: reasons.join(' · ') || (overlay ? '原图与本次量测轮廓' : '本次记录的选线')};
+}
+
+async function artifactPixels(artifact, reference, run) {
+  const url = artifact.dataURL || artifact.dataUrl;
+  if (url) return url;
+  if (!reference || !run) throw Error('节点图像像素不可用');
+  const saved = await createInspectionRecords(invoke).artifact({...reference, runId: run.runId, artifactId: artifact.id});
+  return saved?.dataURL || saved?.dataUrl;
 }
 
 function buildNumberedCode(code) {
@@ -341,9 +379,9 @@ function moduleValues(pairs) {
   return list;
 }
 
-function openModuleArticle(node, mode, doc) {
+function openModuleArticle(node, mode, doc, resources) {
   const html = mode === 'animate' ? buildNodeAnimationPage(node, {document: doc})
-    : buildNodeDocumentationPage(node, {document: doc});
+    : buildNodeDocumentationPage(node, {document: doc, resources});
   const save = mode === 'save';
   if (isTauri()) {
     return save ? invoke('save_node_article', {document: html})
@@ -370,7 +408,7 @@ export class ProjectionHost {
     this.onQuoteToken = onQuoteToken;
     this.onExplainNode = onExplainNode;
     this.graphInspectorNodeId = null;
-    this.graphCodeOpen = false;
+    this.graphInspectorPage = 1;
     this.root = el('section', 'v2-projection');
     this.root.hidden = true;
     this.root.tabIndex = 0;
@@ -381,11 +419,13 @@ export class ProjectionHost {
     this.footer = el('footer', 'v2-tui-footer');
     this.root.append(this.titleEl, this.body, this.detail, this.footer);
 
+    this.confusion = false;
+    this.store.addEventListener('open-confusion',()=>{this.confusion=true;this.matrixCell=null;this.render();this.focus();});
     this.view = 'stage';
     this.selection = new Map();
     this.matrixFilter = 'all';
     this.store.addEventListener('projection-changed', event => {
-      if (event.detail?.projection === 'matrix' && event.detail.filter) this.matrixFilter = 'all';
+      if (event.detail?.projection === 'matrix' && event.detail.filter) {this.matrixFilter = 'all';this.confusion=false;}
       this._closeNodePreview();
       this.render(event.detail?.filter);
       this.focus();
@@ -393,6 +433,7 @@ export class ProjectionHost {
     this.store.addEventListener('project-loaded', () => {
       this._resetGraphInspector();
       this.selection.clear();
+      this.matrixRun=null; this.matrixSource=''; this.matrixCell=null;
       this.matrixFilter = 'all';
       this._closeNodePreview();
       this.render();
@@ -400,6 +441,9 @@ export class ProjectionHost {
     this.store.addEventListener('image-selected', () => {
       this._closeNodePreview();
       if (this.view === 'graph') this.render();
+    });
+    this.store.addEventListener('node-documentation-updated', event => {
+      if (this.view === 'graph' && this.graphInspectorNodeId === event.detail.nodeId) this.render();
     });
     this.store.addEventListener('run-completed', () => this.render());
     this.store.addEventListener('saved', () => { if (this.view === 'history') this.render(); });
@@ -416,6 +460,8 @@ export class ProjectionHost {
   }
 
   render(requestedId) {
+    this.measurementImage?.dispose();
+    this.measurementImage = null;
     this.disposeGraphDocumentation?.();
     const view = this.store.projection;
     if (view !== this.view) {
@@ -456,14 +502,15 @@ export class ProjectionHost {
       this.body.scrollTop += key === 'j' || key === 'arrowdown' ? 48 : -48;
     } else if (key === 'escape') {
       if (!event.repeat) {
-        if (this.graphInspectorNodeId) {
+        if (this.view==='matrix' && this.confusion && this.matrixCell) {this.matrixCell=null;this.render();this.focus();}
+        else if (this.graphInspectorNodeId) {
           this._closeGraphInspector();
           this.focus();
         } else {
           this._returnToStage();
         }
       }
-    } else if (this.view === 'graph' && ['j', 'k', 'arrowdown', 'arrowup', 'arrowleft', 'arrowright'].includes(key) && this.active >= 0) {
+    } else if (this.view === 'graph' && !this.graphInspectorNodeId && ['j', 'k', 'arrowdown', 'arrowup', 'arrowleft', 'arrowright'].includes(key) && this.active >= 0) {
       this._select(this.flowchart.move(this.active, key));
     } else if (['j', 'k', 'arrowdown', 'arrowup'].includes(key) && this.rows.length) {
       this._select(this.active + (key === 'j' || key === 'arrowdown' ? 1 : -1), true);
@@ -577,6 +624,26 @@ export class ProjectionHost {
       this._resetGraphInspector();
     }
 
+    if (!nodes.length) {
+      this._resetGraphInspector();
+      this.titleEl.textContent = `GRAPH · ${title || '—'} · 尚未形成流程图`;
+      const imageCount = project.data?.images?.length || 0;
+      const box = el('section', 'v2-graph-empty');
+      box.setAttribute('aria-label', '尚未形成流程图');
+      box.append(
+        el('div', 'v2-graph-empty-badge', '○ 尚未形成流程图'),
+        el('h3', 'v2-graph-empty-title', '当前项目还没有检测方案流程图'),
+        el('p', 'v2-graph-empty-desc', '新建项目或仅在终端讨论、试算时，尚未生成正式检测方案，因此这里暂时没有节点图。'),
+        el('p', 'v2-graph-empty-desc', imageCount
+          ? '继续在右侧终端标注或描述检测目标；待 Agent 交付方案节点后，流程图会自动显示。'
+          : '先拖入或导入样本图片，再在右侧终端描述检测目标；待 Agent 交付方案节点后，流程图会自动显示。'),
+        el('div', 'v2-graph-empty-meta', `${imageCount ? `已导入 ${imageCount} 张原图` : '尚未导入原图'} · 0 个方案节点`),
+      );
+      this.body.append(box);
+      keyHints(this.footer, [['Esc', '返回画布', () => this._returnToStage()]]);
+      return;
+    }
+
     const actions = [
       ['f', '适屏', () => this.flowchart?.fit()],
       ['0', '1:1', () => this.flowchart?.actualSize()],
@@ -590,12 +657,6 @@ export class ProjectionHost {
       hints.push([key, label, () => { this.focus(); run(); }]);
     }
     keyHints(this.footer, [...hints, ['Esc', '返回', () => this._returnToStage()]]);
-
-    if (!nodes.length) {
-      this._resetGraphInspector();
-      this.body.append(el('div', 'v2-tui-empty', '尚无方案算子图'));
-      return;
-    }
     const layout = layoutFlowchart(nodes, edges);
     this.rows = layout.items.map(({node, number}, index) => {
       const id = node.schemeNodeId || node.id;
@@ -620,7 +681,7 @@ export class ProjectionHost {
           if (operator) {
             this.selection.set('graph', id);
             this.graphInspectorNodeId = id;
-            this.graphCodeOpen = false;
+            this.graphInspectorPage = 1;
             this.render();
             this.body.scrollTop = 0;
             this.focus();
@@ -633,6 +694,7 @@ export class ProjectionHost {
           }
         },
         step: operator ? () => this._showGraphStep(id) : null,
+        exportVm: operator ? event => vmExportMenu(event, () => showVmExport(scheme, id)) : null,
         quote: formatQuoteToken({kind: 'node', id}),
         detail: () => {
           const activeImg = this.store.activeImage();
@@ -676,43 +738,8 @@ export class ProjectionHost {
     const showStep = () => this._showGraphStep(id);
     const explain = () => this._explainGraphNode(id);
     const close = () => { this._closeGraphInspector(); this.focus(); };
-    let codeLayer, codeTitle, copyButton;
-    const sourceTitle = () => `L3 真实执行源码 · ${definition.language === 'rust' || activeRun?.language === 'rust' ? 'Rust (rust-dylib)' : 'Python'}`;
-    const updateCode = (reveal = false) => {
-      const open = this.graphCodeOpen && Boolean(definition.code);
-      codeButton.textContent = open ? '收起源码 (c)' : '展开源码 (c)';
-      codeButton.setAttribute('aria-expanded', String(open));
-      if (open) {
-        codeLayer = el('section', 'v2-node-layer');
-        codeTitle = el('h3', 'v2-node-layer-title', sourceTitle());
-        codeLayer.append(codeTitle, buildNumberedCode(definition.code));
-        pane.append(codeLayer);
-        copyButton = el('button', 'v2-tui-hint', '复制代码');
-        copyButton.type = 'button';
-        copyButton.onclick = async () => {
-          try {
-            await navigator.clipboard.writeText(definition.code);
-            this.store.emitChange('toast', {level: 'info', text: `已复制节点 ${id} 源码`});
-          } catch (error) {
-            this.store.emitChange('toast', {level: 'error', text: `复制源码失败：${error.message}`});
-          }
-        };
-        codeButton.after(copyButton);
-        if (reveal) codeLayer.scrollIntoView?.({block: 'nearest', behavior: 'instant'});
-      } else {
-        codeLayer?.remove();
-        if (document.activeElement === copyButton) codeButton.focus({preventScroll: true});
-        copyButton?.remove();
-      }
-    };
-    const toggleCode = () => {
-      if (!definition.code) return;
-      this.graphCodeOpen = !this.graphCodeOpen;
-      updateCode(true);
-    };
+    const sourceTitle = () => `执行源码 · ${definition.language === 'rust' || activeRun?.language === 'rust' ? 'Rust (rust-dylib)' : 'Python'}`;
     button('查看步骤图 (v)', showStep);
-    const codeButton = button('展开源码 (c)', toggleCode);
-    codeButton.disabled = !definition.code;
     button('Agent 公式解释 (e)', explain, 'v2-hint-accent');
     button('← 返回流程图 (Esc)', close);
     header.append(identity, buttons);
@@ -720,55 +747,162 @@ export class ProjectionHost {
     const portStrip = el('div', 'v2-module-ports');
     portStrip.append(...ports.map(text => el('span', '', text)));
 
-    const layers = el('div', 'v2-node-layers');
     const l1 = el('section', 'v2-node-layer');
-    const l1Head = el('header', 'v2-struct-layer-head');
-    l1Head.append(el('h3', 'v2-node-layer-title', 'L1 结构体参数与边界前提'));
-    l1.append(l1Head);
-    const docNode = {...definition, title: node.title || id, documentation: definition.documentation ?? node.documentation};
-    const docText = nodeDocumentation(docNode).text;
-    const hasDocumentation = Boolean(docText.trim());
-    const description = !hasDocumentation && (definition.description || node.reason);
-    if (description) l1.append(el('div', 'v2-module-description', description));
-    const boundaries = (definition.justification?.boundaries || []).map(b => b.condition).filter(Boolean);
-    if (boundaries.length) {
-      const boundary = el('div', 'v2-struct-boundaries');
-      const list = el('ul', 'v2-node-boundaries');
-      list.append(...boundaries.map(condition => el('li', '', condition)));
-      boundary.append(el('div', 'v2-tui-muted', '边界前提'), list);
-      l1.append(boundary);
-    }
-    const ontology = understandingState(this.store.project).current?.content;
-    const structs = parameterStructs(definition.parameters, definition.justification?.parameters, ontology);
-    if (structs.length) renderParameterLayer(l1, l1Head, structs);
-    else if (!hasDocumentation && !description && !boundaries.length) {
-      l1.append(el('div', 'v2-tui-muted', node.details?.[0]?.join(' · ') || '尚无模块文档或参数'));
-    }
+    const loadParameters = () => {
+      const l1Head = el('header', 'v2-struct-layer-head');
+      l1Head.append(el('h3', 'v2-node-layer-title', 'L1 结构体参数与边界前提'));
+      l1.append(l1Head);
+      const docNode = {...definition, title: node.title || id, documentation: definition.documentation ?? node.documentation};
+      const docText = nodeDocumentation(docNode).text;
+      const hasDocumentation = Boolean(docText.trim());
+      const description = !hasDocumentation && (definition.description || node.reason);
+      if (description) l1.append(el('div', 'v2-module-description', description));
+      const boundaries = (definition.justification?.boundaries || []).map(b => b.condition).filter(Boolean);
+      if (boundaries.length) {
+        const boundary = el('div', 'v2-struct-boundaries');
+        const list = el('ul', 'v2-node-boundaries');
+        list.append(...boundaries.map(condition => el('li', '', condition)));
+        boundary.append(el('div', 'v2-tui-muted', '边界前提'), list);
+        l1.append(boundary);
+      }
+      const ontology = understandingState(this.store.project).current?.content;
+      const structs = parameterStructs(definition.parameters, definition.justification?.parameters, ontology);
+      if (structs.length) renderParameterLayer(l1, l1Head, structs);
+      else if (!hasDocumentation && !description && !boundaries.length) {
+        l1.append(el('div', 'v2-tui-muted', node.details?.[0]?.join(' · ') || '尚无模块文档或参数'));
+      }
+      if (hasDocumentation) l1.append(this._renderModuleDocumentation(docNode, docText));
+    };
 
     const l2 = el('section', 'v2-node-layer');
     const l2Title = el('h3', 'v2-node-layer-title', `L2 本图实测对照 · ${image?.name || '无活动图'}`);
     const showMeasurements = (run, emptyText) => {
       const {metrics, checks} = extractRunMetrics(run);
       l2.replaceChildren(l2Title);
-      if (metrics.length) l2.append(moduleValues(metrics));
+      const result = run?.result;
+      if (result?.status || result?.reason) {
+        l2.append(el('div', 'v2-module-description', [result.status, result.reason].filter(Boolean).join(' · ')));
+      }
+      this.measurementImage?.dispose();
+      this.measurementImage = null;
+      const evidence = recordedLines(image, run);
+      let artifact = step?.preferredArtifact;
+      let reference;
+      if (!artifact && run?.artifacts?.length) {
+        artifact = run.artifacts.find(a => a.type === 'image' && (a.dataURL || a.dataUrl));
+        if (!artifact && isTauri()) {
+          const unit = this.store.project.data.datasetExecutions?.findLast(entry =>
+            entry.units?.some(u => u.runIds?.includes(run.runId)))?.units.find(u => u.runIds?.includes(run.runId));
+          reference = unit?.recordRef;
+          if (reference) artifact = run.artifacts.find(a => a.type === 'image' && a.pixelRetention !== 'metadata-only');
+        }
+      }
+      const missingRaster = !artifact && run?.artifacts?.some(a => a.type === 'image');
+      if (missingRaster) {
+        l2.append(this._missingRender(image, id));
+      } else if (evidence || artifact) {
+        this.measurementImage = inspectionImage({
+          store: this.store, image, artifact, ...evidence,
+          caption: evidence?.caption || image?.name,
+          artifactURL: () => artifactPixels(artifact, reference, run),
+        });
+        l2.append(this.measurementImage.figure);
+        this.measurementImage.setVisible(this.graphInspectorPage === 1);
+      }
       if (checks.length) {
         const badges = el('div', 'v2-node-checks');
-        for (const check of checks) {
-          const badge = el('span', 'v2-check-badge', `${check.id}: ${check.status}`);
+        const ordered = [...checks].sort((a, b) => Number(b.status === 'FAIL') - Number(a.status === 'FAIL'));
+        for (const check of ordered) {
+          const fields = [`${check.id}: ${check.status}`];
+          for (const [label, value] of [['实测', check.actual], ['条件', check.threshold]]) {
+            if (value != null) fields.push(`${label} ${typeof value === 'object' ? JSON.stringify(value) : value}`);
+          }
+          const badge = el('span', 'v2-check-badge', fields.join(' · '));
           badge.dataset.status = check.status || '';
-          if (check.threshold != null) badge.title = typeof check.threshold === 'string' ? check.threshold : JSON.stringify(check.threshold);
           badges.append(badge);
         }
         l2.append(badges);
-      } else if (!metrics.length) {
+      }
+      if (metrics.length) l2.append(moduleValues(metrics));
+      const selected = result?.selectedCandidate ?? result?.selectedLine ?? result?.selectedCandidateId;
+      if (selected != null) {
+        const entries = Array.isArray(result.candidateSummary) ? result.candidateSummary : [];
+        const evidence = [[selected?.rejectionReason ? '候选记录' : '选中候选', typeof selected === 'object' ? JSON.stringify(selected) : String(selected)]];
+        for (const candidate of entries) {
+          if (!candidate || (candidate.score == null && !candidate.rejectionReason)) continue;
+          const label = [candidate.candidateIndex ?? candidate.id, candidate.sigma != null ? `σ=${candidate.sigma}` : ''].filter(v => v != null && v !== '').join(' · ');
+          evidence.push([`候选 ${label}`, [candidate.score != null ? `得分 ${candidate.score}` : '', candidate.rejectionReason].filter(Boolean).join(' · ')]);
+        }
+        l2.append(moduleValues(evidence));
+        if (!entries.some(candidate => candidate?.rejectionReason) && !selected?.rejectionReason) {
+          l2.append(el('div', 'v2-tui-muted', '本次记录未提供候选淘汰原因'));
+        }
+      }
+      if (!metrics.length && !checks.length && !evidence && !artifact && !missingRaster && selected == null && !result?.status && !result?.reason) {
         l2.append(el('div', 'v2-tui-muted', emptyText || (run ? '本图的模块运行暂无可显示的量测数据' : '本图暂无此模块的实算结果')));
       }
     };
     showMeasurements(activeRun);
-    layers.append(l1, l2);
-    pane.append(header, portStrip, layers);
-    if (hasDocumentation) pane.append(this._renderModuleDocumentation(docNode, docText));
-    updateCode();
+    const l3 = el('section', 'v2-node-layer');
+    const codeTitle = el('h3', 'v2-node-layer-title', sourceTitle());
+    const loadSource = () => {
+      l3.append(codeTitle);
+      if (!definition.code) {
+        l3.append(el('div', 'v2-tui-muted', '此节点暂无源码'));
+        return;
+      }
+      const copy = el('button', 'v2-tui-hint', '复制代码');
+      copy.type = 'button';
+      copy.onclick = async () => {
+        try {
+          await navigator.clipboard.writeText(definition.code);
+          this.store.emitChange('toast', {level: 'info', text: `已复制节点 ${id} 源码`});
+        } catch (error) {
+          this.store.emitChange('toast', {level: 'error', text: `复制源码失败：${error.message}`});
+        }
+      };
+      l3.append(copy, buildNumberedCode(definition.code));
+    };
+
+    const pages = [l1, l2, l3];
+    const tabList = el('div', 'v2-node-tabs');
+    tabList.setAttribute('role', 'tablist');
+    tabList.setAttribute('aria-label', '节点详情');
+    const tabs = ['L1 参数与前提', 'L2 本图实测', 'L3 执行源码'].map((label, i) => {
+      const tab = el('button', 'v2-tui-hint', label);
+      tab.type = 'button';
+      tab.id = `node-tab-${i}`;
+      tab.setAttribute('role', 'tab');
+      const panel = pages[i];
+      panel.id = `node-panel-${i}`;
+      panel.setAttribute('role', 'tabpanel');
+      panel.setAttribute('aria-labelledby', tab.id);
+      tab.setAttribute('aria-controls', panel.id);
+      tab.onclick = () => selectPage(i, true);
+      tabList.append(tab);
+      return tab;
+    });
+    const selectPage = (index, focus = false) => {
+      this.graphInspectorPage = index;
+      if (index === 0 && !l1.children.length) loadParameters();
+      if (index === 2 && !l3.children.length) loadSource();
+      tabs.forEach((tab, i) => {
+        const selected = index === i;
+        pages[i].hidden = !selected;
+        tab.setAttribute('aria-selected', String(selected));
+        tab.tabIndex = selected ? 0 : -1;
+      });
+      this.measurementImage?.setVisible(index === 1);
+      this.showDocumentationFigures?.(index === 0);
+      if (focus) {
+        this.body.scrollTop = 0;
+        tabs[index].focus({preventScroll: true});
+      }
+    };
+    pane.append(header, portStrip, tabList, ...pages);
+    selectPage(this.graphInspectorPage);
+    this.actions.set('arrowleft', () => selectPage(Math.max(0, this.graphInspectorPage - 1), true));
+    this.actions.set('arrowright', () => selectPage(Math.min(2, this.graphInspectorPage + 1), true));
     this.titleEl.hidden = true;
     this.body.append(pane);
 
@@ -776,24 +910,25 @@ export class ProjectionHost {
     if (archive) {
       showMeasurements(null, '正在读取本图的实算记录…');
       archive.then(savedRun => {
-        if (!this.body.contains(pane)) return;
+        if (this.view !== 'graph' || !this.body.contains(pane)) return;
         activeRun = savedRun;
-        if (codeTitle) codeTitle.textContent = sourceTitle();
+        codeTitle.textContent = sourceTitle();
         meta.textContent = metadata(savedRun);
         showMeasurements(savedRun);
       }).catch(error => {
-        if (this.body.contains(pane)) showMeasurements(null, `无法读取本图实算记录：${error.message}`);
+        if (this.view === 'graph' && this.body.contains(pane)) showMeasurements(null, `无法读取本图实算记录：${error.message}`);
       });
     }
 
     const actions = [
-      ['c', '展开/收起源码', toggleCode],
+      ['c', '源码/实测', () => selectPage(this.graphInspectorPage === 2 ? 1 : 2, true)],
       ['e', 'Agent 公式解释', explain],
+      ['x', '导出 VM 算子', () => showVmExport(this.store.project.purposeScheme, id)],
       ['v', '步骤渲染图', showStep],
       ['q', '引用到终端', () => this.onQuoteToken?.(`[node:${id}]`)],
     ];
     for (const [key, , action] of actions) this.actions.set(key, action);
-    keyHints(this.footer, [...actions, ['Esc', '返回流程图', close]]);
+    keyHints(this.footer, [['←/→', '切页'], ['↑/↓', '滚动'], ...actions, ['Esc', '返回流程图', close]]);
   }
 
   _renderModuleDocumentation(node, text) {
@@ -811,7 +946,7 @@ export class ProjectionHost {
       button.onclick = async () => {
         button.disabled = true;
         try {
-          await openModuleArticle(node, mode, doc);
+          await openModuleArticle(node, mode, doc, this.store.project.data.resourceAssets);
         } catch (error) {
           this.store.emitChange('toast', {level: 'error', text: error.message || String(error)});
         } finally {
@@ -823,6 +958,8 @@ export class ProjectionHost {
     header.append(el('h3', 'v2-node-layer-title', '节点设计文档与交互图解'), toolbar);
     section.append(header, body);
 
+    const readers = [];
+    this.showDocumentationFigures = visible => readers.forEach(reader => reader.setVisible(visible));
     const previewIds = [];
     const release = id => invoke('release_visual_preview', {id}).catch(() => {});
     let observer;
@@ -831,6 +968,8 @@ export class ProjectionHost {
       if (disposed) return;
       disposed = true;
       observer?.disconnect();
+      this.showDocumentationFigures = null;
+      for (const reader of readers) reader.dispose();
       for (const id of previewIds.splice(0)) release(id);
       this.disposeGraphDocumentation = null;
     };
@@ -838,6 +977,11 @@ export class ProjectionHost {
     body.append(renderChatMarkdown(text, {
       document: doc,
       openLink: url => isTauri() ? invoke('open_auth_url', {url}) : window.open(url, '_blank', 'noopener'),
+      renderFigure: documentationFigures(doc, this.store.project.data.resourceAssets, (asset, caption) => {
+        const reader = inspectionImage({artifact:{label:caption}, artifactURL:() => asset.dataURL, caption});
+        readers.push(reader);
+        return reader.figure;
+      }),
       renderVisual: metadata => {
         const visual = documentationVisual(metadata, {document: doc});
         visual.figure.className = 'node-document-figure';
@@ -886,7 +1030,7 @@ export class ProjectionHost {
   _resetGraphInspector() {
     this.disposeGraphDocumentation?.();
     this.graphInspectorNodeId = null;
-    this.graphCodeOpen = false;
+    this.graphInspectorPage = 1;
   }
 
   _closeGraphInspector() {
@@ -942,31 +1086,69 @@ export class ProjectionHost {
         run = saved.runs?.find(record => record.schemeNodeId === node.schemeNodeId && unit.runIds?.includes(record.runId));
         artifacts = run?.artifacts || [];
       }
-      const images = artifacts.filter(item => item.type === 'image' && (item.dataURL || item.dataUrl || (records && item.pixelRetention !== 'metadata-only')));
+      const rasters = artifacts.filter(item => item.type === 'image');
+      const images = rasters.flatMap(item => {
+        const url = this.store.runArtifactURL(imageId, run, item, unit?.unitId);
+        if (url) return [{...item, dataURL: url}];
+        return records && item.pixelRetention !== 'metadata-only' ? [item] : [];
+      });
       const artifact = images.find(item => ['result', 'final', 'output'].includes(item.role || item.outputRole)) || images[0];
-      if (!artifact) {
+      const image = imageId && this.store.findImage(imageId);
+      const evidence = recordedLines(image, run);
+      if (!artifact && rasters.length) {
+        content.replaceChildren(this._missingRender(image, run?.schemeNodeId || node.schemeNodeId, true));
+        return;
+      }
+      if (!artifact && !evidence) {
         const fields = slotNames(node.outputs || run?.result);
         note(fields !== '—' ? `OUT  ${fields}` : node.reason || node.details?.[0]?.join(' · ') || '本节点没有可显示的图像输出');
         return;
       }
-      let url = artifact.dataURL || artifact.dataUrl;
-      if (!url && run) {
-        note('正在读取节点输出…');
-        const loaded = await records.artifact({...reference, runId: run.runId, artifactId: artifact.id});
-        if (this.nodePreview !== preview) return;
-        url = loaded?.dataURL || loaded?.dataUrl;
-      }
-      if (!url) throw Error('节点图像像素不可用');
-      const image = el('img', '');
-      image.src = url;
-      image.alt = artifact.label || artifact.id;
-      content.replaceChildren(image, cell(image.alt, 'v2-tui-muted'));
+      this.outputImage = inspectionImage({
+        store: this.store, image, artifact, ...evidence,
+        artifactURL: () => artifactPixels(artifact, reference, run),
+        caption: evidence?.caption || image?.name,
+      });
+      content.replaceChildren(this.outputImage.figure);
+      this.outputImage.setVisible(true);
     } catch (error) {
       if (this.nodePreview === preview) note(error.message);
     }
   }
 
+  _missingRender(image, nodeId, historical = false) {
+    const box = el('div', 'v2-node-detail-actions');
+    const status = el('span', 'v2-tui-muted', '此记录未保留可读取的渲染图像素');
+    box.append(status);
+    if (!image || !this.store.project.purposeScheme?.operatorGraph?.nodes?.some(n => n.id === nodeId)) return box;
+    const generate = el('button', 'v2-tui-hint', '重跑本图并生成渲染图');
+    generate.type = 'button';
+    generate.onclick = async () => {
+      generate.disabled = true;
+      status.textContent = '正在按当前方案生成本图渲染图…';
+      try {
+        const result = await this.store.runInspection('current', {imageId: image.id, diagnostics: true, preserveView: true});
+        if (!result.ok) throw Error(result.text);
+        if (!this.store.getStepViewForImage(image.id, nodeId)?.preferredArtifact) throw Error('本次执行未产出可读取的渲染图');
+        if (historical && this.nodePreview?.contains(box)) {
+          this.store.setProjection('graph', nodeId);
+          this.rows[this.active]?.enter?.();
+        }
+      } catch (error) {
+        status.textContent = error.message;
+        // A new run can rebuild the panel before its promise settles.
+        this.store.emitChange('toast', {level: 'error', text: error.message});
+      } finally {
+        generate.disabled = false;
+      }
+    };
+    box.append(generate);
+    return box;
+  }
+
   _closeNodePreview() {
+    this.outputImage?.dispose();
+    this.outputImage = null;
     this.nodePreview?.remove();
     this.nodePreview = null;
   }
@@ -1016,7 +1198,70 @@ export class ProjectionHost {
     }
   }
 
+  _renderConfusion() {
+    const project=this.store.project, runs=project.data.datasetExecutions || [];
+    let run=runs.find(r=>r.id===this.matrixRun) || runs.findLast(r=>r.inspectionScope!=='current') || runs.at(-1);
+    this.matrixRun=run?.id;
+    const model=confusionModel(project,run,this.matrixSource);
+    const controls=el('div','v2-confusion-controls');
+    const action=(title,fn)=>{const b=el('button','v2-tui-hint',title);b.type='button';b.onclick=fn;return b;};
+    const rerender=()=>{this.matrixCell=null;this.render();this.focus();};
+    const index=runs.indexOf(run);
+    const selectRun=delta=>{this.matrixRun=runs[index+delta]?.id;this.matrixSource='';rerender();};
+    const prev=action('上次运行',()=>selectRun(-1)),next=action('下次运行',()=>selectRun(1));
+    prev.disabled=index<=0;next.disabled=index<0||index===runs.length-1;
+    controls.append(prev,el('span','',run ? (run.startedAt||run.id)+' · 方案 '+(run.schemeFingerprint||'未知').slice(0,12):'尚无运行记录'),next);
+    const sources=el('div','v2-confusion-controls');
+    for(const s of [{id:'',title:'全部图像源'},...model.sources]) {
+      const b=action(s.title,()=>{this.matrixSource=s.id;rerender();});
+      b.setAttribute('aria-pressed',String(s.id===(this.matrixSource||'')));sources.append(b);
+    }
+    const c=model.counts;
+    this.titleEl.textContent='混淆矩阵 · 已标注 '+c.labelled+' · 未标注 '+c.unlabelled+' · 未运行 '+c.notRun+' · 故障 '+c.fault+' · 无法比对 '+c.unavailable;
+    this.body.append(controls,sources);
+    if(model.legacySources && this.matrixSource)this.body.append(el('p','v2-matrix-note','此历史运行未保存来源分组，按当前来源成员筛选。'));
+    const back=()=>{this.matrixCell=null;this.render();this.focus();};
+    if(this.matrixCell) {
+      const [a,b]=this.matrixCell;
+      this.body.append(action('‹ 返回混淆矩阵',back),el('p','v2-matrix-note',
+        (model.names.get(a)||a)+' → '+(model.multi?b:model.names.get(b)||b)));
+      for(const row of model.cells.get(JSON.stringify([a,b]))||[]) {
+        const image=project.data.images.find(i=>i.id===row.imageId);
+        this._row(this.body,{id:row.unitId||row.imageId,cells:[cell(image?.name || row.imageId),cell(row.pred.map(id=>model.names.get(id)||id).join('、'))],
+          enter:()=>{if(image){this.store.selectImage(image.id);this._returnToStage();}}});
+      }
+      this._keys([['Enter','回看原图',()=>this.rows[this.active]?.enter?.()],['c','返回矩阵',back]]);
+      return;
+    }
+    this._keys([['c','逐图结果',()=>{this.confusion=false;this.render();}],['r','全图集回归',()=>this._command('/batch')]]);
+    if(!run){this.body.append(el('p','v2-matrix-note','尚无逐件运行记录，执行 /batch 后查看。'));return;}
+    this.body.append(el('p','v2-matrix-note',model.multi?'逐类统计 · 命中 TP / 漏检 FN / 误报 FP / 正确排除 TN':'行是人工类别，列是算法预测。选中数量可回看样本。'));
+    const table=el('table','v2-confusion-table'), head=el('tr','');
+    const columns=model.multi?['TP','FN','FP','TN']:[...model.names.keys()];
+    head.append(el('th','','人工类别'));
+    for(const id of columns)head.append(el('th','',model.multi?id:model.names.get(id)));
+    table.append(head);
+    for(const [id,name] of model.names) {
+      const tr=el('tr','');tr.append(el('th','',name));
+      for(const col of columns) {
+        const rows=model.cells.get(JSON.stringify([id,col]))||[];
+        const td=el('td','');
+        const b=action(String(rows.length),()=>{this.matrixCell=[id,col];this.render();this.focus();});
+        b.setAttribute('aria-label',name+' · '+(model.multi?col:model.names.get(col))+' · '+rows.length);
+        b.disabled=!rows.length;
+        if(rows.length)b.dataset.tone=(model.multi?['TP','TN'].includes(col):id===col)?'ok':'error';
+        td.append(b);tr.append(td);
+      }
+      table.append(tr);
+    }
+    this.body.append(table);
+  }
+
   _renderMatrix() {
+    const toggle=el('button','v2-tui-hint',this.confusion?'查看逐图结果':'查看混淆矩阵');
+    toggle.type='button';toggle.onclick=()=>{this.confusion=!this.confusion;this.matrixCell=null;this.render();this.focus();};
+    this.body.append(toggle);
+    if(this.confusion){this._renderConfusion();return;}
     const {project} = this.store;
     const summary = this.store.getDatasetSummary();
     const executions = project.data.datasetExecutions || [];
@@ -1065,6 +1310,7 @@ export class ProjectionHost {
     this._keys([
       ['Enter', '跳转', () => this.rows[this.active]?.enter?.()],
       ['q', '引用到终端', () => this._quote(this.rows[this.active]?.quote)],
+      ['c', '混淆矩阵', () => toggle.onclick()],
       ['f', '筛选', () => setFilter(filters[(filterIndex + 1) % filters.length][0])],
       ['r', '全图集回归', () => this._command('/batch')],
     ]);
@@ -1137,8 +1383,9 @@ const PALETTE_LOCAL_COMMANDS = new Set([
 ]);
 
 export class CommandPalette {
-  constructor({store, onFocusTerminal, onOpenExternalGhostty, onToggleFilmstrip, onRunTerminalCommand}) {
+  constructor({store, onFocusTerminal, onOpenExternalGhostty, onToggleFilmstrip, onRunTerminalCommand, onIssuePanel}) {
     this.store = store;
+    this.onIssuePanel = onIssuePanel;
     this.onFocusTerminal = onFocusTerminal;
     this.onOpenExternalGhostty = onOpenExternalGhostty;
     this.onToggleFilmstrip = onToggleFilmstrip;
@@ -1167,19 +1414,39 @@ export class CommandPalette {
     this.list = el('div', 'v2-palette-list');
     this.list.id = 'v2-palette-results';
     this.list.setAttribute('role', 'listbox');
-    const footer = el('footer', 'v2-tui-footer');
-    keyHints(footer, [['↑/↓', '移动'], ['Enter', '执行', () => this._execute()], ['Esc', '返回', () => this.close()]]);
-    this.box.append(prompt, this.list, footer);
+    this.footer = el('footer', 'v2-tui-footer');
+    keyHints(this.footer, [['↑/↓', '移动'], ['Enter', '执行', () => this._execute()], ['Esc', '返回', () => this.close()]]);
+    this.help = el('section', 'v2-palette-help');
+    this.help.hidden = true;
+    const heading = el('h2', 'v2-node-layer-title', '常用命令');
+    const commands = el('dl', 'v2-palette-command-list');
+    for (const [name, [args, description]] of COMPANION_COMMANDS) {
+      commands.append(el('dt', '', name + args), el('dd', '', description));
+    }
+    const back = el('button', 'v2-tui-hint', '返回命令板 (Esc)');
+    back.type = 'button';
+    back.onclick = () => this._setHelp(false);
+    this.help.append(heading, commands, back);
+    this.box.append(prompt, this.list, this.footer, this.help);
     this.backdrop.append(this.box);
 
+    this.mode = 'commands';
     this.items = [];
     this.selectedIdx = 0;
+
+    if (typeof this.store?.addEventListener === 'function') {
+      this.store.hasProjectPicker = true;
+      this.store.addEventListener('open-project-picker', () => this.open('projects'));
+    }
 
     this.backdrop.onclick = e => { if (e.target === this.backdrop) this.close(); };
     this.input.oninput = () => this._refresh();
     this.box.onkeydown = event => {
       if (event.isComposing || this.store.activity.composition || event.metaKey || event.ctrlKey || event.altKey) return;
-      if (event.key === 'Escape') this.close();
+      if (!this.help.hidden) {
+        if (event.key !== 'Escape') return;
+        this._setHelp(false);
+      } else if (event.key === 'Escape') this.close();
       else if (event.key === 'ArrowDown') this._select(this.selectedIdx + 1);
       else if (event.key === 'ArrowUp') this._select(this.selectedIdx - 1);
       else if (event.key === 'Enter' && event.target === this.input) this._execute();
@@ -1188,20 +1455,39 @@ export class CommandPalette {
     };
   }
 
-  open() {
-    if (this.isOpen()) return;
-    this.previousFocus = document.activeElement;
+  open(mode = 'commands') {
+    const reopen = this.isOpen();
+    if (reopen && this.mode === mode) return;
+    if (!reopen) this.previousFocus = document.activeElement;
+    this.mode = mode;
+    const projects = mode === 'projects';
+    this.box.setAttribute('aria-label', projects ? '打开项目' : '命令板');
+    this.input.setAttribute('aria-label', projects ? '筛选最近项目' : '指令或图像名称');
+    this.input.placeholder = projects ? '筛选最近项目，或选择浏览系统文件夹…' : '指令或图像名称';
+    keyHints(this.footer, [
+      ['↑/↓', '移动'],
+      ['Enter', projects ? '打开' : '执行', () => this._execute()],
+      ['Esc', '返回', () => this.close()],
+    ]);
     this.backdrop.hidden = false;
     this.store.activity.pickerOpen = true;
     this.input.setAttribute('aria-expanded', 'true');
     this.input.value = '';
     this.selectedIdx = 0;
     this._refresh();
-    this.input.focus();
+    this._setHelp(false);
+  }
+
+  _setHelp(visible) {
+    for (const child of this.box.children) child.hidden = child === this.help ? !visible : visible;
+    const focus = visible ? this.help.querySelector('button') : this.input;
+    focus.focus();
+    if (visible) this.help.scrollTop = 0;
   }
 
   close() {
     this.backdrop.hidden = true;
+    this.mode = 'commands';
     this.store.activity.pickerOpen = false;
     this.input.setAttribute('aria-expanded', 'false');
     this.previousFocus?.focus({preventScroll: true});
@@ -1213,6 +1499,9 @@ export class CommandPalette {
 
   _catalog() {
     const cmds = [
+      {title: '/import 导入图片（单张或多张）', hint: '图像源', run: () => this.store.executeSlashCommand('/import')},
+      {title: '/import folder 导入文件夹', hint: '图像源', run: () => this.store.executeSlashCommand('/import folder')},
+      {title: '/label 人工分类', hint: 'Esc 结束', run: () => this.store.executeSlashCommand('/label')},
       {title: '/open 打开 .agentcv 项目', hint: 'CLI', run: () => this.store.executeSlashCommand('/open')},
       {title: '/new-project 新建空白项目', hint: 'CLI', run: () => this.store.executeSlashCommand('/new-project')},
       {title: '/save 保存当前工作区', hint: '⌘S', run: () => this.store.executeSlashCommand('/save')},
@@ -1220,9 +1509,13 @@ export class CommandPalette {
       {title: '/next 切换到下一张原图并实算', hint: 'Python/Rust', run: () => this.store.executeSlashCommand('/next')},
       {title: '/batch 连续运行全图集', hint: 'Python/Rust', run: () => this.store.executeSlashCommand('/batch')},
       {title: '/explain 让 Agent 用公式解释算子节点', hint: 'Agent', run: () => this.store.executeSlashCommand('/explain')},
+      ...(this.store.issues?.data.draft.length ? [{title: '将已标记图片归组并交给 Agent', hint: 'Enter', run: () => this.onIssuePanel('submit')}] : []),
+      {title: '问题组与复核', hint: 'Mark', run: () => this.onIssuePanel('review')},
+      {title: '常用命令 · 命令速查', hint: '/cv-help', help: true},
       {title: '/keys 显隐画布快捷键速查栏', hint: '?', run: () => this.store.executeSlashCommand('/keys')},
       {title: '/graph 展开方案流程图', hint: '⌘G', run: () => this.store.setProjection('graph')},
       {title: '/ontology 展开项目本体规格', hint: '⌘O', run: () => this.store.setProjection('ontology')},
+      {title: '/confusion 查看混淆矩阵', hint: '人工类别 × 预测', run: () => this.store.executeSlashCommand('/confusion')},
       {title: '/matrix 展开全图集实算矩阵', hint: '⌘4', run: () => this.store.setProjection('matrix')},
       {title: '/history 展开验收与版本历史', hint: '⌘5', run: () => this.store.setProjection('history')},
       {title: '/gc 清理孤儿资产并压缩工作区', hint: 'Storage', run: () => this.store.executeSlashCommand('/gc')},
@@ -1230,6 +1523,15 @@ export class CommandPalette {
       {title: '在外部 Ghostty.app 打开当前会话', hint: 'Ghostty', run: () => this.onOpenExternalGhostty?.()},
       {title: '聚焦 Ghostty 终端', hint: '⌘J', run: () => this.onFocusTerminal?.()},
     ];
+    for (const project of (this.store.getRecentProjects?.() || []).slice(0, 10)) {
+      cmds.push({
+        title: `项目 · ${project.name}`,
+        hint: project.current ? '当前项目' : (project.folder || '最近项目'),
+        searchText: `项目 ${project.name} ${project.path}`.toLowerCase(),
+        tooltip: project.path,
+        run: () => this.store.openProjectByPath(project.path),
+      });
+    }
     for (const img of (this.store.project.data?.images || []).slice(0, 60)) {
       cmds.push({
         title: `图像 · ${img.name}`,
@@ -1243,29 +1545,64 @@ export class CommandPalette {
     return cmds;
   }
 
+  _projectCatalog() {
+    const projects = (this.store.getRecentProjects?.() || []).map(project => ({
+      title: project.name,
+      hint: project.current ? (project.folder ? `当前 · ${project.folder}` : '当前') : (project.folder || '最近项目'),
+      searchText: `${project.name} ${project.path}`.toLowerCase(),
+      tooltip: project.path,
+      current: project.current,
+      run: () => this.store.openProjectByPath(project.path),
+    }));
+    const browse = {
+      title: '浏览系统文件夹…',
+      hint: '打开其他路径',
+      searchText: '浏览系统文件夹 open folder finder dialog',
+      browse: true,
+      run: () => this.store.openProjectDialog(),
+    };
+    return {projects, browse};
+  }
+
   _refresh() {
-    const q = this.input.value.trim().toLowerCase();
+    if (this.mode === 'projects') {
+      const q = this.input.value.trim().toLowerCase();
+      const {projects, browse} = this._projectCatalog();
+      const matched = q
+        ? projects.filter(it => it.searchText.includes(q) || it.hint.toLowerCase().includes(q))
+        : projects;
+      this.items = [...matched, browse];
+      const initial = !q && this.items.length > 1 && this.items[0].current ? 1 : 0;
+      this.selectedIdx = 0;
+      this._renderList(initial);
+      this.list.scrollTop = 0;
+      return;
+    }
+    const q = isCommandHelp(this.input.value) ? '/cv-help' : this.input.value.trim().toLowerCase();
     const all = this._catalog();
-    this.items = q ? all.filter(it => it.title.toLowerCase().includes(q) || it.hint.toLowerCase().includes(q)) : all.slice(0, 14);
+    this.items = q
+      ? all.filter(it => (it.searchText || it.title.toLowerCase()).includes(q) || it.hint.toLowerCase().includes(q))
+      : all.slice(0, 14);
     this.selectedIdx = 0;
-    this._renderList();
+    this._renderList(0);
     this.list.scrollTop = 0;
   }
 
-  _renderList() {
+  _renderList(initialIdx = 0) {
     this.list.replaceChildren();
     this.options = this.items.map((item, index) => {
       const row = el('div', 'v2-palette-item');
       row.id = `v2-palette-option-${index}`;
       row.setAttribute('role', 'option');
       row.setAttribute('aria-selected', 'false');
+      if (item.tooltip) row.title = item.tooltip;
       row.append(cursor(), cell(item.title), el('kbd', '', item.hint));
       row.onclick = () => this._execute(item);
       this.list.append(row);
       return row;
     });
     if (!this.options.length) this.list.append(el('div', 'v2-tui-empty', '无匹配指令'));
-    this._select(0);
+    this._select(initialIdx);
   }
 
   _select(index) {
@@ -1286,6 +1623,23 @@ export class CommandPalette {
     const raw = this.input.value;
     const query = raw.trim();
     const selected = clicked || this.items[this.selectedIdx];
+    if (this.mode === 'projects') {
+      if (!selected) return;
+      const directPath = !clicked && selected.browse && this.items.length === 1 && (query.startsWith('/') || query.startsWith('~'));
+      this.close();
+      try {
+        const result = await (directPath ? this.store.openProjectByPath(query) : selected.run());
+        if (result?.text) this.store.emitChange('toast', {level: result.ok === false ? 'warn' : 'info', text: result.text});
+      } catch (error) {
+        this.store.emitChange('toast', {level: 'error', text: error.message});
+      }
+      return;
+    }
+    const helpSelected = selected?.help && (clicked || !query.startsWith('/') || '/cv-help'.startsWith(query.toLowerCase()));
+    if (helpSelected || (!clicked && isCommandHelp(query))) {
+      this._setHelp(true);
+      return;
+    }
     const command = query.toLowerCase().split(/\s+/, 1)[0];
     const local = command.startsWith('/') && (
       PALETTE_LOCAL_COMMANDS.has(command) || this._catalog().some(item => item.title.split(' ', 1)[0] === command)

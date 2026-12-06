@@ -5,7 +5,7 @@ const qaPhase=phase=>{if(import.meta.env?.VITE_INSPECTION_QA==='1')globalThis.Ag
 import {baselineRunOptions,currentAgreement} from './project-acceptance.js';
 import {validateProjectScheme} from './scheme-validation.js';
 import {buildDecisionEvidence} from './decision-evidence.js';
-import {resolveWorkpieceExpected} from './workpiece-expected-label.js';
+import {evaluationAnswer,resolveWorkpieceExpected} from './workpiece-expected-label.js';
 import {workpieceRegression,workpieceRecordFields} from './workpiece-product.js';
 import {publishWorkpieceExecution,clearWorkpieceExecution,beginWorkpieceArtifactPixels,captureWorkpieceArtifactPixels,publishCompletedWorkpiece} from './workpiece-live-state.js';
 import {aggregatePurposeStates} from './workpiece-lifecycle.js';
@@ -73,7 +73,7 @@ export async function runDatasetScheme(project,execute,options={}){
  if(options.expectedSchemeFingerprint&&schemeFingerprint(project.data.purposeScheme)!==options.expectedSchemeFingerprint)throw Error('目前方案与指定诊断记录不同；未以新方案冒充同条件重跑');
  if(options.baselineId)options={...options,...baselineRunOptions(project,options.baselineId,{actor:options.baselineActor})};
  qaPhase('runner-validation-start');
- const compilation=validateProjectScheme(project,project.data.purposeScheme,{mode:'scheme'});
+ const compilation=validateProjectScheme(project,project.data.purposeScheme,{mode:'scheme',sampleEvaluation:options.sampleEvaluation===true});
  qaPhase('runner-validation-complete');
  if(!compilation.ok){const error=Error('方案未编译：先读errors/questions补齐分类、前提、依据。');error.code='SCHEME_COMPILE_FAILED';error.audit=compilation;throw error;}
  if(project.data.purposeScheme?.execution?.unit!=='workpiece')throw Error('逐件runner需要execution.unit=workpiece；旧方案请使用legacy入口。');
@@ -106,12 +106,15 @@ export async function runDatasetScheme(project,execute,options={}){
  const artifactRetention=normalizeArtifactRetention(options.artifactRetention,options.artifactRetention?DEFAULT_BATCH_ARTIFACT_RETENTION:{...DEFAULT_BATCH_ARTIFACT_RETENTION,mode:'all'});
  const resumeEntry=options.resumeExecutionId?(project.data.datasetExecutions||[]).find(candidate=>candidate.id===options.resumeExecutionId):null;
  if(options.resumeExecutionId&&(!resumeEntry||resumeEntry.schemeFingerprint!==basis||resumeEntry.sourceId!==(options.sourceId||null)))throw Error('指定的资料集执行不存在，或与目前方案／图像源不一致，不能续跑。');
- const entry=resumeEntry?(isImmutableJson(resumeEntry)?{...clone({...resumeEntry,units:undefined,schemeSnapshot:undefined}),units:resumeEntry.units.slice(),schemeSnapshot:resumeEntry.schemeSnapshot}:projectSnapshot(resumeEntry)):{schema:'agentcv-dataset-execution-1',evidenceContract:'per-operator-triad-and-timing-1',timingRequirement:clone(scheme.execution?.timingRequirement||null),id:id(),schemeFingerprint:basis,sourceId:options.sourceId||null,status:'RUNNING',processed:0,total,units:[],artifactRetention,artifactRetentionSummary:{units:0,imageArtifacts:0,retainedImageArtifacts:0,metadataOnlyImageArtifacts:0,fullPixelUnits:0},counts:{execution:{COMPLETED:0,FAULT:0,CANCELLED:0},categories:Object.fromEntries(scheme.classificationSpec.categories.map(c=>[c.id,0])),exits:{FAULT:0,CANCELLED:0,...Object.fromEntries(scheme.classificationSpec.categories.map(c=>['PRODUCT:'+c.id,0]))},evidence:{ready:0,notReady:0},regression:createClassificationMetrics(scheme.classificationSpec.categories)},startedAt:new Date().toISOString(),retention:options.saveUnitResult?'durable-unit-records':'project-memory',cancellationPolicy:'between-node; active worker finishes or its configured timeout terminates it',humanConfirmed:false,delivered:false};
+ const evaluationCategories=options.sampleEvaluation ? (project.data.sampleCategories||[]).filter(c=>!scheme.classificationSpec.categories.some(s=>s.id===c.id)) : [];
+ const evaluationIds=new Set(evaluationCategories.map(c=>c.id));
+ const entry=resumeEntry?(isImmutableJson(resumeEntry)?{...clone({...resumeEntry,units:undefined,schemeSnapshot:undefined}),units:resumeEntry.units.slice(),schemeSnapshot:resumeEntry.schemeSnapshot}:projectSnapshot(resumeEntry)):{schema:'agentcv-dataset-execution-1',evidenceContract:'per-operator-triad-and-timing-1',timingRequirement:clone(scheme.execution?.timingRequirement||null),id:id(),schemeFingerprint:basis,sourceId:options.sourceId||null,status:'RUNNING',processed:0,total,units:[],artifactRetention,artifactRetentionSummary:{units:0,imageArtifacts:0,retainedImageArtifacts:0,metadataOnlyImageArtifacts:0,fullPixelUnits:0},counts:{execution:{COMPLETED:0,FAULT:0,CANCELLED:0},categories:Object.fromEntries(scheme.classificationSpec.categories.map(c=>[c.id,0])),exits:{FAULT:0,CANCELLED:0,...Object.fromEntries(scheme.classificationSpec.categories.map(c=>['PRODUCT:'+c.id,0]))},evidence:{ready:0,notReady:0},regression:createClassificationMetrics([...scheme.classificationSpec.categories,...evaluationCategories])},startedAt:new Date().toISOString(),retention:options.saveUnitResult?'durable-unit-records':'project-memory',cancellationPolicy:'between-node; active worker finishes or its configured timeout terminates it',humanConfirmed:false,delivered:false};
  if(resumeEntry){entry.status='RUNNING';entry.total=entry.total??total;entry.startedAt=new Date().toISOString();delete entry.finishedAt;delete entry.error;delete entry.activeUnit;entry.retention=options.saveUnitResult?'durable-unit-records':entry.retention;}
  const inventoryIds=Array.isArray(options.units)?options.units.flatMap(unit=>unit?.imageIds||[]):options.sourceId?((project.data.visualInquiry?.boards||[]).flatMap(board=>board.projectSpaces?.sources||[]).find(source=>source.id===options.sourceId)?.imageIds||[]):(defaultSourceImageIds(project,null)||project.data.images.map(image=>image.id));
  entry.sourceInventory={sourceId:options.sourceId||null,total:inventoryIds.length,eligibleTotal:total,attemptedImageIds:[...new Set(entry.units.flatMap(unit=>unit.imageIds||[]))],unattemptedImageIds:inventoryIds.filter(imageId=>!entry.units.some(unit=>(unit.imageIds||[]).includes(imageId))),excludedCount:Math.max(0,inventoryIds.length-(total??0)),note:inventoryIds.length>(total??0)?'来源中有图片未纳入本次执行；平台必须明示未执行，不得当作没有分类或已验证。':'来源图片全部纳入本次执行。'};
  // One user-level undo boundary. Internal node records are durable observations,
  // not a reason to clone the entire dataset into undo once per workpiece.
+ if(options.snapshotSampleSources && !resumeEntry)entry.sampleInventory=options.snapshotSampleSources(project,inventoryIds);
  entry.schemeSnapshot=immutableJson(scheme);
  if(project.data.understanding?.current)entry.understandingSnapshot=immutableJson(project.data.understanding.current);
  if(options.baselineId){entry.baselineId=options.baselineId;entry.acceptanceAgreementId=currentAgreement(project)?.id||null;entry.baselineActor=options.baselineActor;}
@@ -142,7 +145,8 @@ export async function runDatasetScheme(project,execute,options={}){
    beginWorkpieceArtifactPixels(project,unit.id,{preserveDisplay:true});
    const referenceInputs=scheme.execution.referenceInputs||{},referenceIds=[...new Set(Object.values(referenceInputs))],inputIds=[...new Set([...imageIds,...referenceIds])];
    let releaseInputs=()=>{},inputFault=null,pendingInputs=null,inputVerification,inputVerificationError=null,inputVerificationMs=null,nativeInputCancelled=false;
-   const expectedResolution=resolveWorkpieceExpected(project,unit,scheme);
+   const resolved=resolveWorkpieceExpected(project,unit,scheme);
+   const expectedResolution=(evaluationIds.size && evaluationAnswer(resolved,evaluationIds)) || resolved;
    const referenceIdentities=Object.fromEntries(Object.entries(referenceInputs).map(([slot,id])=>[slot,project.imageIdentity?.(id)||{imageId:id}]));
    let publishMs=0,inputReadMs=0,nativeSessionTiming=null,nativeDecision=null,nativeCommit=null,publishNativeRuns=null;const unitStart=performance.now(),runMap=new Map(),nodeStates=[],runs=[];
    const publish=(phase,currentNodeId=null)=>{const publishStart=performance.now();const states=nodes.map(n=>clone(nodeStates.find(s=>s.nodeId===n.id)||{nodeId:n.id,status:n.id===currentNodeId?'RUNNING':'PENDING'}));aggregatePurposeStates(scheme.operatorGraph.nodes,states);const live={selectionRevision,executionId:entry.id,schemeFingerprint:basis,unitId:unit.id,imageIds:clone(imageIds),views:clone(unit.views||null),referenceInputs:clone(referenceInputs),nodeStates:states,runIds:runs.map(r=>r.runId),phase,currentNodeId};entry.activeUnit=live;publishWorkpieceExecution(project,live);project.event('workpiece_execution_progress',{executionId:entry.id,unitId:unit.id,phase,nodeId:currentNodeId});options.onNodeProgress?.(clone(live));publishMs+=performance.now()-publishStart;};

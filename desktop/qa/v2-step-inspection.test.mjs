@@ -81,6 +81,7 @@ function drawingStage() {
   const noop = () => {};
   const stage = Object.assign(Object.create(VisionStage.prototype), {
     store, primaryFrame: {width: 1024, height: 1024}, camera: {scale: 2, x: 20, y: 10}, tool: 'select',
+    _openMarkEditor: (geometry, _mark, confirm) => confirm(geometry, ''),
     root: {focus: noop},
     canvas: {
       style: {}, clientWidth: 950, clientHeight: 720,
@@ -88,7 +89,7 @@ function drawingStage() {
       addEventListener: (name, callback) => events.set(name, callback),
     },
     canvasWrap: {addEventListener: noop},
-    _syncTelemetryButtons: noop, _renderHud: noop, _updateCursorProbe: noop, paint: noop,
+    _syncTelemetryButtons: noop, _renderHud: noop, _updateCursorProbe: noop, _publishViewportMetrics: noop, paint: noop,
     onRequestFocusTerminal: () => assert.fail('an active path should retain keyboard focus'),
   });
   stage._bindEvents();
@@ -101,7 +102,7 @@ function drawingStage() {
     pointer('pointerdown', x, y, shiftKey);
     pointer('pointerup', x, y, shiftKey);
   };
-  return {store, stage, key, pointer, click};
+  return {store, stage, key, pointer, click, events};
 }
 
 test('point clicks select a mark, support Shift batching, and quote immediately', () => {
@@ -162,16 +163,18 @@ test('polyline editing commits three open vertices and deduplicates the last dou
   assert.equal(store.getHumanMarks('a').length, 3);
 });
 
-test('circle and line drags use source pixels, final pointer position, and a two-pixel minimum', () => {
-  const {store, stage, key, pointer} = drawingStage();
+test('three perimeter clicks define a circle in source coordinates and allow correcting a collinear point', () => {
+  const {store, stage, key, pointer, click} = drawingStage();
   key('c');
-  pointer('pointerdown', 80, 60);
-  pointer('pointerup', 81, 60);
+  click(70, 60);
+  click(70, 60);
+  assert.equal(stage.draft.vertices.length, 1);
+  click(90, 60);
+  click(100, 60);
+  key('Enter');
   assert.equal(store.getHumanMarks('a').length, 0);
-  assert.equal(stage.tool, 'circle');
-  pointer('pointerdown', 80, 60);
-  pointer('pointermove', 82, 64);
-  pointer('pointerup', 86, 68, true);
+  assert.equal(stage.draft.vertices.length, 2);
+  click(80, 70, true);
   assert.equal(stage.tool, 'circle');
   assert.deepEqual(store.getHumanMarks('a')[0].geometry, {kind: 'circle', center: {x: 80, y: 60}, r: 10});
   key('l');
@@ -181,13 +184,53 @@ test('circle and line drags use source pixels, final pointer position, and a two
   assert.equal(stage.tool, 'select');
 });
 
+test('three-point circle preserves source vertices across zoom, pan, backspace undo, and collinear retry', () => {
+  const {store, stage, key, pointer, click, events} = drawingStage();
+  const toasts = [];
+  store.addEventListener('toast', e => toasts.push(e.detail));
+  key('c');
+  click(100, 120);
+  // Zoom in with wheel between clicks 1 and 2
+  const beforeScale = stage.camera.scale;
+  events.get('wheel')({clientX: 250, clientY: 250, deltaY: -120, preventDefault: () => {}});
+  assert.ok(stage.camera.scale > beforeScale);
+  assert.equal(stage.draft.vertices.length, 1);
+  // Space-pan between clicks 1 and 2
+  stage.spaceDown = true;
+  events.get('pointerdown')({button: 0, pointerId: 2, clientX: 200, clientY: 200});
+  events.get('pointermove')({button: 0, pointerId: 2, clientX: 240, clientY: 180});
+  events.get('pointerup')({button: 0, pointerId: 2, clientX: 240, clientY: 180});
+  stage.spaceDown = false;
+  assert.equal(stage.draft.vertices.length, 1);
+  // Click second point, undo it with Backspace, then place it again
+  click(140, 120);
+  assert.equal(stage.draft.vertices.length, 2);
+  key('Backspace');
+  assert.equal(stage.draft.vertices.length, 1);
+  click(140, 120);
+  // Collinear third click triggers toast and keeps draft open
+  click(180, 120);
+  assert.equal(store.getHumanMarks('a').length, 0);
+  assert.equal(stage.draft.vertices.length, 2);
+  assert.match(toasts.at(-1)?.text || '', /远离前两点连线/);
+  // Valid third point commits exact circle in source coordinates
+  click(120, 140);
+  assert.equal(stage.draft, null);
+  assert.equal(stage.tool, 'select');
+  const geom = store.getHumanMarks('a')[0].geometry;
+  assert.equal(geom.kind, 'circle');
+  assert.ok(Math.abs(geom.center.x - 120) < 1e-6);
+  assert.ok(Math.abs(geom.center.y - 120) < 1e-6);
+  assert.ok(Math.abs(geom.r - 20) < 1e-6);
+});
+
 test('canvas drafts paint open path vertices, a dashed radius and source-pixel measurements', () => {
   const {stage, key, pointer, click} = drawingStage();
   const noop = () => {};
   const calls = [];
   const ctx = {
     save: noop, restore: noop, drawImage: noop, beginPath: noop, moveTo: noop, stroke: noop,
-    fillRect: noop, measureText: () => ({width: 60}),
+    rect: noop, fillRect: noop, measureText: () => ({width: 60}),
     closePath: () => calls.push(['close']),
     fill: () => calls.push(['fill']),
     lineTo: (x, y) => calls.push(['line', x, y]),
@@ -209,13 +252,15 @@ test('canvas drafts paint open path vertices, a dashed radius and source-pixel m
 
   calls.length = 0;
   key('c');
-  pointer('pointerdown', 80, 60);
-  pointer('pointermove', 86, 68);
+  click(70, 60);
+  click(90, 60);
+  pointer('pointermove', 80, 70);
   paint();
   assert.deepEqual(calls[0], ['arc', 180, 130, 20]);
-  assert.deepEqual(calls.at(-2), ['dash', 3, 3]);
-  assert.deepEqual(calls.at(-1), ['badge', 'R 10.0 px']);
-  pointer('pointercancel', 86, 68);
+  assert.ok(calls.some(([kind, text]) => kind === 'badge' && text === 'R 10.0 px'));
+  key('Backspace');
+  assert.equal(stage.draft.vertices.length, 1);
+  key('Escape');
   assert.equal(stage.draft, null);
 
   calls.length = 0;
@@ -226,7 +271,37 @@ test('canvas drafts paint open path vertices, a dashed radius and source-pixel m
   assert.deepEqual(calls.at(-1), ['badge', '14.1 px · -45.0°']);
   pointer('pointerup', 70, 50);
   paint();
-  assert.deepEqual(calls.at(-1), ['badge', '#1']);
+  assert.deepEqual(calls.findLast(([kind]) => kind === 'badge'), ['badge', '#1']);
+});
+
+test('clicking a painted badge renames the mark while dragging the badge moves it', () => {
+  const {store, stage, click, pointer} = drawingStage();
+  const original = store.addHumanMark('a', {kind:'point', p:{x:40,y:50}});
+  const noop = () => {};
+  const ctx = {save:noop, restore:noop, drawImage:noop, beginPath:noop, moveTo:noop, lineTo:noop,
+    stroke:noop, arc:noop, fill:noop, fillRect:noop, fillText:noop, setLineDash:noop,
+    measureText:() => ({width:48})};
+  stage.paint = () => stage._paintSingleSurface(ctx, stage.primaryFrame, stage.camera, 0, 'a', true, true);
+  let edits = 0;
+  stage._openMarkEditor = (geometry, mark, confirm, aliasOnly) => {
+    assert.equal(aliasOnly, true);
+    assert.equal(mark.id, original.id);
+    confirm(geometry, ++edits === 1 ? '胶点A' : '胶点B');
+  };
+  stage.paint();
+  const {x,y} = stage.screenToSource(stage.markBadges[0].x+25, stage.markBadges[0].y+6);
+  click(x,y);
+  click(x,y);
+  assert.equal(store.getHumanMarks('a')[0].label, '胶点B');
+  assert.equal(store.getHumanMarks('a')[0].number, original.number);
+  assert.deepEqual(store.getHumanMarks('a')[0].geometry, original.geometry);
+  pointer('pointerdown',x,y);
+  pointer('pointerup',x+10,y+5);
+  assert.deepEqual(store.getHumanMarks('a')[0].geometry.p,{x:50,y:55});
+  assert.equal(edits,2);
+  store.layerVisibility.L1 = false;
+  stage.paint();
+  assert.equal(stage.markBadges.length,0);
 });
 
 test('human and Agent hit testing uses the actual shapes at the current zoom', async () => {
@@ -298,7 +373,7 @@ test('registered step overlay and loupe paint a cased polyline, and the line win
   const noop = () => {};
   const calls = [];
   const ctx = {
-    save: noop, restore: noop, beginPath: noop, rect: noop, clip: noop,
+    save: noop, restore: noop, beginPath: noop, closePath: noop, rect: noop, clip: noop,
     setLineDash: noop, moveTo: (...args) => calls.push(['move', ...args]), lineTo: noop,
     arc: noop, fill: noop, fillRect: noop, fillText: noop, strokeRect: noop,
     measureText: () => ({width: 12}),
@@ -531,7 +606,7 @@ function graphFixture(t, doc = projectionDocument()) {
   ], edges: [{from: 'locate', to: 'band'}]}};
   store.project.data.algorithmRuns = [
     {runId: 'a-band', imageId: 'a', schemeNodeId: 'band', status: 'SUCCEEDED', durationMs: 19.3,
-      result: {brightFrac: 0.125, boundaryChecks: [{id: 'coverage', status: 'PASS'}, {id: 'contrast', status: 'FAIL'}]}},
+      result: {brightFrac: 0.125, boundaryChecks: [{id: 'coverage', status: 'PASS'}, {id: 'contrast', status: 'FAIL', actual: 0, threshold: 8}]}},
   ];
   const explain = t.mock.fn();
   const quote = t.mock.fn();
@@ -569,38 +644,31 @@ test('flowchart detail is a single summary row and v opens the selected operator
 
 test('Module Info shows the active image results, toggles numbered source, and routes Agent and step actions', t => {
   const {store, host, key, explain} = graphFixture(t);
-  const scroll = t.mock.method(ProjectionElement.prototype, 'scrollIntoView');
+  const read = t.mock.method(store, 'getStepViewForImage');
   assert.equal(key('Enter'), true);
+  const [l1, l2, l3] = projectionElements(host.body, 'v2-node-layer');
+  const tabs = projectionElements(host.body, 'v2-node-tabs')[0].children;
+  const visible = () => [l1, l2, l3].map(panel => !panel.hidden);
+  assert.deepEqual(visible(), [false, true, false]);
+  assert.equal(tabs[1].attributes.get('aria-selected'), 'true');
+  assert.match(l2.textContent, /L2 本图实测对照 · a\.bmp.*contrast: FAIL.*实测 0.*条件 8.*coverage: PASS.*12\.5%/);
+  assert.equal(l1.children.length, 0);
+  assert.equal(l3.children.length, 0);
+  key('ArrowLeft');
+  key('ArrowLeft');
+  assert.deepEqual(visible(), [true, false, false]);
+  assert.match(l1.textContent, /环带完整.*struct limits.*score.*节点设计文档与交互图解/);
+  key('ArrowRight');
+  key('ArrowRight');
+  key('ArrowRight');
+  assert.deepEqual(visible(), [false, false, true]);
+  assert.match(l3.textContent, /复制代码.*1score = 1\n2result = score/);
   assert.equal(host.graphInspectorNodeId, 'band');
-  assert.equal(host.detail.hidden, true);
-  assert.equal(projectionElements(host.body, 'v2-flow-svg').length, 0);
-  assert.equal(projectionElements(host.body, 'v2-module-info').length, 1);
-  assert.match(host.body.textContent, /焊缝检测.*band.*SUCCEEDED.*19\.3 ms/);
-  const [l1, l2, docLayer] = projectionElements(host.body, 'v2-node-layer');
-  assert.match(l1.textContent, /L1 结构体参数与边界前提.*环带完整.*struct limits.*score/);
-  assert.doesNotMatch(l1.textContent, /判定。/);
-  assert.match(docLayer.textContent, /节点设计文档与交互图解.*判定。/);
-  assert.equal(docLayer.parent, l2.parent.parent);
-  assert.match(host.body.textContent, /L2 本图实测对照 · a\.bmp.*12\.5%.*coverage: PASS.*contrast: FAIL/);
-  assert.doesNotMatch(host.body.textContent, /L3 |复制代码/);
-  assert.equal(scroll.mock.callCount(), 0);
-  assert.equal(key('c'), true);
-  assert.match(host.body.textContent, /L3 真实执行源码/);
-  assert.deepEqual(projectionElements(host.body, 'v2-code-ln').map(line => line.textContent), ['1', '2']);
-  assert.match(host.body.textContent, /1score = 1\n2result = score/);
-  assert.equal(scroll.mock.callCount(), 1);
-  assert.equal(scroll.mock.calls[0].this, projectionElements(host.body, 'v2-node-layer').at(-1));
-  assert.equal(scroll.mock.calls[0].arguments[0].block, 'nearest');
-
+  assert.equal(read.mock.callCount(), 1);
   store.emitChange('run-completed');
-  assert.match(host.body.textContent, /L3 真实执行源码/);
-  assert.equal(scroll.mock.callCount(), 1);
-  const [actions] = projectionElements(host.body, 'v2-node-detail-actions');
-  const codeButton = actions.children.find(button => button.textContent === '收起源码 (c)');
-  codeButton.onclick();
-  assert.equal(codeButton.attributes.get('aria-expanded'), 'false');
-  assert.doesNotMatch(host.body.textContent, /L3 |复制代码/);
-  assert.equal(scroll.mock.callCount(), 1);
+  assert.equal(host.graphInspectorPage, 2);
+  projectionElements(host.body, 'v2-node-tabs')[0].children[1].onclick();
+  assert.equal(host.graphInspectorPage, 1);
   assert.equal(key('e'), true);
   assert.equal(explain.mock.callCount(), 1);
   assert.match(explain.mock.calls[0].arguments[0].prompt, /\[node:band\].*\[img:a\.bmp\]/);
@@ -617,6 +685,115 @@ test('Module Info shows the active image results, toggles numbered source, and r
   assert.equal(store.projection, 'stage');
   assert.equal(store.activeStepNodeId, 'band');
   assert.equal(host.graphInspectorNodeId, null);
+});
+
+test('measurements show saved step pixels, candidate scores and only recorded rejection reasons', async t => {
+  const {store, host, key} = graphFixture(t);
+  const run = store.project.data.algorithmRuns[0];
+  const decoded = [];
+  setTestGlobal(t, 'Image', class {
+    naturalWidth = 20;
+    naturalHeight = 10;
+    async decode() { decoded.push(this.src); }
+  });
+  run.artifacts = [imageArtifact('overlay')];
+  run.result = {selectedLine: {coordinateSpace: 'original-pixels', geometry: {from: {x: 1, y: 2}, to: {x: 4, y: 5}}},
+    selectedCandidateId: 'edge-a', candidateSummary: [
+    {id: 'edge-a', score: 12}, {id: 'edge-b', score: 0, rejectionReason: 'support too short'},
+  ]};
+  key('Enter');
+  assert.match(host.body.textContent, /候选 edge-b得分 0 · support too short/);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(decoded, [run.artifacts[0].dataURL]);
+  assert.equal(projectionElements(host.body, 'v2-image-surface').length, 1);
+  delete run.result.candidateSummary;
+  store.emitChange('run-completed');
+  assert.match(host.body.textContent, /本次记录未提供候选淘汰原因/);
+});
+
+test('summary-only rasters offer an explicit diagnostic run and never display the original as the result', async t => {
+  const {store, host, key, window} = graphDomFixture(t);
+  const run = store.project.data.algorithmRuns[0];
+  const raster = {id: 'overlay', label: '量测渲染', type: 'image', pixelRetention: 'metadata-only'};
+  run.artifacts = [raster];
+  run.result.selectedLine = {coordinateSpace: 'original-pixels', geometry: {from: {x: 1, y: 2}, to: {x: 4, y: 5}}};
+  const original = t.mock.method(store, 'loadImageBitmap');
+  const next = {...run, runId: 'new-render'};
+  const rerun = t.mock.method(store, 'runInspection', async () => {
+    store.liveWorkpieceResults.set('a', {runs: [next], artifactsByRun: new Map([[next.runId, [{...raster, dataURL: png}]]])});
+    store.emitChange('run-completed');
+    return {ok: true};
+  });
+  setTestGlobal(t, 'Image', class {naturalWidth = 1; naturalHeight = 1; async decode() {}});
+  key('Enter');
+  const l2 = () => host.body.querySelector('#node-panel-1');
+  assert.equal(l2().querySelector('canvas'), null);
+  assert.equal(rerun.mock.callCount(), 0);
+  const generate = [...l2().querySelectorAll('button')].find(b => b.textContent.includes('重跑本图'));
+  generate.dispatchEvent(new window.MouseEvent('click'));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(rerun.mock.calls[0].arguments, ['current', {imageId: 'a', diagnostics: true, preserveView: true}]);
+  assert.equal(l2().querySelector('.v2-image-controls [aria-pressed=true]').textContent, '步骤图');
+  assert.equal(l2().querySelector('figcaption').textContent, '量测渲染');
+  assert.equal(original.mock.callCount(), 0);
+  assert.equal(store.runArtifactURL('a', run, raster), null);
+});
+
+test('L2 plots recorded endpoints over the matching original image without recomputing on tab changes', async t => {
+  const {store, host, key, window} = graphDomFixture(t);
+  let draw;
+  window.requestAnimationFrame = fn => { draw = fn; return 1; };
+  window.cancelAnimationFrame = () => {};
+  const geometry = {from: {x: 1, y: 2}, to: {x: 7, y: 4}};
+  store.project.data.algorithmRuns[0].result = {measurementOutputs: ['a', 'b'].map(imageId => ({
+    imageId, coordinateSpace: 'original-pixels', selection: {reason: `来自 ${imageId}`},
+    lines: {top: {geometry}},
+  }))};
+  const bitmap = {};
+  const load = t.mock.method(store, 'loadImageBitmap', async () => ({width: 20, height: 10, bitmap}));
+  const ctx = {clearRect() {}, setTransform() {}, translate() {}, scale() {}, beginPath() {}, stroke() {},
+    drawImage: t.mock.fn(), moveTo: t.mock.fn(), lineTo: t.mock.fn(), getImageData: () => ({data: [12, 34, 56, 255]})};
+  window.HTMLCanvasElement.prototype.getContext = () => ctx;
+  key('Enter');
+  await new Promise(resolve => setImmediate(resolve));
+  const surface = host.body.querySelector('.v2-image-surface');
+  Object.defineProperties(surface, {clientWidth: {value: 20}, clientHeight: {value: 10}});
+  draw();
+  assert.deepEqual(ctx.drawImage.mock.calls[0].arguments, [bitmap, 0, 0, 20, 10]);
+  assert.deepEqual(ctx.moveTo.mock.calls.map(c => c.arguments), [[1, 2]]);
+  assert.deepEqual(ctx.lineTo.mock.calls.map(c => c.arguments), [[7, 4]]);
+  surface.dispatchEvent(new window.MouseEvent('pointermove', {clientX: 4, clientY: 3}));
+  draw();
+  const reading = host.body.querySelector('.v2-image-reading');
+  assert.equal(reading.textContent, '原图 4, 3 px · RGB 12,34,56');
+  const wheel = new window.WheelEvent('wheel', {clientX: 4, clientY: 3, deltaY: -100, cancelable: true});
+  surface.dispatchEvent(wheel);
+  draw();
+  assert.equal(wheel.defaultPrevented, true);
+  assert.equal(host.body.querySelector('.v2-image-scale').textContent, '120%');
+  assert.equal(reading.textContent, '原图 4, 3 px · RGB 12,34,56');
+  host.body.querySelector('.v2-image-controls [aria-pressed]').click();
+  ctx.lineTo.mock.resetCalls();
+  draw();
+  assert.equal(ctx.lineTo.mock.callCount(), 0);
+  assert.equal(reading.textContent, '原图 4, 3 px · RGB 12,34,56');
+  assert.match(host.body.textContent, /来自 a/);
+  assert.doesNotMatch(host.body.textContent, /来自 b/);
+  key('ArrowLeft');
+  key('ArrowRight');
+  assert.equal(load.mock.callCount(), 1);
+});
+
+test('an operator without source still has a source tab and returns to the same node', t => {
+  const {host, key, openGraph} = graphFixture(t);
+  openGraph('locate');
+  key('Enter');
+  key('ArrowRight');
+  assert.match(host.body.textContent, /此节点暂无源码/);
+  key('Escape');
+  assert.equal(host.rows[host.active].id, 'locate');
+  key('Enter');
+  assert.equal(host.graphInspectorPage, 1);
 });
 
 function graphDomFixture(t) {
@@ -639,6 +816,7 @@ function structGraphFixture(t, parameters, justification, ontology) {
   node.documentation = '';
   if (ontology) store.project.data.understanding = {current: {content: ontology}};
   assert.equal(key('Enter'), true);
+  key('ArrowLeft');
   const cards = [...host.body.querySelectorAll('details.v2-struct-card')];
   const text = (card, selector) => card.querySelector(selector)?.textContent;
   const named = new Map(cards.map(card => [text(card, '.v2-struct-name'), card]));
@@ -744,8 +922,8 @@ test('Module Info renders Markdown and sandboxed HTML and SVG figures in the bro
   const {host, key, window} = illustratedGraphFixture(t);
   const openLink = t.mock.method(window, 'open', () => {});
   key('Enter');
-  const layer = host.body.querySelector('.v2-module-info > .v2-module-doc-layer');
-  assert.equal(layer.previousElementSibling.className, 'v2-node-layers');
+  key('ArrowLeft');
+  const layer = host.body.querySelector('[role=tabpanel]:not([hidden]) .v2-module-doc-layer');
   const body = layer.querySelector('.v2-module-doc-body');
   assert.equal(body.querySelector('.markdown-body h1').textContent, '焊缝判定原理');
   assert.match(body.querySelector('p').textContent, /^根据亮带占比判定。/);
@@ -767,6 +945,69 @@ test('Module Info renders Markdown and sandboxed HTML and SVG figures in the bro
   assert.deepEqual(openLink.mock.calls[0].arguments, ['https://example.com/measurement', '_blank', 'noopener']);
 });
 
+test('Module Info L1 renders pinned project figures interactively and keeps them fixed when switching images', t => {
+  const {store, host, key} = graphDomFixture(t);
+  const sha = 'c'.repeat(64);
+  const missingSha = 'd'.repeat(64);
+  const pngDataUrl = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
+  store.project.data.images = [
+    {id: 'img1', name: 'sample-1.bmp', width: 100, height: 100},
+    {id: 'img2', name: 'sample-2.bmp', width: 100, height: 100},
+  ];
+  store.project.data.activeId = 'img1';
+  store.project.data.resourceAssets = [{
+    id: 'resource-' + sha,
+    name: 'seed-original.png',
+    mime: 'image/png',
+    size: 68,
+    sha256: sha,
+    dataURL: pngDataUrl,
+  }];
+  const node = store.project.purposeScheme.operatorGraph.nodes.find(n => n.id === 'band');
+  node.documentation = `固定参考图 \`sample-1.bmp\`。\n\n![原图搜索环](agentcv-figure:${sha})\n\n![缺失图](agentcv-figure:${missingSha})`;
+
+  key('Enter');
+  key('ArrowLeft');
+  const checkL1 = () => {
+    const body = host.body.querySelector('[role=tabpanel]:not([hidden]) .v2-module-doc-body');
+    const interactive = body.querySelectorAll('figure.v2-inspection-image');
+    assert.equal(interactive.length, 1);
+    assert.equal(interactive[0].querySelector('figcaption').textContent, '原图搜索环');
+    assert.ok(interactive[0].querySelector('canvas.v2-image-surface'));
+    assert.match(body.textContent, /固定样本配图缺失 · dddddddddddd/);
+  };
+  checkL1();
+  // Switching active image leaves L1 pinned figures intact
+  store.project.data.activeId = 'img2';
+  store.emitChange('active-image-changed');
+  checkL1();
+  assert.equal(typeof host.showDocumentationFigures, 'function');
+  key('Escape');
+  assert.equal(host.showDocumentationFigures, null);
+});
+
+test('Graph projection clearly explains when no flowchart has been formed yet', async t => {
+  const {store, host} = graphDomFixture(t);
+  store.project.data.purposeScheme = null;
+  store.project.data.images = [];
+  store.project.data.activeId = null;
+
+  const emptyReply = await store.executeSlashCommand('/graph');
+  assert.match(emptyReply.text, /尚未形成流程图/);
+  host.render();
+  assert.match(host.titleEl.textContent, /尚未形成流程图/);
+  assert.ok(host.body.querySelector('.v2-graph-empty'));
+  assert.match(host.body.textContent, /当前项目还没有检测方案流程图/);
+  assert.match(host.body.textContent, /尚未导入原图 · 0 个方案节点/);
+  assert.deepEqual([...host.footer.querySelectorAll('.v2-tui-hint')].map(el => el.textContent), ['Esc 返回画布']);
+
+  store.project.data.images = [{id: 'a', name: 'sample.bmp', width: 100, height: 100}];
+  store.project.data.activeId = 'a';
+  host.render();
+  assert.match(host.body.textContent, /已导入 1 张原图 · 0 个方案节点/);
+  assert.match(host.body.textContent, /继续在右侧终端标注或描述检测目标/);
+});
+
 test('Module Info releases loaded Tauri previews on close and pending previews after render re-entry', async t => {
   const {store, host, key, window} = illustratedGraphFixture(t);
   setTestGlobal(t, 'isTauri', true);
@@ -784,6 +1025,8 @@ test('Module Info releases loaded Tauri previews on close and pending previews a
     .map(call => call.arguments[1]);
 
   key('Enter');
+  assert.equal(pending.length, 0);
+  key('ArrowLeft');
   const [oldHtml, oldSvg] = host.body.querySelectorAll('iframe');
   assert.equal(oldHtml.getAttribute('sandbox'), 'allow-scripts');
   assert.equal(oldHtml.hasAttribute('srcdoc'), false);
@@ -834,6 +1077,7 @@ test('unmounting Module Info releases both ready and late Tauri previews', async
     }
   }};
   key('Enter');
+  key('ArrowLeft');
   await new Promise(resolve => setImmediate(resolve));
   const [html, svg] = host.body.querySelectorAll('iframe');
   assert.equal(html.src, 'agentcv-preview://localhost/html');
@@ -867,7 +1111,12 @@ test('Module Info loads archived measurements for the active image without chang
 
   key('Enter');
   assert.match(host.body.textContent, /正在读取本图的实算记录/);
+  key('ArrowRight');
+  key('ArrowLeft');
+  key('ArrowRight');
   await new Promise(resolve => setImmediate(resolve));
+  assert.equal(host.graphInspectorPage, 2);
+  assert.equal(window.__TAURI_INTERNALS__.invoke.mock.callCount(), 1);
   assert.deepEqual(window.__TAURI_INTERNALS__.invoke.mock.calls[0].arguments.slice(0, 2),
     ['read_inspection_unit', {reference: recordRef}]);
   assert.match(host.body.textContent, /10\.2 ms.*L2 本图实测对照 · a\.bmp.*20\.0%/s);
@@ -887,7 +1136,7 @@ test('Module Info scrolls independently and two Escape presses return through th
 
   assert.equal(key('Escape'), true);
   assert.equal(host.graphInspectorNodeId, null);
-  assert.equal(host.graphCodeOpen, false);
+  assert.equal(host.graphInspectorPage, 1);
   assert.equal(store.projection, 'graph');
   assert.equal(host.rows[host.active].id, 'band');
   assert.equal(host.detail.hidden, false);
@@ -906,19 +1155,19 @@ test('outside clicks preserve Module Info, and projection changes, project loads
   key('c');
   doc.dispatchEvent(new Event('pointerdown'));
   assert.equal(host.graphInspectorNodeId, 'band');
-  assert.equal(host.graphCodeOpen, true);
+  assert.equal(host.graphInspectorPage, 2);
   assert.equal(store.projection, 'graph');
 
   store.setProjection('history');
   assert.equal(host.graphInspectorNodeId, null);
-  assert.equal(host.graphCodeOpen, false);
+  assert.equal(host.graphInspectorPage, 1);
 
   openGraph();
   key('Enter');
   key('c');
   store.emitChange('project-loaded');
   assert.equal(host.graphInspectorNodeId, null);
-  assert.equal(host.graphCodeOpen, false);
+  assert.equal(host.graphInspectorPage, 1);
 
   openGraph();
   key('Enter');
@@ -1093,22 +1342,27 @@ test('/keys and /explain commands build node formula prompts and toggle keybar',
   assert.match(explained.prompt, /数学公式/);
 });
 
-test('VisionStage uses [ / ] wrap-around without binding ArrowLeft/ArrowRight and toggles keybar with ?', () => {
+test('VisionStage cycles images with ASCII and Chinese brackets without binding ArrowLeft/ArrowRight and toggles keybar with ?', () => {
   const {store, stage, key} = drawingStage();
   store.project.data.images = [
     {id: 'a', name: 'a.bmp', width: 1024, height: 1024},
     {id: 'b', name: 'b.bmp', width: 1024, height: 1024},
+    {id: 'c', name: 'c.bmp', width: 1024, height: 1024},
   ];
-  store.project.data.activeId = 'b';
+  store.project.data.activeId = 'c';
   let toggled = 0;
   stage.toggleKeybar = () => { toggled++; };
 
   assert.equal(key('ArrowRight'), false);
-  assert.equal(store.activeImage().id, 'b');
-  assert.equal(key(']'), true);
+  assert.equal(store.activeImage().id, 'c');
+  for (const [symbol, id] of [[']', 'a'], ['【', 'c'], ['】', 'a'], ['[', 'c']]) {
+    assert.equal(key(symbol), true);
+    assert.equal(store.activeImage().id, id);
+  }
+  assert.equal(stage.handleStageKeydown({key: 'Process', code: 'BracketRight', preventDefault() {}}), true);
   assert.equal(store.activeImage().id, 'a');
-  assert.equal(key('['), true);
-  assert.equal(store.activeImage().id, 'b');
+  assert.equal(stage.handleStageKeydown({key: 'Unidentified', code: 'BracketLeft', preventDefault() {}}), true);
+  assert.equal(store.activeImage().id, 'c');
   assert.equal(key('?'), true);
   assert.equal(toggled, 1);
 });
@@ -1146,11 +1400,11 @@ test('Module Info shows all weld ring measurements and labels Rust source', t =>
   run.language = 'rust';
   run.result = {
     ringBrightFraction: 0.81, minSideBrightFraction: 0.42, ringContrastDelta: 12.3,
-    ringMean: 55.5, interiorMedian: 43.2, workpieceBbox: [6, 7, 80, 90],
+    thresholds: {minRingBrightFrac: 0.85}, ringMean: 55.5, interiorMedian: 43.2, workpieceBbox: [6, 7, 80, 90],
   };
   assert.equal(key('Enter'), true);
   assert.equal(key('c'), true);
-  for (const text of ['81.0%', '42.0%', '12.3', '55.5', '43.2', 'workpieceBbox', 'L3 真实执行源码 · Rust (rust-dylib)']) {
+  for (const text of ['81.0% · 下限 85.0%', '42.0%', '12.3', '55.5', '43.2', 'workpieceBbox', '执行源码 · Rust (rust-dylib)']) {
     assert.ok(host.body.textContent.includes(text), text);
   }
 });
