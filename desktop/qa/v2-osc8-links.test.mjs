@@ -175,7 +175,7 @@ test('issue reporting advertises local writes and existing companion annotations
   assert.equal(tools, V2_MCP_TOOLS);
   assert.ok(tools.some(tool => tool.name === 'reload_project'));
   for (const tool of tools) {
-    const writes = ['report_issue_case', 'record_visual_issue', 'save_project', 'run_inspection', 'set_node_documentation', 'register_documentation_figure'].includes(tool.name);
+    const writes = ['report_issue_case', 'record_visual_issue', 'save_project', 'run_inspection', 'set_node_documentation', 'register_documentation_figure', 'propose_ontology'].includes(tool.name);
     assert.deepEqual(tool.annotations, {
       readOnlyHint: !writes, destructiveHint: false, idempotentHint: !writes || ['register_documentation_figure', 'set_node_documentation'].includes(tool.name), openWorldHint: false,
     }, tool.name);

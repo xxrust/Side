@@ -86,15 +86,20 @@ fn augmented_path(extra_dir: Option<&Path>) -> String {
         parts.push(dir.to_path_buf());
     }
     parts.push(PathBuf::from(&home).join(".local/bin"));
-    parts.push(PathBuf::from(&home).join(".nix-profile/bin"));
     parts.push(PathBuf::from("/opt/homebrew/bin"));
     parts.push(PathBuf::from("/usr/local/bin"));
+    parts.push(PathBuf::from("/usr/bin"));
+    parts.push(PathBuf::from("/bin"));
     if let Some(existing) = std::env::var_os("PATH") {
         for p in std::env::split_paths(&existing) {
             if !parts.contains(&p) {
                 parts.push(p);
             }
         }
+    }
+    let nix_bin = PathBuf::from(&home).join(".nix-profile/bin");
+    if !parts.contains(&nix_bin) {
+        parts.push(nix_bin);
     }
     std::env::join_paths(parts)
         .map(|s| s.to_string_lossy().into_owned())
@@ -204,6 +209,112 @@ pub fn project_agent_workspace(app: tauri::AppHandle, workspace_id: String) -> R
         .join("workspaces").join(workspace_id);
     fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     Ok(dir.canonicalize().map_err(|e| e.to_string())?.to_string_lossy().into_owned())
+}
+
+#[tauri::command]
+pub fn ghostty_write_agent_mcp(
+    app: tauri::AppHandle,
+    cwd: String,
+    profile: String,
+    node: String,
+    mcp_script: String,
+    bridge_url: String,
+    bridge_token: String,
+    cli_script: Option<String>,
+    project_path: Option<String>,
+) -> Result<Option<String>, String> {
+    if !matches!(profile.as_str(), "agy" | "claude") {
+        return Ok(None);
+    }
+    let workspaces_root = app
+        .path()
+        .app_data_dir()
+        .map_err(|e| e.to_string())?
+        .join("workspaces");
+    fs::create_dir_all(&workspaces_root).map_err(|e| e.to_string())?;
+    let canonical_root = workspaces_root.canonicalize().map_err(|e| e.to_string())?;
+    let canonical_cwd = Path::new(&cwd)
+        .canonicalize()
+        .map_err(|_| "Agent 工作目录不存在".to_string())?;
+    if !canonical_cwd.starts_with(&canonical_root) || canonical_cwd == canonical_root {
+        return Err("只允许在项目受管工作区内写入 MCP 配置".into());
+    }
+
+    if profile == "agy" {
+        // Remove legacy workspace plugin MCP config so agy does not mount a delayed duplicate
+        // `agentcv_agentcv` server on Turn 2 (agy's plugin MCP loader is lazy and misses Turn 1).
+        let legacy_plugin_dir = canonical_cwd.join(".agents").join("plugins").join("agentcv");
+        let _ = fs::remove_file(legacy_plugin_dir.join("mcp_config.json"));
+        let _ = fs::remove_file(legacy_plugin_dir.join("plugin.json"));
+        let _ = fs::remove_dir(&legacy_plugin_dir);
+        if let Some(plugins_dir) = legacy_plugin_dir.parent() {
+            let _ = fs::remove_dir(plugins_dir);
+        }
+
+        // Register `agentcv` in ~/.gemini/config/mcp_config.json so agy connects eagerly at startup
+        // before Turn 1. No bridge credentials are persisted here: agy inherits AGENTCV_BRIDGE_URL
+        // and AGENTCV_BRIDGE_TOKEN dynamically from each AgentCV PTY session, and agentcv-mcp.mjs
+        // exposes zero tools when launched outside AgentCV.
+        let home = std::env::var_os("HOME").ok_or("无法解析用户主目录 HOME")?;
+        let config_dir = PathBuf::from(home).join(".gemini").join("config");
+        fs::create_dir_all(&config_dir).map_err(|e| e.to_string())?;
+        let config_path = config_dir.join("mcp_config.json");
+
+        let mut root: serde_json::Map<String, Value> = match fs::read_to_string(&config_path) {
+            Ok(raw) if raw.trim().is_empty() => serde_json::Map::new(),
+            Ok(raw) => match serde_json::from_str::<Value>(&raw) {
+                Ok(Value::Object(map)) => map,
+                Ok(_) => return Err("~/.gemini/config/mcp_config.json 顶层必须是 JSON 对象".into()),
+                Err(e) => return Err(format!("~/.gemini/config/mcp_config.json 解析失败：{e}")),
+            },
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => serde_json::Map::new(),
+            Err(e) => return Err(e.to_string()),
+        };
+
+        let entry = serde_json::json!({
+            "command": node,
+            "args": [mcp_script]
+        });
+        let servers_val = root
+            .entry("mcpServers".to_string())
+            .or_insert_with(|| Value::Object(serde_json::Map::new()));
+        let servers = servers_val
+            .as_object_mut()
+            .ok_or("~/.gemini/config/mcp_config.json 的 mcpServers 必须是对象")?;
+        if servers.get("agentcv") != Some(&entry) {
+            servers.insert("agentcv".to_string(), entry);
+            let bytes = serde_json::to_vec_pretty(&Value::Object(root)).map_err(|e| e.to_string())?;
+            crate::workspace::atomic_write(&config_path, &bytes)?;
+        }
+        return Ok(Some(config_path.to_string_lossy().into_owned()));
+    }
+
+    let mut env_map = serde_json::Map::new();
+    env_map.insert("AGENTCV_BRIDGE_URL".into(), Value::String(bridge_url));
+    env_map.insert("AGENTCV_BRIDGE_TOKEN".into(), Value::String(bridge_token));
+    if let Some(cli) = cli_script.filter(|s| !s.is_empty()) {
+        env_map.insert("AGENTCV_CLI_SCRIPT".into(), Value::String(cli));
+    }
+    if let Some(path) = project_path.filter(|s| !s.is_empty()) {
+        env_map.insert("AGENTCV_PROJECT_PATH".into(), Value::String(path));
+    }
+
+    let mcp_config = serde_json::json!({
+        "mcpServers": {
+            "agentcv": {
+                "command": node,
+                "args": [mcp_script],
+                "env": env_map
+            }
+        }
+    });
+    let mcp_bytes = serde_json::to_vec_pretty(&mcp_config).map_err(|e| e.to_string())?;
+
+    let agents_dir = canonical_cwd.join(".agents");
+    fs::create_dir_all(&agents_dir).map_err(|e| e.to_string())?;
+    let claude_path = agents_dir.join("claude-mcp.json");
+    crate::workspace::atomic_write(&claude_path, &mcp_bytes)?;
+    Ok(Some(claude_path.to_string_lossy().into_owned()))
 }
 
 #[tauri::command]

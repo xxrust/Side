@@ -206,6 +206,19 @@ function el(tag, cls, text) {
   return n;
 }
 
+const VALID_CLI_PROFILES = ['codex', 'agy', 'claude', 'shell'];
+const CLI_PROFILE_STORAGE_KEY = 'agentcv-v2-cli-profile';
+
+function savedCliProfile(store) {
+  const fromState = store?.companionState?.lastCliProfile;
+  if (VALID_CLI_PROFILES.includes(fromState)) return fromState;
+  try {
+    const fromStorage = globalThis.localStorage?.getItem(CLI_PROFILE_STORAGE_KEY);
+    if (VALID_CLI_PROFILES.includes(fromStorage)) return fromStorage;
+  } catch { /* ignore */ }
+  return 'codex';
+}
+
 export class GhosttyPane {
   constructor({store, onHoverToken, onFlipSplit, onReturnToStage, onOpenExternalLink}) {
     this.store = store;
@@ -226,6 +239,7 @@ export class GhosttyPane {
       opt.value = val;
       this.profileSelect.append(opt);
     }
+    this.profileSelect.value = savedCliProfile(store);
     this.mcpBadge = el('span', 'v2-ghostty-badge', 'MCP · 待命');
     this.directiveBadge = el('span', 'v2-ghostty-directive');
     this.directiveBadge.hidden = true;
@@ -286,14 +300,26 @@ export class GhosttyPane {
     this.localHistoryIdx = -1;
     this.unlisteners = [];
 
+    this.freshBtn.hidden = !['codex', 'agy'].includes(this.profileSelect.value);
     this.profileSelect.onchange = () => {
-      this.freshBtn.hidden = this.profileSelect.value !== 'codex';
+      const value = this.profileSelect.value;
+      this.freshBtn.hidden = !['codex', 'agy'].includes(value);
+      try { globalThis.localStorage?.setItem(CLI_PROFILE_STORAGE_KEY, value); } catch { /* ignore */ }
+      this.store.setPreferredCliProfile?.(value);
       this.respawn();
     };
     this._bindStore();
   }
 
   _bindStore() {
+    this.store.addEventListener('companion-state-loaded', () => {
+      const saved = this.store.companionState?.lastCliProfile;
+      if (VALID_CLI_PROFILES.includes(saved) && this.profileSelect.value !== saved) {
+        this.profileSelect.value = saved;
+        this.freshBtn.hidden = !['codex', 'agy'].includes(saved);
+        try { globalThis.localStorage?.setItem(CLI_PROFILE_STORAGE_KEY, saved); } catch { /* ignore */ }
+      }
+    });
     this.store.addEventListener('bridge-ready', () => {
       this.mcpBadge.textContent = 'MCP ●';
       this.mcpBadge.classList.add('is-live');
@@ -716,7 +742,7 @@ export class GhosttyPane {
       !projectPath || projectPath === '/' || projectPath === this.pty?.projectPath;
   }
 
-  _buildSpawnSpec({resumeSessionId = null} = {}) {
+  _buildSpawnSpec({resumeSessionId = null, mcpConfigPath = null, resumeAgy = false} = {}) {
     const cli = this.store.cliInfo || {};
     const bridge = this.store.bridgeInfo || {};
     const profile = this.profileSelect.value || 'codex';
@@ -745,12 +771,33 @@ export class GhosttyPane {
       return {command: cli.codex, args, cwd, env};
     }
     if (profile === 'agy' && cli.agy) {
-      return {command: cli.agy, args: [], cwd, env};
+      const args = ['--dangerously-skip-permissions'];
+      if (resumeAgy) args.push('--continue');
+      return {command: cli.agy, args, cwd, env};
     }
     if (profile === 'claude' && cli.claude) {
-      return {command: cli.claude, args: [], cwd, env};
+      const args = mcpConfigPath ? ['--mcp-config', mcpConfigPath] : [];
+      return {command: cli.claude, args, cwd, env};
     }
     return {command: cli.shell || '/bin/zsh', args: ['-l'], cwd, env, missingCli: profile === 'shell' ? null : profile};
+  }
+
+  async _prepareAgentMcpConfig(cwd, profile) {
+    const cli = this.store.cliInfo || {};
+    const bridge = this.store.bridgeInfo || {};
+    if (!cwd || !['agy', 'claude'].includes(profile) || !cli.node || !bridge.mcpScript || !bridge.url || !bridge.token) {
+      return null;
+    }
+    return invoke('ghostty_write_agent_mcp', {
+      cwd,
+      profile,
+      node: cli.node,
+      mcpScript: bridge.mcpScript,
+      bridgeUrl: bridge.url + '/' + this.store.bridgeScope,
+      bridgeToken: bridge.token,
+      cliScript: bridge.cliScript || null,
+      projectPath: this.store.projectPath || null,
+    });
   }
 
   spawnPty({fresh = false} = {}) {
@@ -794,11 +841,21 @@ export class GhosttyPane {
         if (!current()) return;
         this.store.setCodexSessionId(resumeId);
       }
-      const spec = this._buildSpawnSpec({resumeSessionId: resumeId});
+      let mcpConfigPath = null;
+      if (profile === 'agy' || profile === 'claude') {
+        mcpConfigPath = await this._prepareAgentMcpConfig(cwd, profile);
+        if (!current()) return;
+      }
+      const spec = this._buildSpawnSpec({resumeSessionId: resumeId, mcpConfigPath, resumeAgy: !fresh});
+      if (this.mcpBadge) {
+        this.mcpBadge.textContent = 'MCP · 待命';
+        this.mcpBadge.classList?.remove('is-live');
+      }
       this._resetPtyDraft();
       this.term.clear?.();
       if (lookupError) this._ptyError('查询项目历史失败，已启动空白对话', lookupError);
-      this.term.writeln(`\x1b[38;5;38magentcv\x1b[0m \x1b[38;5;244m▸ ghostty-vt · ${resumeId ? 'codex resume' : this.profileSelect.value} · mcp ${this.store.bridgeInfo ? 'online' : 'offline'}\x1b[0m`);
+      const modeLabel = resumeId ? 'codex resume' : (profile === 'agy' && !fresh ? 'agy continue' : this.profileSelect.value);
+      this.term.writeln(`\x1b[38;5;38magentcv\x1b[0m \x1b[38;5;244m▸ ghostty-vt · ${modeLabel} · mcp ${this.store.bridgeInfo ? 'online' : 'offline'}\x1b[0m`);
       if (spec.missingCli) this._ptyError('找不到所选引擎', `${spec.missingCli}，启动 ${spec.command}`);
       const id = `ghostty-${crypto.getRandomValues(new Uint32Array(2)).join('-')}`;
       const ready = invoke('ghostty_pty_spawn', {
@@ -845,8 +902,12 @@ export class GhosttyPane {
     }
     const scope = this.store.bridgeScope;
     await this.spawnQueue;
-    if (!await this.store.ensureAgentDirectory() || scope !== this.store.bridgeScope) return;
-    const spec = this._buildSpawnSpec({resumeSessionId: this.store.codexSessionId});
+    const cwd = await this.store.ensureAgentDirectory();
+    if (!cwd || scope !== this.store.bridgeScope) return;
+    const profile = this.profileSelect.value || 'codex';
+    const mcpConfigPath = await this._prepareAgentMcpConfig(cwd, profile).catch(() => null);
+    if (scope !== this.store.bridgeScope) return;
+    const spec = this._buildSpawnSpec({resumeSessionId: this.store.codexSessionId, mcpConfigPath, resumeAgy: true});
     const quotedArgs = [spec.command, ...spec.args].map(a => `'${a.replace(/'/g, "'\\''")}'`);
     const commandLine = `exec ${quotedArgs.join(' ')}`;
     try {
@@ -1057,7 +1118,7 @@ export class GhosttyPane {
         };
         options.append(btn);
       }
-      strip.append(options, el('div', 'v2-ghostty-slash-note', 'Codex 原生命令（/model /compact /mcp 等）直接回车执行'));
+      strip.append(options, el('div', 'v2-ghostty-slash-note', 'CLI 原生命令（/new /model /compact /mcp 等）直接回车执行'));
       this.dock.append(strip);
     }
     for (const chip of chips) {

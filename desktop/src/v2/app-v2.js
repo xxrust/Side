@@ -329,15 +329,24 @@ async function boot() {
     }
 
     // Management by Exception: settled ontology = ZERO pixels!
+    // Missing or pending ontology stays visible so users never mistake blank for settled.
     const ex = store.ontologyExceptions();
-    excBtn.hidden = ex.total === 0;
-    if (ex.total > 0) {
+    excBtn.hidden = ex.total === 0 && !ex.missing;
+    excBtn.classList.toggle('is-empty', ex.missing);
+    excBtn.classList.toggle('is-pending', ex.hasPending && !ex.conflict);
+    excBtn.classList.toggle('is-conflict', ex.conflict > 0);
+    if (ex.missing) {
+      excBtn.textContent = '本体 · 未建立 ⌘O';
+      excBtn.title = '当前尚未建立项目本体；点击查看说明或让 Agent 整理本体草案 (⌘O)';
+    } else if (ex.total > 0) {
       const parts = [];
+      if (ex.hasPending) parts.push('待核对草案');
       if (ex.conflict) parts.push(`${ex.conflict} 冲突`);
-      if (ex.unsettled) parts.push(`${ex.unsettled} 待决`);
+      const otherUnsettled = ex.hasPending ? Math.max(0, ex.unsettled - 1) : ex.unsettled;
+      if (otherUnsettled) parts.push(`${otherUnsettled} 待决`);
       if (ex.unverified) parts.push(`${ex.unverified} 未验`);
       excBtn.textContent = `${parts.join(' · ')} ⌘O`;
-      excBtn.classList.toggle('is-conflict', ex.conflict > 0);
+      excBtn.title = ex.hasPending ? 'Agent 已提交本体草案，点击核对并确认 (⌘O)' : '查看项目本体未决项 (⌘O)';
     }
   }
 

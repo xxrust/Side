@@ -1008,6 +1008,157 @@ test('Graph projection clearly explains when no flowchart has been formed yet', 
   assert.match(host.body.textContent, /继续在右侧终端标注或描述检测目标/);
 });
 
+test('Ontology view distinguishes blank state, reviews pending drafts, and never fakes defects from scheme categories', async t => {
+  const {store, host} = graphDomFixture(t);
+  const quoted = [];
+  host.onQuoteToken = token => quoted.push(token);
+  store.project.data.understanding = undefined;
+  store.project.data.purposeScheme.classificationSpec = {
+    categories: [{id: 'ng', label: '假性分类'}],
+  };
+
+  store.setProjection('ontology');
+  assert.match(host.titleEl.textContent, /尚未建立本体/);
+  assert.ok(host.body.querySelector('.v2-graph-empty'));
+  assert.doesNotMatch(host.body.textContent, /假性分类/);
+
+  // Clicking define CTA triggers /define, returns to stage, and quotes the propose_ontology prompt
+  host.body.querySelector('.v2-ontology-confirm').click();
+  assert.equal(store.directive, 'define');
+  assert.equal(store.projection, 'stage');
+  assert.match(quoted.at(-1) || '', /propose_ontology/);
+
+  // Reopen ontology view before Agent submits a pending draft -> view updates live with pending review banner
+  store.setProjection('ontology');
+  await store._handleMcpRequest({
+    method: 'tools/call',
+    params: {
+      name: 'propose_ontology',
+      arguments: {
+        reason: '建立初版对象与量测',
+        patch: {
+          goal: '检测焊缝与胶点位置。',
+          sources: [{id: 's1', kind: 'human', ref: '标注 #1', text: '金属框内缘为基准'}],
+          objects: [{id: 'o1', name: 'Kovar 内缘', description: '金属框内侧边界', state: 'known', sourceIds: ['s1']}],
+        },
+      },
+    },
+  });
+  assert.ok(host.body.querySelector('.v2-ontology-pending'));
+  assert.match(host.body.textContent, /待核对本体草案/);
+  assert.match(host.body.textContent, /Kovar 内缘/);
+  assert.match(host.body.textContent, /SOURCES/);
+
+  // Human clicks confirm -> promotes to rev.1 and removes pending banner
+  host.body.querySelector('.v2-ontology-confirm').click();
+  assert.equal(host.body.querySelector('.v2-ontology-pending'), null);
+  assert.match(host.titleEl.textContent, /rev\.1/);
+  assert.match(host.body.textContent, /Kovar 内缘/);
+});
+
+test('Ontology explorer renders framework overview, interactive causal graph, item inspector, and 7-section list', async t => {
+  const {store, host} = graphDomFixture(t);
+  const quoted = [];
+  host.onQuoteToken = token => quoted.push(token);
+
+  await store._handleMcpRequest({
+    method: 'tools/call',
+    params: {
+      name: 'propose_ontology',
+      arguments: {
+        reason: '建立晶振胶点与枕座本体',
+        content: {
+          goal: '离线量测晶振腔内胶点尺寸、位置垂距与枕座暗脊。',
+          sources: [
+            {id: 's-human', kind: 'human', ref: '画布标注 #7/#12', text: '圆标注为胶点 padA，垂距至 Kovar 上内缘'},
+            {id: 's-doc', kind: 'document', ref: '工艺说明 v1', text: '胶点不得越过金属内框'},
+          ],
+          objects: [
+            {id: 'o-pkg', name: '晶振封装', description: '单颗视野内的金属封帽器件', state: 'known', sourceIds: ['s-human']},
+            {id: 'o-rim', name: 'Kovar 内缘', description: '亮环内侧边界', parentId: 'o-pkg', state: 'known', sourceIds: ['s-human'], observability: {status: 'visible', visualProxy: '高反光亮环内边界'}},
+            {id: 'o-glue', name: 'padA 胶点', description: '右上焊盘暗色导电胶团', parentId: 'o-pkg', state: 'known', sourceIds: ['s-human']},
+          ],
+          relations: [
+            {id: 'r-inside', name: '胶点位于框内', description: 'padA 位于 Kovar 内缘内部', state: 'known', sourceIds: ['s-doc'], subjectId: 'o-glue', objectId: 'o-rim', predicate: '位于内部'},
+          ],
+          quantities: [
+            {id: 'q-dist', name: '上内缘垂距', description: 'padA 质心到 Kovar 上内缘垂直距离', state: 'known', sourceIds: ['s-human'], subjectIds: ['o-glue'], referenceIds: ['o-rim'], relationId: 'r-inside', unit: 'px'},
+          ],
+          defects: [
+            {id: 'd-touch', name: '胶点触框', description: '胶点越过金属框内缘', state: 'assumed', sourceIds: ['s-doc'], subjectIds: ['o-glue', 'o-rim'], quantityIds: ['q-dist'], relationIds: ['r-inside']},
+          ],
+          conditions: [
+            {id: 'c-fov', name: '三颗同倍率视野', description: '每图固定三颗同向晶振', state: 'assumed', sourceIds: ['s-human'], aboutIds: ['o-pkg'], requiredForAcceptance: true},
+          ],
+          nuisanceFactors: [
+            {id: 'n-glare', name: '腔体反光', description: '焊盘高反光不判缺陷', state: 'known', sourceIds: ['s-human'], aboutIds: ['o-glue']},
+          ],
+          questions: [
+            {id: 'u-um', name: '是否换算物理微米', description: '待确认 μm/px 标定系数', state: 'unresolved', sourceIds: ['s-human'], aboutIds: ['q-dist']},
+          ],
+        },
+      },
+    },
+  });
+  store.confirmOntologyProposal(store.project.data.understanding.pending.id);
+  store.setProjection('ontology');
+  await host.ontologyExplorer.ready;
+
+  // 1. Slim 1-bar chrome with 3 tabs; right drawer stays hidden until a user clicks an item (full-bleed canvas!)
+  assert.ok(host.body.querySelector('.v2-ont-topbar'));
+  assert.equal(host.body.querySelector('.v2-ont-drawer').hidden, true);
+
+  // 2. ELKjs DOWN ERD layout: 1 compound container (o-pkg) + 2 leaf entity cards (o-rim, o-glue) + 1 orthogonal relation edge
+  assert.equal(host.body.querySelectorAll('.v2-erd-group').length, 1);
+  assert.equal(host.body.querySelectorAll('.v2-erd-card').length, 2);
+  assert.equal(host.body.querySelectorAll('.v2-erd-edge').length, 1);
+  assert.equal(host.body.querySelectorAll('.v2-erd-edge-label').length, 1);
+
+  // Clicking embedded quantity row inside padA card opens the slide-over drawer, highlights cards, and draws reference arc
+  const qRow = host.body.querySelector('.v2-erd-row[data-entry-id="q-dist"]');
+  assert.ok(qRow);
+  qRow.click();
+  const insp = host.body.querySelector('.v2-ont-drawer');
+  assert.equal(insp.hidden, false);
+  assert.ok(qRow.classList.contains('is-selected'));
+  assert.ok(host.body.querySelector('.v2-erd-card[data-card-id="o-glue"]').classList.contains('is-connected'));
+  assert.ok(host.body.querySelector('.v2-erd-card[data-card-id="o-rim"]').classList.contains('is-connected'));
+  assert.equal(host.body.querySelectorAll('.v2-erd-ref-arc').length, 1);
+
+  // Drawer shows full details, unit, upstream/downstream jumps, and cited source text
+  assert.match(insp.textContent, /上内缘垂距/);
+  assert.match(insp.textContent, /px/);
+  assert.match(insp.textContent, /圆标注为胶点 padA/);
+
+  // Jumping via drawer chip selects target entity card and updates drawer
+  const rimJump = [...insp.querySelectorAll('.v2-ont-jump-chip')].find(b => b.textContent.includes('Kovar 内缘'));
+  assert.ok(rimJump);
+  rimJump.click();
+  assert.ok(host.body.querySelector('.v2-erd-card[data-card-id="o-rim"]').classList.contains('is-selected'));
+  assert.match(insp.textContent, /高反光亮环内边界/);
+
+  // Tab 2 (框架总览) renders full un-truncated goal, open questions, conditions, and sources
+  host.body.querySelector('.v2-ont-tab[data-mode="framework"]').click();
+  assert.equal(host.body.querySelector('.v2-ont-framework-pane').hidden, false);
+  assert.match(host.body.querySelector('.v2-ont-goal-text').textContent, /离线量测晶振腔内胶点/);
+  assert.match(host.body.querySelector('.v2-ont-framework-pane').textContent, /是否换算物理微米/);
+  assert.match(host.body.querySelector('.v2-ont-framework-pane').textContent, /三颗同倍率视野/);
+
+  // Tab 3 (清单) shows dedicated 7 sections + filter chips without mixing relations into objects
+  host.body.querySelector('.v2-ont-tab[data-mode="list"]').click();
+  assert.equal(host.body.querySelector('.v2-ont-graph-pane').hidden, true);
+  assert.equal(host.body.querySelector('.v2-ont-list-pane').hidden, false);
+  assert.equal(host.body.querySelector('.v2-ont-chip[data-kind="objects"] .v2-ont-chip-count').textContent, '3');
+  assert.equal(host.body.querySelector('.v2-ont-chip[data-kind="relations"] .v2-ont-chip-count').textContent, '1');
+  assert.equal(host.body.querySelectorAll('.v2-ont-list-section[data-kind="objects"] .v2-ont-list-row').length, 3);
+  assert.equal(host.body.querySelectorAll('.v2-ont-list-section[data-kind="relations"] .v2-ont-list-row').length, 1);
+
+  // Quoting selected ontology item sends structured reference to terminal
+  host.body.querySelector('.v2-ont-insp-actions .v2-ontology-confirm').click();
+  assert.equal(store.projection, 'stage');
+  assert.match(quoted.at(-1) || '', /Kovar 内缘.*\[o-rim\]/);
+});
+
 test('Module Info releases loaded Tauri previews on close and pending previews after render re-entry', async t => {
   const {store, host, key, window} = illustratedGraphFixture(t);
   setTestGlobal(t, 'isTauri', true);

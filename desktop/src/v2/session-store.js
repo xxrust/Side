@@ -14,8 +14,16 @@ import {Workspace} from '../workspace.js';
 import {decode, decodeBytes} from '../image.js';
 import {compactProjectForSave} from '../project-serialization.js';
 import {projectSchemeStatus} from '../purpose-project-status.js';
-import {understandingState, understandingEntries} from '../project-understanding.js';
+import {understandingState, understandingEntries, proposeUnderstanding, confirmUnderstanding, rejectUnderstanding} from '../project-understanding.js';
 import {auditSchemeUnderstanding} from '../semantic-scheme.js';
+import {
+  mergeOntologyDraft,
+  normalizeFullOntologyContent,
+  assertOntologyPayload,
+  ONTOLOGY_CONTENT_SCHEMA,
+  ONTOLOGY_PATCH_SCHEMA,
+  ONTOLOGY_SCHEMA_HINT,
+} from './ontology-patch.js';
 import {adaptNativePipelineResponse, runDatasetScheme, runPurposeScheme} from '../algorithm-workspace.js';
 import {isWorkpiecePlan} from '../workpiece-plan.js';
 import {createInspectionRecords} from '../inspection-records.js';
@@ -263,8 +271,27 @@ export const V2_MCP_TOOLS = [
   },
   {
     name: 'get_ontology',
-    description: '读取项目本体规格（对象、关系、物理量测、缺陷分类、验收条件与未决异常）。',
+    description: '读取项目本体规格（当前已确认版本、待人类确认草案 pending、画布人工标注摘要、当前工作语境与未决异常）。修改或提交本体前先调用。',
     inputSchema: {type: 'object', properties: {}},
+  },
+  {
+    name: 'propose_ontology',
+    description: '提交或增量更新项目本体草案（对象、空间关系、物理量测、缺陷边界、适用条件、干扰因子、待澄清问题与来源）。提交后进入待确认状态，由人类在 ⌘O 本体视图核对采用，不可代人确认。传 patch 可基于当前/待确认本体增量合并，传 content 可全量替换。',
+    annotations: {readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false},
+    inputSchema: {
+      type: 'object',
+      properties: {
+        reason: {type: 'string', description: '本次提交或修订本体的简明理由'},
+        expected_revision: {type: 'integer', minimum: 0, description: '可选，期望基于的已确认版本号；省略时使用当前版本'},
+        patch: ONTOLOGY_PATCH_SCHEMA,
+        content: ONTOLOGY_CONTENT_SCHEMA,
+        content_json: {
+          type: 'string',
+          description: '兼容字段：完整项目本体的 JSON 字符串',
+        },
+      },
+      required: ['reason'],
+    },
   },
   {
     name: 'compile_rust_operator',
@@ -360,7 +387,7 @@ export class SessionStore extends EventTarget {
     this.bridgeScope = crypto.randomUUID();
     this.codexSince = 0;
     this.codexSessionId = null;
-    this.companionState = {schema: COMPANION_SCHEMA, lastProjectPath: null, projects: {}};
+    this.companionState = {schema: COMPANION_SCHEMA, lastProjectPath: null, lastCliProfile: null, projects: {}};
     this.companionSaveTimer = null;
     this.companionWrite = Promise.resolve();
     this.projectLoadSequence = 0;
@@ -590,17 +617,27 @@ export class SessionStore extends EventTarget {
     return list;
   }
 
+  setPreferredCliProfile(profile) {
+    if (!['codex', 'agy', 'claude', 'shell'].includes(profile)) return;
+    if (this.companionState.lastCliProfile === profile) return;
+    this.companionState = {...this.companionState, lastCliProfile: profile};
+    this.saveCompanionState({immediate: true, allowWithoutProject: true}).catch(err => this._reportCompanionSaveError(err));
+  }
+
   async loadCompanionState() {
     if (!isTauri()) return;
     try {
       const raw = await invoke('v2_read_companion_state');
       const state = raw ? JSON.parse(raw) : null;
       if (state?.schema !== COMPANION_SCHEMA) return;
+      const lastCliProfile = ['codex', 'agy', 'claude', 'shell'].includes(state.lastCliProfile) ? state.lastCliProfile : null;
       this.companionState = {
         schema: COMPANION_SCHEMA,
         lastProjectPath: typeof state.lastProjectPath === 'string' ? state.lastProjectPath : null,
+        lastCliProfile,
         projects: recentCompanionProjects(state.projects),
       };
+      this.emitChange('companion-state-loaded', {lastCliProfile});
     } catch (err) {
       this.emitChange('toast', {level: 'warn', text: `无法读取 AgentCV v2 恢复资料：${err?.message || err}`});
     }
@@ -610,24 +647,27 @@ export class SessionStore extends EventTarget {
     this.emitChange('toast', {level: 'warn', text: `无法保存 AgentCV v2 恢复资料：${err?.message || err}`});
   }
 
-  async saveCompanionState({immediate = false} = {}) {
+  async saveCompanionState({immediate = false, allowWithoutProject = false} = {}) {
     if (!isTauri()) return;
     clearTimeout(this.companionSaveTimer);
     this.companionSaveTimer = null;
-    if (!this.projectPath) return this.companionWrite;
+    if (!this.projectPath && !allowWithoutProject) return this.companionWrite;
     if (!immediate) {
       this.companionSaveTimer = setTimeout(() => {
-        this.saveCompanionState({immediate: true}).catch(err => this._reportCompanionSaveError(err));
+        this.saveCompanionState({immediate: true, allowWithoutProject}).catch(err => this._reportCompanionSaveError(err));
       }, 400);
       return;
     }
     const path = this.projectPath;
     const projects = {...this.companionState.projects};
-    delete projects[path];
+    if (path) delete projects[path];
     const state = {
       schema: COMPANION_SCHEMA,
-      lastProjectPath: path,
-      projects: {[path]: this.exportProjectSessionState(), ...recentCompanionProjects(projects, 19)},
+      lastProjectPath: path || this.companionState.lastProjectPath || null,
+      lastCliProfile: this.companionState.lastCliProfile || null,
+      projects: path
+        ? {[path]: this.exportProjectSessionState(), ...recentCompanionProjects(projects, 19)}
+        : recentCompanionProjects(projects, 20),
     };
     const encoder = new TextEncoder();
     let content = JSON.stringify(state);
@@ -1368,10 +1408,35 @@ export class SessionStore extends EventTarget {
       unsettled,
       unverified,
       total: conflict + unsettled + unverified,
+      missing: !state.current && !state.pending,
+      hasPending: Boolean(state.pending),
       revision: state.revision || 0,
       auditStatus: audit?.status || 'NONE',
       entries,
     };
+  }
+
+  _autoPersistOntology() {
+    if (!isTauri() || !this.projectPath) return Promise.resolve(null);
+    return this.saveProject().catch(err => {
+      this.emitChange('toast', {level: 'warn', text: `本体自动保存失败：${err?.message || err}`});
+      return null;
+    });
+  }
+
+  confirmOntologyProposal(proposalId) {
+    const revision = confirmUnderstanding(this.project, proposalId);
+    this.emitChange('ontology-changed', {revision: revision.revision, action: 'confirmed'});
+    this.emitChange('toast', {level: 'info', text: `已确认项目本体 rev.${revision.revision}${this.projectPath ? '（已自动保存）' : ''}`});
+    void this._autoPersistOntology();
+    return revision;
+  }
+
+  rejectOntologyProposal(proposalId, reason = '暂不采用，请在终端重新对齐') {
+    rejectUnderstanding(this.project, proposalId, reason);
+    this.emitChange('ontology-changed', {action: 'rejected'});
+    this.emitChange('toast', {level: 'info', text: '已驳回本体草案'});
+    void this._autoPersistOntology();
   }
 
   /**
@@ -1806,7 +1871,6 @@ export class SessionStore extends EventTarget {
       case 'label':
         return this.dataset.label(trimmed.replace(/^\/?label\b/i,'').trim());
       case 'new-project':
-      case 'new':
         return this.newProject(argStr || '新视觉项目');
       case 'open':
         if (argStr) return this.openProjectByPath(argStr);
@@ -2182,6 +2246,10 @@ export class SessionStore extends EventTarget {
               })),
               schemeEdges:(this.project.purposeScheme?.operatorGraph?.edges || []).map(({from,to}) => ({from,to})),
               schemeStatus: status.label,
+              directive: this.directive,
+              ontologyRevision: ex.revision,
+              ontologyMissing: ex.missing,
+              ontologyHasPending: ex.hasPending,
               ontologyExceptions: {conflict: ex.conflict, unsettled: ex.unsettled, unverified: ex.unverified},
             }),
           }],
@@ -2264,14 +2332,71 @@ export class SessionStore extends EventTarget {
       case 'get_ontology': {
         const ex = this.ontologyExceptions();
         const state = understandingState(this.project || {});
+        const marks = [];
+        for (const img of this.project.data.images || []) {
+          for (const mark of this.getHumanMarks(img.id)) {
+            marks.push({
+              image: img.name,
+              token: formatQuoteToken({kind: 'roi', imageName: img.name, number: mark.number}),
+              label: mark.label || '',
+              kind: mark.geometry?.kind || '',
+            });
+          }
+        }
         return {
           content: [{
             type: 'text',
             text: JSON.stringify({
               revision: ex.revision,
               auditStatus: ex.auditStatus,
+              directive: this.directive,
+              missing: ex.missing,
+              hasPending: ex.hasPending,
               exceptions: {conflict: ex.conflict, unsettled: ex.unsettled, unverified: ex.unverified},
               content: state.current?.content || null,
+              pending: state.pending || null,
+              canvasMarks: marks.slice(0, 60),
+              schemaHint: ONTOLOGY_SCHEMA_HINT,
+            }),
+          }],
+        };
+      }
+      case 'propose_ontology': {
+        const state = understandingState(this.project || {});
+        const expectedRevision = args.expected_revision ?? state.revision;
+        let nextContent;
+        if (args.patch !== undefined) {
+          const base = state.pending?.content || state.current?.content || null;
+          nextContent = mergeOntologyDraft(base, args.patch);
+        } else if (args.content !== undefined) {
+          nextContent = normalizeFullOntologyContent(args.content);
+        } else if (typeof args.content_json === 'string') {
+          let parsed;
+          try { parsed = JSON.parse(args.content_json); } catch { throw new Error('content_json 不是有效 JSON'); }
+          nextContent = normalizeFullOntologyContent(parsed);
+        } else {
+          throw new Error('请提供 patch、content 或 content_json');
+        }
+        assertOntologyPayload(nextContent);
+        const proposal = proposeUnderstanding(this.project, nextContent, {
+          expectedRevision,
+          reason: args.reason,
+          actor: 'agent',
+        });
+        this.emitChange('ontology-changed', {proposalId: proposal.id, action: 'proposed'});
+        const saved = await this._autoPersistOntology();
+        this.emitChange('toast', {level: 'info', text: `Agent 已提交本体草案，按 ⌘O 核对确认${saved?.ok ? '（已自动保存）' : ''}`});
+        return {
+          content: [{
+            type: 'text',
+            text: JSON.stringify({
+              ok: true,
+              proposalId: proposal.id,
+              baseRevision: proposal.baseRevision,
+              impact: proposal.impact,
+              entryCount: understandingEntries(proposal.content).length,
+              saved: Boolean(saved?.ok),
+              nextAction: '已保存为待核对草案；请提示用户在本体视图 (⌘O) 核对并确认采用，勿代人确认。',
             }),
           }],
         };

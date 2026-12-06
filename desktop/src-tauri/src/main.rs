@@ -496,6 +496,7 @@ fn main() {
             pi_send,
             ghostty_pty::ghostty_detect_clis,
             ghostty_pty::project_agent_workspace,
+            ghostty_pty::ghostty_write_agent_mcp,
             ghostty_pty::ghostty_latest_codex_session,
             vm_export::export_vm43_operator,
             vm_export::build_vm43_operator,

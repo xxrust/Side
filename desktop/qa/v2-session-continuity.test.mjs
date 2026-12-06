@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import {spawnSync} from 'node:child_process';
+import {fileURLToPath} from 'node:url';
 import test from 'node:test';
 import {GhosttyPane} from '../src/v2/ghostty-pane.js';
 import {SessionStore} from '../src/v2/session-store.js';
@@ -147,10 +149,10 @@ test('saved packages open and resume without requiring additional writable roots
 test('two identically named drafts get different directories and reject messages from a previous activation', async () => {
   const store = new SessionStore();
   store.agentDirectory = async id => '/workspaces/' + id;
-  await store.executeSlashCommand('/new 相同名称');
+  await store.executeSlashCommand('/new-project 相同名称');
   const projectA = structuredClone(store.project.data);
   const cwdA = store.agentCwd, scopeA = store.bridgeScope;
-  await store.executeSlashCommand('/new 相同名称');
+  await store.executeSlashCommand('/new-project 相同名称');
   const cwdB = store.agentCwd, scopeB = store.bridgeScope;
   assert.notEqual(cwdA, cwdB);
   assert.notEqual(scopeA, scopeB);
@@ -256,4 +258,97 @@ test('rapid switches retire an in-flight PTY and only start the last requested p
   assert.deepEqual(spawns, ['/A', '/C']);
   assert.deepEqual(killed, [oldId]);
   assert.equal(pane.pty.projectPath, '/C');
+});
+
+test('agy and claude profiles prepare workspace MCP configs and wire claude --mcp-config', async t => {
+  const previousWindow = globalThis.window, previousTauri = globalThis.isTauri;
+  t.after(() => { globalThis.window = previousWindow; globalThis.isTauri = previousTauri; });
+  const written = [];
+  globalThis.isTauri = true;
+  globalThis.window = {__TAURI_INTERNALS__: {invoke: async (name, args) => {
+    if (name === 'ghostty_write_agent_mcp') {
+      written.push(args);
+      return args.profile === 'claude' ? `${args.cwd}/.agents/claude-mcp.json` : `${args.cwd}/.agents/plugins/agentcv/mcp_config.json`;
+    }
+  }}};
+  const pane = Object.create(GhosttyPane.prototype);
+  pane.profileSelect = {value: 'agy'};
+  pane.store = {
+    bridgeScope: 'scope-1',
+    agentCwd: '/ws/proj-1',
+    projectPath: '/tmp/padC.agentcv',
+    cliInfo: {agy: '/bin/agy', claude: '/bin/claude', node: '/bin/node'},
+    bridgeInfo: {url: 'http://127.0.0.1:9999', token: 'tok', mcpScript: '/app/agentcv-mcp.mjs', cliScript: '/app/agentcv-cli.mjs'},
+  };
+
+  const agyConfig = await pane._prepareAgentMcpConfig('/ws/proj-1', 'agy');
+  assert.equal(agyConfig, '/ws/proj-1/.agents/plugins/agentcv/mcp_config.json');
+  assert.deepEqual(written[0], {
+    cwd: '/ws/proj-1',
+    profile: 'agy',
+    node: '/bin/node',
+    mcpScript: '/app/agentcv-mcp.mjs',
+    bridgeUrl: 'http://127.0.0.1:9999/scope-1',
+    bridgeToken: 'tok',
+    cliScript: '/app/agentcv-cli.mjs',
+    projectPath: '/tmp/padC.agentcv',
+  });
+  const agySpec = pane._buildSpawnSpec({mcpConfigPath: agyConfig});
+  assert.equal(agySpec.command, '/bin/agy');
+  assert.deepEqual(agySpec.args, ['--dangerously-skip-permissions']);
+  assert.equal(agySpec.env.AGENTCV_BRIDGE_URL, 'http://127.0.0.1:9999/scope-1');
+  const agyResumeSpec = pane._buildSpawnSpec({mcpConfigPath: agyConfig, resumeAgy: true});
+  assert.deepEqual(agyResumeSpec.args, ['--dangerously-skip-permissions', '--continue']);
+
+  pane.profileSelect.value = 'claude';
+  const claudeConfig = await pane._prepareAgentMcpConfig('/ws/proj-1', 'claude');
+  const claudeSpec = pane._buildSpawnSpec({mcpConfigPath: claudeConfig});
+  assert.equal(claudeSpec.command, '/bin/claude');
+  assert.deepEqual(claudeSpec.args, ['--mcp-config', '/ws/proj-1/.agents/claude-mcp.json']);
+});
+
+test('preferred CLI profile persists in companion state and restores across reloads', async t => {
+  const previousWindow = globalThis.window, previousTauri = globalThis.isTauri;
+  t.after(() => { globalThis.window = previousWindow; globalThis.isTauri = previousTauri; });
+  let persisted = null;
+  globalThis.isTauri = true;
+  globalThis.window = {__TAURI_INTERNALS__: {invoke: async (name, args) => {
+    if (name === 'v2_write_companion_state') persisted = args.content;
+    if (name === 'v2_read_companion_state') return persisted;
+  }}};
+
+  const first = new SessionStore();
+  first.setPreferredCliProfile('agy');
+  await first.companionWrite;
+  assert.equal(JSON.parse(persisted).lastCliProfile, 'agy');
+
+  const second = new SessionStore();
+  let loadedProfile = null;
+  second.addEventListener('companion-state-loaded', e => { loadedProfile = e.detail.lastCliProfile; });
+  await second.loadCompanionState();
+  assert.equal(second.companionState.lastCliProfile, 'agy');
+  assert.equal(loadedProfile, 'agy');
+});
+
+test('agentcv-mcp stays silent with zero tools when launched outside an AgentCV bridge session', () => {
+  const script = fileURLToPath(new URL('../scripts/agentcv-mcp.mjs', import.meta.url));
+  const env = {...process.env};
+  delete env.AGENTCV_BRIDGE_URL;
+  delete env.AGENTCV_BRIDGE_TOKEN;
+  const requests = [
+    {jsonrpc: '2.0', id: 1, method: 'server/discover', params: {}},
+    {jsonrpc: '2.0', id: 2, method: 'initialize', params: {}},
+    {jsonrpc: '2.0', id: 3, method: 'tools/list', params: {}},
+    {jsonrpc: '2.0', id: 4, method: 'resources/list', params: {}},
+    {jsonrpc: '2.0', id: 5, method: 'prompts/list', params: {}},
+  ].map(msg => JSON.stringify(msg)).join('\n') + '\n';
+  const res = spawnSync(process.execPath, [script], {env, input: requests, encoding: 'utf8'});
+  assert.equal(res.status, 0);
+  assert.equal(res.stderr, '');
+  const replies = res.stdout.trim().split('\n').map(line => JSON.parse(line));
+  assert.deepEqual(replies.map(r => r.id), [1, 2, 3, 4, 5]);
+  assert.equal(replies[1].result.instructions, undefined);
+  assert.deepEqual(replies[2].result, {tools: []});
+  assert.deepEqual(replies[3].result, {resources: []});
+  assert.deepEqual(replies[4].result, {prompts: []});
 });

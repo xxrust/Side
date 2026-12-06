@@ -13,6 +13,7 @@ import {showVmExport, vmExportMenu} from './vm-export-dialog.js';
 import {structuredOverlay} from './structured-overlay.js';
 import {inspectionImage} from './inspection-image.js';
 import {layoutFlowchart, mountFlowchart} from './tui-flowchart.js';
+import {renderOntologyExplorer, buildOntologyExportHtml} from './ontology-explorer.js';
 
 function el(tag, cls, text) {
   const node = document.createElement(tag);
@@ -424,6 +425,8 @@ export class ProjectionHost {
     this.view = 'stage';
     this.selection = new Map();
     this.matrixFilter = 'all';
+    this.ontologyExplorer = null;
+    this.ontologyState = {viewMode: 'graph', selectedId: null, filterKind: 'all', filterState: 'all'};
     this.store.addEventListener('projection-changed', event => {
       if (event.detail?.projection === 'matrix' && event.detail.filter) {this.matrixFilter = 'all';this.confusion=false;}
       this._closeNodePreview();
@@ -435,6 +438,8 @@ export class ProjectionHost {
       this.selection.clear();
       this.matrixRun=null; this.matrixSource=''; this.matrixCell=null;
       this.matrixFilter = 'all';
+      this.ontologyExplorer = null;
+      this.ontologyState = {viewMode: 'graph', selectedId: null, filterKind: 'all', filterState: 'all'};
       this._closeNodePreview();
       this.render();
     });
@@ -444,6 +449,9 @@ export class ProjectionHost {
     });
     this.store.addEventListener('node-documentation-updated', event => {
       if (this.view === 'graph' && this.graphInspectorNodeId === event.detail.nodeId) this.render();
+    });
+    this.store.addEventListener('ontology-changed', () => {
+      if (this.view === 'ontology') this.render();
     });
     this.store.addEventListener('run-completed', () => this.render());
     this.store.addEventListener('saved', () => { if (this.view === 'history') this.render(); });
@@ -480,6 +488,8 @@ export class ProjectionHost {
     this.titleEl.hidden = false;
     this.detail.hidden = true;
     this.detail.classList.toggle('v2-graph-summary', view === 'graph');
+    this.body.classList?.toggle?.('is-ontology-shell', false);
+    this.ontologyExplorer = null;
     this.body.replaceChildren();
     if (view === 'graph') this._renderGraph();
     else if (view === 'ontology') this._renderOntology();
@@ -503,13 +513,18 @@ export class ProjectionHost {
     } else if (key === 'escape') {
       if (!event.repeat) {
         if (this.view==='matrix' && this.confusion && this.matrixCell) {this.matrixCell=null;this.render();this.focus();}
-        else if (this.graphInspectorNodeId) {
+        else if (this.view === 'ontology' && this.ontologyExplorer?.hasSelection()) {
+          this.ontologyExplorer.selectEntry(null);
+          this.focus();
+        } else if (this.graphInspectorNodeId) {
           this._closeGraphInspector();
           this.focus();
         } else {
           this._returnToStage();
         }
       }
+    } else if (this.view === 'ontology' && this.ontologyExplorer && ['j', 'k', 'arrowdown', 'arrowup'].includes(key)) {
+      this.ontologyExplorer.moveSelection(key === 'j' || key === 'arrowdown' ? 1 : -1);
     } else if (this.view === 'graph' && !this.graphInspectorNodeId && ['j', 'k', 'arrowdown', 'arrowup', 'arrowleft', 'arrowright'].includes(key) && this.active >= 0) {
       this._select(this.flowchart.move(this.active, key));
     } else if (['j', 'k', 'arrowdown', 'arrowup'].includes(key) && this.rows.length) {
@@ -1155,47 +1170,99 @@ export class ProjectionHost {
 
   _renderOntology() {
     const ex = this.store.ontologyExceptions();
-    const {current} = understandingState(this.store.project);
-    const content = current?.content;
-    const entries = understandingEntries(content);
-    const goal = content?.goal?.summary || content?.goal || content?.purpose;
-    this.titleEl.textContent = `ONTOLOGY  rev.${ex.revision}  ${ex.auditStatus}  │  CONFLICT ${ex.conflict} · UNSETTLED ${ex.unsettled} · UNVERIFIED ${ex.unverified}`;
-    this._keys([
-      ['Enter', '展开', () => this.rows[this.active]?.enter?.()],
-      ['q', '引用到终端', () => this._quote(this.rows[this.active]?.quote)],
-      ['d', '/define', () => {
-        this._command('/define');
-        this._quote('请先调用 get_ontology 核对当前未决项与真实图像样本，补充完整后提交提案。');
-      }],
-    ]);
-    const ledger = el('div', 'v2-tui-ledger');
-    this.body.append(ledger);
-    if (typeof goal === 'string' && goal) ledger.append(cell(goal, 'v2-tui-goal'));
-    const defects = content?.defects ?? (this.store.project.purposeScheme?.classificationSpec?.categories || []).map(item => ({...item, kind: 'defects'}));
-    const sections = [
-      ['§1 OBJECTS', entries.filter(item => ['objects', 'relations', 'conditions', 'nuisanceFactors'].includes(item.kind))],
-      ['§2 DEFECTS', defects.map(item => ({...item, kind: 'defects'}))],
-      ['§3 QUANTITIES', entries.filter(item => item.kind === 'quantities')],
-      ['§4 OPEN QUESTIONS', entries.filter(item => item.kind === 'questions' || item.state === 'unresolved')],
-    ];
-    for (const [heading, items] of sections) {
-      const section = el('section', 'v2-tui-ontology-section');
-      section.append(el('h3', 'v2-tui-rule', heading));
-      if (!items.length) section.append(el('div', 'v2-tui-muted', '—'));
-      for (const item of items) {
-        const name = item.name || item.label || item.id;
-        const description = item.description || item.summary || item.text || item.criterion || item.meaning || item.threshold || '—';
-        const summary = cell(description);
-        this._row(section, {
-          id: `${heading}:${item.id || name}`,
-          className: 'v2-tui-ontology-row',
-          cells: [mark(...ontologyMark(item)), cell(name), cell(item.unit || item.quality || item.severity || '—', 'v2-tui-muted'), summary],
-          enter: () => summary.classList.toggle('v2-tui-expanded'),
-          quote: `本体 · ${name}${item.id ? ` [${item.id}]` : ''}${description === '—' ? '' : ` · ${description}`}`,
-        });
-      }
-      ledger.append(section);
+    const state = understandingState(this.store.project);
+    const pending = state.pending;
+    const active = pending || state.current;
+    const content = active?.content || null;
+    const triggerDefine = () => {
+      this._command('/define');
+      this._quote('请先调用 get_ontology 核对当前本体、画布标注与未决项，补充或修订后调用 propose_ontology 提交草案供我确认。');
+    };
+
+    if (!content) {
+      this.titleEl.textContent = `ONTOLOGY · ${this.store.projectTitle || '—'} · 尚未建立本体`;
+      const box = el('section', 'v2-graph-empty');
+      box.setAttribute('aria-label', '尚未建立本体');
+      const action = el('button', 'v2-ontology-btn v2-ontology-confirm', '让 Agent 整理本体草案 (d)');
+      action.type = 'button';
+      action.onclick = triggerDefine;
+      box.append(
+        el('div', 'v2-graph-empty-badge', '○ 尚未建立项目本体'),
+        el('h3', 'v2-graph-empty-title', '当前项目还没有已确认的检测本体'),
+        el('p', 'v2-graph-empty-desc', '本体用于沉淀对象、空间关系、物理量测、缺陷边界与待澄清问题，让多轮对话、检测方案与 L1 说明共享同一套定义。'),
+        el('p', 'v2-graph-empty-desc', '在右侧终端说明检测目标与关键特征（或点击下方按钮），Agent 调用 propose_ontology 提交草案后，可在此一键核对采用。'),
+        action,
+      );
+      this.body.append(box);
+      this.actions.set('d', triggerDefine);
+      keyHints(this.footer, [
+        ['d', '让 Agent 整理草案', triggerDefine],
+        ['Esc', '返回画布', () => this._returnToStage()],
+      ]);
+      return;
     }
+
+    const confirmPending = () => {
+      if (!pending) return;
+      try { this.store.confirmOntologyProposal(pending.id); }
+      catch (err) { this.store.emitChange('toast', {level: 'error', text: err.message || String(err)}); }
+    };
+    const rejectPending = () => {
+      if (!pending) return;
+      try { this.store.rejectOntologyProposal(pending.id); }
+      catch (err) { this.store.emitChange('toast', {level: 'error', text: err.message || String(err)}); }
+    };
+    const exportHtml = async () => {
+      try {
+        const html = await buildOntologyExportHtml(content, {
+          projectName: this.store.projectTitle || 'AgentCV 项目本体',
+          revision: ex.revision || 0,
+          auditStatus: ex.auditStatus,
+        });
+        if (isTauri()) {
+          await invoke('save_node_article', {document: html});
+        } else {
+          const url = URL.createObjectURL(new Blob([html], {type: 'text/html;charset=utf-8'}));
+          const link = document.createElement('a');
+          link.href = url;
+          link.download = `${(this.store.projectTitle || 'ontology').replace(/[^\w\u4e00-\u9fa5-]+/g, '-')}-ontology.html`;
+          link.click();
+          setTimeout(() => URL.revokeObjectURL(url), 60000);
+        }
+      } catch (err) {
+        this.store.emitChange('toast', {level: 'error', text: err.message || String(err)});
+      }
+    };
+
+    this.titleEl.textContent = pending
+      ? `ONTOLOGY  rev.${ex.revision} → rev.${ex.revision + 1} (待核对草案)  │  ${pending.reason}`
+      : `ONTOLOGY  rev.${ex.revision}  ${ex.auditStatus}  │  CONFLICT ${ex.conflict} · UNSETTLED ${ex.unsettled} · UNVERIFIED ${ex.unverified}`;
+
+    const explorer = renderOntologyExplorer({
+      content,
+      pending,
+      ex,
+      ...this.ontologyState,
+      onStateChange: next => { this.ontologyState = {...this.ontologyState, ...next}; },
+      onConfirmPending: confirmPending,
+      onRejectPending: rejectPending,
+      onTriggerDefine: triggerDefine,
+      onQuote: token => this._quote(token),
+      onExportHtml: exportHtml,
+    });
+    this.ontologyExplorer = explorer;
+    this.body.classList?.toggle?.('is-ontology-shell', true);
+    this.body.append(explorer.element);
+
+    this._keys([
+      ...(pending ? [
+        ['a', '确认采用', confirmPending],
+        ['x', '驳回草案', rejectPending],
+      ] : []),
+      ['g', '图谱/列表', () => explorer.toggleMode()],
+      ['q', '引用到终端', () => this._quote(explorer.getSelectedQuote())],
+      ['d', '/define', triggerDefine],
+    ]);
   }
 
   _renderConfusion() {
@@ -1377,9 +1444,13 @@ export class ProjectionHost {
 
 // AgentCV slash commands accepted by the palette without their own catalog entry.
 const PALETTE_LOCAL_COMMANDS = new Set([
-  '/new', '/stage', '/view', '/flow', '/onto', '/stats', '/acceptance',
+  '/stage', '/view', '/flow', '/onto', '/stats', '/acceptance',
   '/define', '/implement', '/verify', '/pin', '/unpin', '/focus', '/cv-help',
   '/next', '/stop', '/explain', '/keys',
+]);
+// Native CLI slash commands that must forward verbatim to the PTY even if they prefix a local command (e.g. /new vs /new-project).
+const PALETTE_NATIVE_COMMANDS = new Set([
+  '/new', '/clear', '/compact', '/model', '/mcp', '/status', '/resume', '/review', '/diff', '/help',
 ]);
 
 export class CommandPalette {
@@ -1644,7 +1715,7 @@ export class CommandPalette {
     const local = command.startsWith('/') && (
       PALETTE_LOCAL_COMMANDS.has(command) || this._catalog().some(item => item.title.split(' ', 1)[0] === command)
     );
-    const completesCommand = selected?.title.split(' ', 1)[0].startsWith(command);
+    const completesCommand = !PALETTE_NATIVE_COMMANDS.has(command) && selected?.title.split(' ', 1)[0].startsWith(command);
     const runRaw = !clicked && command.startsWith('/') && (local || !completesCommand || /\s/.test(query));
     if (!runRaw && !selected) return;
     this.close();
