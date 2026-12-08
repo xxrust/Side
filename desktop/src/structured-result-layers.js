@@ -39,6 +39,25 @@ export function normalizeStructuredLayers(run,project,{isolateInvalid=false,diag
     else if(spec.type==='number'&&(!finite(value)||field==='radius'&&value<=0))invalid(gp,'量测数值必须有限且半径须大于0','value/unit放在geometry内',o.type);
     else if(spec.type==='string'&&(typeof value!=='string'||field==='unit'&&!value))invalid(gp,'缺少文字或量测单位','text/unit放在geometry内',o.type);
    }
+   if(o.instanceId!==undefined&&!identity(o.instanceId))invalid(op+'.instanceId','实例归属 instanceId 必须是非空字符串','多工件对象请填写独立 instanceId，勿依赖 left/middle/right 名称前缀',o.type);
+   if(o.slot!==undefined){
+    const sl=o.slot,allowed=new Set(['id','row','col','index']);
+    if(!sl||typeof sl!=='object'||Array.isArray(sl)||!identity(sl.id)||Object.keys(sl).some(k=>!allowed.has(k)))invalid(op+'.slot','治具槽位 slot 必须为 {id, row?, col?, index?} 对象','使用如 {id:"R2C4", row:1, col:3, index:8}，避免未声明字段',o.type);
+    for(const k of ['row','col','index'])if(sl[k]!==undefined&&(!Number.isInteger(sl[k])||sl[k]<0))invalid(`${op}.slot.${k}`,`槽位 ${k} 必须为非负整数`,'使用 0-based 整数索引',o.type);
+   }
+   if(o.instanceCondition!==undefined){
+    const ic=o.instanceCondition,allowed=new Set(['evaluable','reason']);
+    if(!ic||typeof ic!=='object'||Array.isArray(ic)||Object.keys(ic).some(k=>!allowed.has(k)))invalid(op+'.instanceCondition','实例条件 instanceCondition 必须为 {evaluable: boolean, reason?} 对象','用 instanceCondition 区分压边/重叠/粘连/离焦等不可评估项与产品 NG',o.type);
+    if(typeof ic.evaluable!=='boolean')invalid(op+'.instanceCondition.evaluable','instanceCondition.evaluable 必须是布林值','明确标明该实例是否具备完整评估条件',o.type);
+    if(ic.reason!==undefined&&!identity(ic.reason))invalid(op+'.instanceCondition.reason','instanceCondition.reason 必须是非空字符串','填写具体排除原因（如 CLIPPED_BORDER/OVERLAPPED/TOUCHING/OUT_OF_FOCUS）',o.type);
+   }
+   if(o.pose!==undefined){
+    const ps=o.pose,allowed=new Set(['x','y','thetaDeg','unit']);
+    if(!ps||typeof ps!=='object'||Array.isArray(ps)||Object.keys(ps).some(k=>!allowed.has(k)))invalid(op+'.pose','实例位姿 pose 必须为 {x, y, unit, thetaDeg?} 对象','仅在需要引导定位的任务中填写纯几何位姿',o.type);
+    if(!finite(ps.x)||!finite(ps.y))invalid(op+'.pose','位姿 x/y 必须是有限数值','提供实算坐标 x/y',o.type);
+    if(ps.thetaDeg!==undefined&&!finite(ps.thetaDeg))invalid(op+'.pose.thetaDeg','位姿角度 thetaDeg 必须是有限数值','使用角度制数值',o.type);
+    if(!['px','mm'].includes(ps.unit))invalid(op+'.pose.unit','位姿单位 unit 仅支持 px 或 mm','标定有效后方可使用 mm',o.type);
+   }
    return {...clone(o),runId:run.runId,stepId:layer.stepId,sourceId:layer.sourceId,locked:true};
   });ids.add(layer.id);normalized.push({...clone(layer),runId:run.runId,objects});
  }catch(error){recordError(error,layer);}

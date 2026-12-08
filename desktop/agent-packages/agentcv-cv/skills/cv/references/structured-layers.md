@@ -23,6 +23,10 @@
 - `stepId` 在 `with step(...)` 内自动绑定当前真实 instanceId；在区块外调用时，必须填已执行过的 step。无歧义的基础 step id 会解析为 instanceId；重复执行的 step 请用 `contour#2` 这种确切身份。
 - 缺少对象 `coordinateSpace` 时，SDK 补 `{imageId:本层imageId, kind:'original-image-pixels', unit:'px'}`。坐标值一律是原图像素；不会因显示缩放而改变。
 - 跨另一张输入影像的坐标必须提供可逆 `coordinateSpace.transform=[a,b,c,d,tx,ty]`，意义为 `x'=a*x+c*y+tx`、`y'=b*x+d*y+ty`。没有实际坐标关系时不能假设对齐。
+- **多工件显式实例归属（平台硬规矩）**：当一帧图像包含多个独立工件时，每个几何/量测对象必须通过一等字段 `instanceId`（非空字符串）声明所属工件实例：
+  - **有槽位（`tray-grid`）**：另填 `slot: {id, row?, col?, index?}`（例如 `{id: "R2C4", row: 1, col: 3, index: 8}`）；
+  - **无槽位多目标 / 散料（`dynamic-multi`，如显微镜挑瑕疵、散料分选或引导抓取）**：**不填伪造 `slot`**；遇压边、重叠、粘连、离焦等不可完整评估条件时，填一等字段 `instanceCondition: {evaluable: false, reason}` 与产品缺陷 NG 区分；仅当任务需要坐标/朝向引导时，按需填可选 `pose: {x, y, thetaDeg?, unit: "px"|"mm"}`。
+  - **禁止**把实例归属编码在 `id` 字符串前缀（如 `left_padA`、`middle_rim`、`right_padC`）中让下游正则猜测。
 - SDK 补 `locked:true`。工程师仍能选取与问询；人工修改应另留版本，不覆写计算事实。
 
 几何可以延伸到影像边界外；SDK不自动裁切。算法必须说明采样、遮罩和边界处置。

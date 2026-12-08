@@ -15,6 +15,8 @@ export const COMPANION_COMMANDS = new Map([
   ['/confusion', ['', '查看混淆矩阵并回看样本']],
   ['/matrix', ['', '打开样本矩阵 (⌘4)']],
   ['/history', ['', '打开验收账本 (⌘5)']],
+  ['/factory', ['', '打开触控产线预演 (Factory HMI)']],
+  ['/export-factory', ['', '导出离线产线配方包 (.agentcv-bundle)']],
   ['/gc', ['', '清理孤儿资产并压缩工作区']],
   ['/define', ['', '切换到定义语境']],
   ['/implement', ['', '切换到实现语境']],

@@ -57,15 +57,15 @@
     },
     {
       "path": "agent-packages/agentcv-cv/skills/cv/references/common-understanding.md",
-      "sha256": "b275d45461af90e718dfa75a9c074da70146c20589058b9c1907c59f6d260612"
+      "sha256": "4cba2ba7254c76f3d304913c46c0408aac13eec3593e69fe8b23f00029bbb3fa"
     },
     {
       "path": "agent-packages/agentcv-cv/skills/cv/references/data-contracts.md",
-      "sha256": "7cf40b0d2c4db3851d5559d9caeb015351fc0892dc2860dda6388f43e96507c9"
+      "sha256": "78cd0a0dde6ef8215a5bd891d9418f32e6dee9a5a8100c13765fbb02349610bf"
     },
     {
       "path": "agent-packages/agentcv-cv/skills/cv/references/engineering-model.md",
-      "sha256": "a71ffe769f7b6ad185ac85589f430a1891c5dffe62516df337f86c17e878a642"
+      "sha256": "1b00275cafbe5d9e9e46efa7685810d0e5dd1e81fa38a1eb99a012c5830cd8d9"
     },
     {
       "path": "agent-packages/agentcv-cv/skills/cv/references/evidence.md",
@@ -73,7 +73,7 @@
     },
     {
       "path": "agent-packages/agentcv-cv/skills/cv/references/execution.md",
-      "sha256": "868a506402642667edf3f738c79229f5bf2f6d89e996583036935b058f1db5b6"
+      "sha256": "2ed5e37a6747bbbba174aac131e20e10558f4c004c5dfe97cb871331575146a6"
     },
     {
       "path": "agent-packages/agentcv-cv/skills/cv/references/node-documentation-example.md",
@@ -85,15 +85,15 @@
     },
     {
       "path": "agent-packages/agentcv-cv/skills/cv/references/project-workflow.md",
-      "sha256": "08a75350a49fab7b46b3fc913fe3a1be0617d723edd9427ab89878b1f8b45dbf"
+      "sha256": "c15f1e0a10296d086347d717abffb045627142e8c595df46963093d349fc5246"
     },
     {
       "path": "agent-packages/agentcv-cv/skills/cv/references/release-and-field.md",
-      "sha256": "60ce994519ca8118decfb8fb5f3c4261ec48a34f62078ef2283893705d2d6c91"
+      "sha256": "c9239e8b543f7670aac0c39ddbb992fb501599573bbd69c767986c62111f0461"
     },
     {
       "path": "agent-packages/agentcv-cv/skills/cv/references/structured-layers.md",
-      "sha256": "5e3773191f19e05fe45f3a225ebe27950df8dbfba6abc347126f6a4f4419c75d"
+      "sha256": "5d48b1cb77548b255584c40766f2de34436cbf47e2d9bd32f4c9ebd54033e185"
     },
     {
       "path": "agent-packages/agentcv-cv/skills/cv/references/validation.md",
@@ -105,7 +105,7 @@
     },
     {
       "path": "agent-packages/agentcv-cv/skills/cv/SKILL.md",
-      "sha256": "1da8413c32c52d3c9f6cd1a3735198eabe836a846de195af2f714593113d527b"
+      "sha256": "bedf5c3629c37b2f0f155980a7e8e58018f1b8f9b281fdfcae17c3764493ca03"
     }
   ]
 }

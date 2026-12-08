@@ -113,6 +113,78 @@
         "coordinateSpace": {
           "$ref": "#/$defs/coordinateSpace"
         },
+        "instanceId": {
+          "$ref": "#/$defs/id",
+          "description": "Explicit independent WorkpieceInstance identifier when a capture frame contains multiple workpieces. Prefer this first-class field over encoding left/middle/right prefixes in object id."
+        },
+        "slot": {
+          "type": "object",
+          "required": [
+            "id"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "id": {
+              "$ref": "#/$defs/id"
+            },
+            "row": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "col": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "index": {
+              "type": "integer",
+              "minimum": 0
+            }
+          },
+          "description": "Optional fixture/tray slot address for fixed-grid multi-workpiece inspection (e.g. {id:'R2C4', row:1, col:3, index:8}). Do not fabricate slots for unslotted/scattered parts."
+        },
+        "instanceCondition": {
+          "type": "object",
+          "required": [
+            "evaluable"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "evaluable": {
+              "type": "boolean"
+            },
+            "reason": {
+              "$ref": "#/$defs/id"
+            }
+          },
+          "description": "Optional instance-level spatial/imaging validity (e.g. {evaluable:false, reason:'CLIPPED_BORDER'|'OVERLAPPED'|'TOUCHING'|'OUT_OF_FOCUS'}) keeping acquisition/crowding exclusions separate from product NG and system FAULT across both static microscope inspection and loose-part sorting/picking."
+        },
+        "pose": {
+          "type": "object",
+          "required": [
+            "x",
+            "y",
+            "unit"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "x": {
+              "type": "number"
+            },
+            "y": {
+              "type": "number"
+            },
+            "thetaDeg": {
+              "type": "number"
+            },
+            "unit": {
+              "enum": [
+                "px",
+                "mm"
+              ]
+            }
+          },
+          "description": "Optional geometric instance pose for guidance/alignment tasks (not required for static defect inspection). World mm poses require verified calibration."
+        },
         "locked": {
           "const": true
         }

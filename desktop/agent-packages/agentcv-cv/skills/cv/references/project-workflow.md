@@ -12,6 +12,11 @@ classificationSpec 声明 categories（品质 good/bad/undetermined 与类别ID�
 
 由目的分类需要什么量往前倒推，形成 operatorGraph；节点是有目的的算子组合，例如专用滤波、找线、构矩形可内聚为定位。真正共用的预处理独立计算给下游。工程节点 parentId 最多三层，图容器与内部算子不算一层。声明完整分支，再由实际单件记录标出走过／未走的路；不得由一次trace删掉宣告分支。
 
+**面向未知来图设计流程体（禁止过拟合样例图）**：输入的样例图永远只是真实产线来图的极少数样本。设计流程体时，必须把「从样例图看到的偶然件数/方位/坐标」与「物理工艺不变约束」分开：
+- 未经人类显式确认存在固定 `rows×cols` 治具前，禁止在节点标题、门控上下限（如 `lsl=usl=3`）或代码分支中写死固定件数（如 `count == 3`）或写死 `left/middle/right` 方位键；
+- 换一张来图可能是 0 颗、1 颗、3 颗或 10+ 颗：定位/发现节点应动态输出 `0..N` 个独立 `WorkpieceInstance`，下游量测与分类节点**优先声明 `executionScope: "per-instance"` 与 `forEach: {fromSlot, itemsPath, isolateFailures: true, skipNonEvaluable: true}`**（三段式 `frame → ForEach(per-instance) → frame-reduce`），在 Python 中调用 `for_each_instance(items, fn)` 对纯单件函数逐件扇出并由宿主边界硬隔离异常，而非在每个节点内部各自手写 `for` 循环与 `try/except`（节点内批量循环仅留给跨件 NMS/GPU Batch 等场景）；
+- 即使人类确认是固定 `tray-grid`，也默认允许空槽（`allowEmptySlots: true`），空槽归 `EMPTY` 而非阻断整盘或判 NG。
+
 固定参考资产用execution.referenceInputs:{slot:真实imageId}，Python references[slot]/reference_records[slot]读取，影像身份依然绑来源。不可把模板放进待检来源逐件计数，亦不可假装成同工件多相机。
 
 新方案使用 execution:{unit:'workpiece',inputSlots:[...],dataContracts:'required'}；常态只有一张image。多相机必须明确同工件分组及views，不能把整个图像源作为一个输入。节点保存 code、parameters、expected_outputs、节点文档和具名 inputs；输入引用用 {nodeId,artifactId,dataContract} 加真实 edge。产出与输入的型别、坐标系、单位依 [data-contracts.md](data-contracts.md) 声明，由平台验证。下游用 upstream[slot].image（真图片）或 upstream[slot].artifact.data（真JSON），不得重算后冒称共享。

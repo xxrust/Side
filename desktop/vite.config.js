@@ -21,6 +21,7 @@ export default defineConfig({
       input: {
         main: resolve(rootDir, 'index.html'),
         v2: resolve(rootDir, 'v2.html'),
+        runtime: resolve(rootDir, 'runtime.html'),
       },
     },
   },

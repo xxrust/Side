@@ -13,6 +13,8 @@ function svg(tag, attributes = {}, text) {
   return element;
 }
 
+const isPerInstance = node => Boolean(node && (node.executionScope === 'per-instance' || node.forEach));
+
 function edgeLabel(edge, from, to) {
   if (to.kind === 'system-exit') return '故障';
   if (from.kind === 'source') return '原图';
@@ -29,6 +31,8 @@ function edgeLabel(edge, from, to) {
     if (/未焊/.test(from.title)) return '焊缝证据';
     return '量测证据';
   }
+  if (!isPerInstance(from) && isPerInstance(to)) return '逐件扇出';
+  if (isPerInstance(from) && !isPerInstance(to)) return '逐件汇总';
   if (/共用|共享/.test(from.title) || /shared_/i.test(edge.label || '')) return '共享定位';
   if (edge.kind === 'contains') return '子步骤';
   return /^[\p{Script=Han}、·\s]{1,12}$/u.test(edge.label || '') ? edge.label : '前提';
@@ -146,7 +150,25 @@ export function layoutFlowchart(nodes, edges) {
   }
   const {wires, bounds} = routeFlowchart(layers, links);
   const ordered = layers.flatMap(layer => layer.slice().sort((a, b) => a.x - b.x));
-  return {items: ordered, wires, bounds};
+  const loopItems = ordered.filter(item => isPerInstance(item.node));
+  let loopGroup = null;
+  if (loopItems.length > 0) {
+    const padX = 24, padTop = 30, padBottom = 18;
+    const minX = Math.min(...loopItems.map(it => it.x - it.w / 2)) - padX;
+    const maxX = Math.max(...loopItems.map(it => it.x + it.w / 2)) + padX;
+    const minY = Math.min(...loopItems.map(it => it.y - it.h / 2)) - padTop;
+    const maxY = Math.max(...loopItems.map(it => it.y + it.h / 2)) + padBottom;
+    loopGroup = {x: minX, y: minY, w: maxX - minX, h: maxY - minY, count: loopItems.length};
+    const nextMinX = Math.min(bounds.x, minX - 16);
+    const nextMinY = Math.min(bounds.y, minY - 16);
+    const nextMaxX = Math.max(bounds.x + bounds.w, maxX + 16);
+    const nextMaxY = Math.max(bounds.y + bounds.h, maxY + 16);
+    bounds.x = nextMinX;
+    bounds.y = nextMinY;
+    bounds.w = nextMaxX - nextMinX;
+    bounds.h = nextMaxY - nextMinY;
+  }
+  return {items: ordered, wires, bounds, loopGroup};
 }
 
 function silhouette({node, w, h}) {
@@ -197,6 +219,15 @@ export function mountFlowchart(container, layout, rows) {
   chart.append(defs);
 
   const text = (cls, x, y, value, attrs) => svg('text', {class: `v2-flow-svg-${cls}`, x, y, ...attrs}, value);
+  if (layout.loopGroup) {
+    const lg = layout.loopGroup;
+    const loopLayer = svg('g', {class: 'v2-flow-svg-loop', 'aria-label': 'ForEach 逐实例独立循环容器'});
+    loopLayer.append(
+      svg('rect', {class: 'v2-flow-svg-loop-box', x: lg.x, y: lg.y, width: lg.w, height: lg.h, rx: 10}),
+      text('loop-tag', lg.x + 12, lg.y + 17, '⟳ ForEach 逐实例独立循环 · 宿主故障隔离'),
+    );
+    chart.append(loopLayer);
+  }
   const paths = svg('g'), labels = svg('g');
   const paintOrder = [...wires].sort((a, b) => Number(a.executed) - Number(b.executed) || Number(b.fault) - Number(a.fault));
   const gaps = crossingGaps(paintOrder);
@@ -233,6 +264,9 @@ export function mountFlowchart(container, layout, rows) {
     group.append(text('meta', 0, metaY, row.hit ? `${row.glyph}  ${row.hit}` : [row.glyph, row.duration].filter(Boolean).join('  ')));
     const ordinal = node.kind === 'source' ? 'INPUT' : item.number;
     if (ordinal) group.append(text('ordinal', 12 - item.w / 2, -22, ordinal));
+    if (isPerInstance(node)) {
+      group.append(text('loop-badge', item.w / 2 - 10, -22, '⟳ 逐件'));
+    }
     group.addEventListener('click', row.select);
     group.addEventListener('dblclick', row.enter);
     if (row.exportVm) group.addEventListener('contextmenu', event => {

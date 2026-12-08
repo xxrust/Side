@@ -18,6 +18,8 @@
 
 使用 invoke(id, callback, requires=[prior], any_of=[alternative], when=condition, ...) 记录实际算子；callback传回 found(value) 或 not_found(reason)。需要上游值时从其 Invocation.value 取得。callback异常由宿主记成FAULT；必要依赖未成功不执行下游，独立支路仍可执行。未找到不应以except/故意抛出例外表示，也不能把异常包成 valid:false 的正常NOT_FOUND。请查 capabilities 的实际SDK参数，不臆造成功值。
 
+**多工件逐实例扇出（推荐）**：当单帧包含 `0..N` 个独立工件时，下游节点优先宣告 `executionScope: "per-instance"` + `forEach: {fromSlot, itemsPath, isolateFailures: true, skipNonEvaluable: true}`，并在 Python 内编写纯单件函数 `fn(item)`，交由内置 SDK `for_each_instance(items, fn, isolate_failures=True, skip_non_evaluable=True)` 在常驻进程内逐件执行（零额外跨进程 IPC 开销）。SDK 自动跳过 `instanceCondition.evaluable == False` 的不可评估实例（记 `EXCLUDED`），并在调度边界硬捕获任意未处理异常（记该实例 `FAULT`），确保单件崩溃绝不连坐同帧其余正常工件。
+
 每次invoke/step、工程节点与整流程均由runtime真计时。单件总wall time含宿主／Python启动及I/O；算子之和可能因嵌套或平行重叠，不能作流程总耗时。计时范围、冷启动与缓存应明示；吞吐与单件延迟不是同一个量。
 
 save_layers(id,layers) 保存真实几何、来源、坐标系、锁定与可选对象；save_image用于处理图、叠图、曲线与统计图，不替代可重用几何。跨步骤引用要有来源与必要的affine转换，视觉引用不改算子的输入依赖。

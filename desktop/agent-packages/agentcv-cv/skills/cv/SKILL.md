@@ -11,6 +11,8 @@ description: 在图像画板上理解工程师的标记与关系，规划、实�
 
 建立或修改检测项目、理清物体身份、缺陷含义或适用条件时，先读 [共同理解与图像依据](references/common-understanding.md)，再用 `get_ontology`（或 v1 的 `get_project_understanding`）接续同一份项目内容。每当工程师在对话或画布标注中明确检测目标、物体身份、空间关系、量测定义、缺陷边界或待澄清事项时（以及交付新方案前），及时调用 `propose_ontology`（支持用 `patch` 增量合并，不必等全部定稿）将共识保存为待核对草案，并提示工程师在 `⌘O` 本体视图一键确认；不要把已对齐的定义只留在聊天记录里。用简单、常用的话说清对象、关系、要量什么、什么算缺陷、已知与未知；人类看到的文件和 Agent 读取的内容必须同源。重要主张连到真标记或实算观察，节点、产物及分类量引用同一份含义。人类的回答要落到具体修改和后续动作，不反复复述、索取相同答案或只回复收到。画过图、写好说明或契约检查通过，都不能代替物体身份核对与实算验收。
 
+**样例图不是全集（Sample-Is-Not-Population 硬规矩）**：开发阶段输入的 1 张、3 张或几十张图片永远只是产线真实分布中极少数的样例图。在样例图上看到的偶然局部事实（例如画面里正好有 3 颗工件、恰好排成左中右、恰好在视野中心、恰好朝向 0°、恰好某固定背景亮度），**严禁默认升格为共同理解里的 `state="known"` 硬前提或流程体里的硬门限**（如写死「每图固定 3 颗」、`lsl=usl=3`、`left/middle/right`、固定 ROI 坐标）。除非人类明确确认这是物理治具/工艺硬约束（例如固定 `4×5` 料盘），否则这类观察在本体中只能标为 `assumed` 或 `unresolved`，而流程体必须默认按泛化到未知来图设计：换一张图可能是 **0 颗、1 颗、3 颗、10 颗或 20+ 颗**，上游做动态实例发现（`0..N`），下游对每个独立 `WorkpieceInstance` 循环执行。
+
 ## 建立项目与临时探测
 
 用户说「构建方案／建立检测项目」，要求的是可重新执行的完整方案，不能只回答一次图片问题或停在DRAFT。先读 [references/engineering-model.md](references/engineering-model.md) 的本体关系与已证实失败规则，再读 [references/project-workflow.md](references/project-workflow.md) 与 get_purpose_scheme_capabilities。规格不完整时先把缺口保存为草案、UNKNOWN 或待确认项，能做的量测与方案继续推进；只有缺口不可推导、且下一步必须由工程师指定时才在产品对话中提问。不要把工具批准、例行操作或可用保守默认转成问题。用户授权以good基准选试验数字时可自行提案、实验并保存来源与限制，不把这项授权泛化为日后所有项目都可猜规格。
@@ -37,7 +39,22 @@ description: 在图像画板上理解工程师的标记与关系，规划、实�
 
 算法能力的 `mode=hybrid-native-first` 是唯一目前语义；`legacyMode=programmable-python` 只供旧客户端相容。固定方案逐节点查看 `schemeBackends` 或执行回执的 `executionBackend`：有 `nativePlan` 才是 Rust typed pipeline，没有它才是明确的 Python fallback。像素单位开发可以在未标定影像上进行；任何使用 `mm` 或 `m` 的固定方案，必须先得到 `calibration.status=VALID`，`UNKNOWN` 或 `THEORETICAL` 会在批次派发时被阻止，不可只在文字中提醒风险。
 
-新完整方案使用 execution.unit=workpiece 与 classificationSpec；具体 schema 以 get_purpose_scheme_capabilities 为准。一次一件，常态只有一张图；多视图仅限同一件工件的明确 view/slot 关系，不能把资料集当作一件工件。图集通过 get_dataset_images 分页读取，run_dataset_scheme 逐件执行同一编译方案；不要在节点内遍历全资料集，不要把数千图片或像素塞进上下文。
+新完整方案使用 `execution.unit=workpiece` 与 `classificationSpec`；具体 schema 以 `get_purpose_scheme_capabilities` 为准。**采集帧（CaptureFrame）与工件实例（WorkpieceInstance）必须分层**：
+- **单帧单件（常态）**：`execution.multiplicity.mode="single"`（缺省等价），一帧对应 1 个工件实例；多视图（`inputSlots/views`）专指**多相机拍同一物理工件**，不能把资料集或多个独立工件混成多视图。
+- **单帧多工件（默认彼此独立，分「有槽位」与「散料」两类）**：同一采集帧内出现 2 个、3 个、20 个或更多同类工件时，平台默认它们是**彼此独立的检测实例（`WorkpieceInstance`）**，必须在 `execution.multiplicity` 明确选型且强制 `isolateInstanceFailures: true`：
+  - **有槽位（`mode="tray-grid"`，如料盘/多穴治具）**：声明 `rows × cols` 与 `slotOrder`，用 `slot: {id, row, col, index}` 寻址；明确区分**空穴 `EMPTY`** 与 `NOT_FOUND / FAULT`；良率分母为非空实测工件数；输出定长 `resultMap[rows×cols]`；SPC 与连续 NG 停线支持全局与按 `slotId` 分组。
+  - **无槽位多目标 / 散料（`mode="dynamic-multi"`，如显微镜一次性采图挑瑕疵、载玻片/振盘散料质检、吹气分选、机械手引导抓取）**：每帧动态发现 `0..N` 个独立实例，**禁止伪造行列槽位 `rows/cols` 或 `slot`**，空视野即 `0` 实例而非报错；严格区分**空间/成像不可评估状态**（压边半截入镜 `CLIPPED_BORDER`、重叠 `OVERLAPPED`、粘连 `TOUCHING`、局部离焦 `OUT_OF_FOCUS` 等 → 走 `borderOrOverlapPolicy` 隔离为不可评估/待确认，不污染产品缺陷 NG、也不算程序 `FAULT`）与真正的产品瑕疵 NG；仅在任务明确需要定位引导/随动执行（如机械手抓取、随动吹气）时，才额外开启可选的 `pose`（`x, y, thetaDeg`，`mm` 须过 `calibration.status=VALID`）与 `conveyorTracking` 跨帧去重；静态一次采图质检（如显微镜挑瑕疵）无需伪造位姿或编码器字段；监控与告警按检出数、不良分布、不可评估/粘连率与视野空间热力，而非虚构槽位号。
+  - **共性硬规矩**：
+    1. **优先采用三段式图级循环（推荐）**：单帧多工件方案优先在流程图上采用显式三段式分层，而非在每个下游节点内部各自手写 `for` 循环与 `try/except`：
+       - **Frame 阶段（`executionScope: "frame"`）**：整图匹配/实例发现、跨件重叠/压边判断（`instanceCondition`），一次性产出 `0..N` 个独立实例与公共归一化坐标；
+       - **ForEach 实例循环阶段（`executionScope: "per-instance"` + `forEach: {fromSlot, itemsPath, isolateFailures: true, skipNonEvaluable: true}`）**：每个下游检测节点只写**纯单件逻辑**，通过 SDK `for_each_instance(items, fn)` 在常驻进程内逐件扇出——宿主在调度边界硬隔离任意未捕获异常（单件崩溃仅记该件 `FAULT`，不连坐其余实例），同时保证同一单件算子可在 `single`/`tray-grid`/`dynamic-multi` 间零修改复用，并在流程图上显式呈现 `⟳ ForEach 逐实例独立循环` 容器；
+       - **Reduce 汇总阶段（`executionScope: "frame-reduce"`）**：将逐件结果映射回原图坐标，输出一等 `workpieces[]` 与结构图层。
+       - 仅当算法本身强依赖跨实例联合计算（如全局 NMS、邻件间距/重叠图优化、GPU Batch 推理）时，才使用节点内批量循环。
+    2. **禁止硬编码方位揉成单件**：禁止用 `left / middle / right`、`top / bottom` 等写死方位前缀或固定件数门限（如写死 `count == 3`）把多件拼成一个工件；单颗失败或异常只能阻断/标记本实例，**严禁连坐同帧其余正常工件**。
+    3. **结构图层必须显式标实例归属**：多工件输出 `save_layers` 时，每个几何/量测对象必须填写一等字段 `instanceId`（有槽位另填 `slot`；存在压边/重叠/离焦等排除条件填 `instanceCondition`；需要引导定位时才按需填 `pose`），不得靠 `id` 字符串前缀让下游猜测归属。
+    4. **终端与画板按 20+ 规模呈现**：全景图默认低噪（仅高对比高亮瑕疵/异常实例，按需叠编号或引导位姿）；有槽位配行列矩阵、无槽位配动态实例列表（不强画假网格），点选任一件下钻复用同一套单件详情面板，NG 复核墙按单件 ROI 裁切入墙。
+
+图集通过 get_dataset_images 分页读取，run_dataset_scheme 逐件/逐帧执行同一编译方案；不要在节点内遍历全资料集，不要把数千图片或像素塞进上下文。
 
 最终类别必须互斥且覆盖完整，每件只输出一个 categoryId；多个瑕疵用 defectLabels，不能重复计入分类分布。counts.exits 必须与已处理件数相加核对（包含独立 FAULT／CANCELLED 系统出口）。固定参考图使用 execution.referenceInputs 与 Python references[slot]，不作同件第二视图，也不算待检件数。
 

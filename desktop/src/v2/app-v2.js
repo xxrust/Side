@@ -12,6 +12,8 @@ import {VisionStage} from './vision-stage.js';
 import {GhosttyPane} from './ghostty-pane.js';
 import {ProjectionHost, CommandPalette} from './projections.js';
 import {mountDatasetControls} from './dataset-controls.js';
+import {FactoryRuntimeHmi} from '../factory/runtime-hmi.js';
+import '../factory/runtime-hmi.css';
 import './v2.css';
 
 function el(tag, cls, text) {
@@ -39,7 +41,8 @@ async function boot() {
   const runBatchBtn = el('button', 'v2-step-pill', '▶▶ 连续运行');
   const stepBtn = el('button', 'v2-step-pill', '流程图');
   const resultsBtn = el('button', 'v2-step-pill', '结果矩阵');
-  for (const button of [prevImgBtn, crumbEl, nextImgBtn, verdictBtn, runCurrentBtn, runNextBtn, runBatchBtn, stepBtn, resultsBtn]) {
+  const factoryBtn = el('button', 'v2-step-pill', '产线预演');
+  for (const button of [prevImgBtn, crumbEl, nextImgBtn, verdictBtn, runCurrentBtn, runNextBtn, runBatchBtn, stepBtn, resultsBtn, factoryBtn]) {
     button.type = 'button';
   }
   prevImgBtn.title = '切换到上一张原图 ([)';
@@ -56,6 +59,8 @@ async function boot() {
   stepBtn.title = '展开全屏方案流程图 (⌘G)';
   stepBtn.onclick = () => store.setProjection(store.projection === 'graph' ? 'stage' : 'graph');
   resultsBtn.onclick = () => store.setProjection(store.projection === 'matrix' ? 'stage' : 'matrix');
+  factoryBtn.title = '打开离线触控产线预演界面 (/factory)';
+  factoryBtn.onclick = () => store.executeSlashCommand('/factory');
 
   async function runWithToast(scope, options) {
     try {
@@ -75,7 +80,7 @@ async function boot() {
     else runWithToast('dataset');
   };
   leftBar.append(prevImgBtn, crumbEl, nextImgBtn, verdictBtn);
-  actions.append(runCurrentBtn, runNextBtn, runBatchBtn, stepBtn, resultsBtn);
+  actions.append(runCurrentBtn, runNextBtn, runBatchBtn, stepBtn, resultsBtn, factoryBtn);
 
   const rightBar = el('div', 'v2-head-right');
   const excBtn = el('button', 'v2-exc-pill');
@@ -353,6 +358,43 @@ async function boot() {
   store.addEventListener('change', event => {
     if (event.detail?.kind !== 'run-progress' || event.detail.scope === 'dataset') renderHeader();
   });
+
+  // ── Factory Runtime HMI Full-Screen Overlay (/factory & /export-factory) ──
+  let factoryOverlay = null;
+  let factoryHmi = null;
+  const closeFactoryOverlay = () => {
+    factoryHmi?.destroy();
+    factoryHmi = null;
+    factoryOverlay?.remove();
+    factoryOverlay = null;
+  };
+  store.addEventListener('open-factory-hmi', async () => {
+    try {
+      const bundle = await store.buildFactoryBundle();
+      closeFactoryOverlay();
+      factoryOverlay = el('div', 'v2-factory-overlay');
+      document.body.append(factoryOverlay);
+      factoryHmi = new FactoryRuntimeHmi(factoryOverlay, {
+        bundle,
+        onBackToStudio: closeFactoryOverlay,
+      });
+    } catch (err) {
+      store.emitChange('toast', {level: 'error', text: `启动产线预演失败：${err?.message || err}`});
+    }
+  });
+  store.addEventListener('export-factory-bundle', event => {
+    const bundle = event.detail?.bundle;
+    if (!bundle) return;
+    const filename = `${(bundle.manifest.name || 'recipe').replace(/[^\w\u4e00-\u9fa5-]+/g, '-')}-v${bundle.manifest.version}.agentcv-bundle.json`;
+    const url = URL.createObjectURL(new Blob([JSON.stringify(bundle, null, 2)], {type: 'application/json;charset=utf-8'}));
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = filename;
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(url), 60000);
+    store.emitChange('toast', {level: 'info', text: `已导出离线配方包：${filename}`});
+  });
+
   renderHeader();
   applySplitLayout();
 
@@ -373,6 +415,10 @@ async function boot() {
   }, {capture: true});
 
   window.addEventListener('keydown', e => {
+    if (factoryOverlay) {
+      if (e.key === 'Escape') { e.preventDefault(); closeFactoryOverlay(); }
+      return;
+    }
     if (stage.markEditor?.open || document.querySelector('.v2-vm-export[open]') || datasetControls.dialog.open || stage.issuePanel.dialog.open || store.activity.composition || e.isComposing) return;
     const isMac = /mac/i.test(navigator.platform || navigator.userAgent);
     const inGhostty = ghosttyPane.containsFocus();

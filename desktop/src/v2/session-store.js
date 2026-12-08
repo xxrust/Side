@@ -33,6 +33,7 @@ import {workpieceArtifactPixel} from '../workpiece-live-state.js';
 import {purposeNodeTitle} from '../purpose-node-presentation.js';
 import {extractVectorOverlay} from '../node-output-model.js';
 import {createNativeSessionExecutor} from '../native-session-bridge.js';
+import {compileFactoryBundle} from '../factory/bundle-contract.js';
 import {
   decidePresentation,
   computeBounds,
@@ -1416,6 +1417,22 @@ export class SessionStore extends EventTarget {
     };
   }
 
+  async buildFactoryBundle() {
+    const imgs = this.project?.data?.images || [];
+    const urls = new Map();
+    for (const img of imgs) {
+      let url = img?.dataURL || img?.dataUrl || null;
+      if (!url && img && typeof this.project?.readImageAsset === 'function') {
+        try { url = await this.project.readImageAsset(img.id); } catch { /* ignore */ }
+      }
+      if (url) urls.set(img.id, url);
+    }
+    return compileFactoryBundle(this.project, {
+      projectPath: this.projectPath || null,
+      imageResolver: img => urls.get(img?.id) || img?.dataURL || img?.dataUrl || null,
+    });
+  }
+
   _autoPersistOntology() {
     if (!isTauri() || !this.projectPath) return Promise.resolve(null);
     return this.saveProject().catch(err => {
@@ -1915,6 +1932,14 @@ export class SessionStore extends EventTarget {
       case 'history':
       case 'acceptance':
         return {...this.setProjection('history'), text: '已展开版本历史与验收状态'};
+      case 'factory':
+        this.emitChange('open-factory-hmi');
+        return {ok: true, text: '已打开触控产线预演 (Factory HMI)'};
+      case 'export-factory': {
+        const bundle = await this.buildFactoryBundle();
+        this.emitChange('export-factory-bundle', {bundle});
+        return {ok: true, bundle, text: `已编译离线产线配方包 ${bundle.manifest.name} (${bundle.manifest.bundleFingerprint})`};
+      }
       case 'define':
       case 'implement':
       case 'verify':

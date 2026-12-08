@@ -1068,6 +1068,20 @@ button.v2-tui-hint:focus-visible,
 .v2-flow-svg-title { fill: #e0e7f0; font-size: 13px; }
 .v2-flow-svg-meta { fill: var(--flow-accent, #9ba9bb); font-size: 11px; }
 .v2-flow-svg-node .v2-flow-svg-ordinal { fill: #9ba9bb; font-size: 10px; text-anchor: start; }
+.v2-flow-svg-node .v2-flow-svg-loop-badge { fill: #38bdf8; font-size: 10px; font-weight: 600; text-anchor: end; }
+.v2-flow-svg-loop-box {
+  fill: rgba(56, 189, 248, 0.045);
+  stroke: rgba(56, 189, 248, 0.48);
+  stroke-width: 1.4;
+  stroke-dasharray: 6 4;
+}
+.v2-flow-svg-loop-tag {
+  fill: #7dd3fc;
+  font-size: 11px;
+  font-weight: 600;
+  text-anchor: start;
+  pointer-events: none;
+}
 .v2-flow-svg-hit { fill: #0d0f13; stroke: var(--flow-accent); stroke-width: 0.75; }
 
 .v2-tui-detail {

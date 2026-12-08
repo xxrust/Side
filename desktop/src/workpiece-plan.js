@@ -26,6 +26,17 @@ export function compileWorkpiecePlan(scheme){
  if(!scheme.id)add('SCHEME_ID_REQUIRED','id','方案需要稳定ID。');
  if(!Array.isArray(scheme.execution?.inputSlots)||!scheme.execution.inputSlots.length||scheme.execution.inputSlots.some(s=>!s.id||typeof s.required!=='boolean'))add('UNIT_INPUT_SLOTS_REQUIRED','execution.inputSlots','声明同一工件的具名视图；通常一个必需image slot。');
  if(scheme.execution.referenceInputs!==undefined&&(!scheme.execution.referenceInputs||typeof scheme.execution.referenceInputs!=='object'||Array.isArray(scheme.execution.referenceInputs)||Object.entries(scheme.execution.referenceInputs).some(([slot,id])=>!slot.trim()||typeof id!=='string'||!id.trim())))add('REFERENCE_INPUTS_INVALID','execution.referenceInputs','固定参考需slot→真实image ID对象，不是待检工件或同件多视图。');
+ if(scheme.execution.multiplicity!==undefined){
+  const m=scheme.execution.multiplicity;
+  if(!m||typeof m!=='object'||Array.isArray(m)||!['single','tray-grid','dynamic-multi'].includes(m.mode))add('MULTIPLICITY_INVALID','execution.multiplicity.mode','单帧多工件声明需使用 single / tray-grid / dynamic-multi。');
+  else{
+   if(m.mode==='tray-grid'&&(!Number.isInteger(m.rows)||m.rows<1||!Number.isInteger(m.cols)||m.cols<1))add('MULTIPLICITY_GRID_REQUIRED','execution.multiplicity','tray-grid 模式必须声明正整数 rows 与 cols（例如 4×5 料盘），禁止写死 left/middle/right。');
+   if(m.mode==='tray-grid'&&m.allowEmptySlots===false)warnings.push({code:'TRAY_EMPTY_SLOT_STRICT',path:'execution.multiplicity.allowEmptySlots',message:'tray-grid 关闭了 allowEmptySlots：真实产线常有缺料/尾盘空槽，建议默认允许空槽归 EMPTY 而非整盘阻断或判 NG。',hint:'仅在工艺明确禁止任何空穴时才关闭 allowEmptySlots。',level:'warning'});
+   if(m.mode==='dynamic-multi'&&(m.rows!==undefined||m.cols!==undefined))add('MULTIPLICITY_DYNAMIC_NO_GRID','execution.multiplicity','散料 dynamic-multi 模式禁止伪造固定行列 rows/cols；固定治具请改用 tray-grid。');
+   if(m.mode!=='single'&&m.isolateInstanceFailures===false)add('MULTIPLICITY_FAILURE_ISOLATION_REQUIRED','execution.multiplicity.isolateInstanceFailures','单帧多工件必须开启实例级故障隔离（isolateInstanceFailures !== false），单件失败不得连坐同帧其余正常工件。');
+  }
+ }
+ const multiplicityMode=scheme.execution?.multiplicity?.mode||'single';
  if(!Array.isArray(nodes)||!nodes.length||nodes.some(n=>!n||typeof n!=='object'))return {ok:false,errors:[...errors,{code:'GRAPH_EMPTY',path:'operatorGraph.nodes',message:'完整方案图不可空白。'}],questions};
  if(edges.some(e=>!e||typeof e!=='object'))return {ok:false,errors:[...errors,{code:'EDGE_INVALID',path:'operatorGraph.edges',message:'资料边需要有效对象。'}],questions};
  const ids=new Set(nodes.map(n=>n.id)),byId=new Map(nodes.map(n=>[n.id,n]));
@@ -48,6 +59,23 @@ export function compileWorkpiecePlan(scheme){
   for(const [slot,input]of Object.entries(n.inputs&&typeof n.inputs==='object'&&!Array.isArray(n.inputs)?n.inputs:{})){if(!input||typeof input!=='object'){add('NODE_INPUT_INVALID',p+'.inputs.'+slot,'具名输入需要nodeId/artifactId对象。');continue;}const parent=byId.get(input.nodeId);if(!parent?.expected_outputs?.some(a=>a.id===input.artifactId)||!edges.some(e=>e.from===input.nodeId&&e.to===n.id))add('NODE_INPUT_INVALID',p+'.inputs.'+slot,'具名输入须引用真实上游宣告产物并有资料边。');}
   for(const id of Array.isArray(n.prerequisites?.anyOf)?n.prerequisites.anyOf:[])if(!ids.has(id)||!edges.some(e=>e.from===id&&e.to===n.id))add('ALTERNATIVE_INPUT_INVALID',p+'.prerequisites','替代前提必须是明确上游资料边。');
   if(n.when&&(!ids.has(n.when.nodeId)||!['VALID','NOT_FOUND','FAULT','COMPLETED'].includes(n.when.status)||!edges.some(e=>e.from===n.when.nodeId&&e.to===n.id)))add('BRANCH_CONDITION_INVALID',p+'.when','分支条件须引用上游的VALID／NOT_FOUND／FAULT／COMPLETED状态。');
+  if(n.forEach!==undefined){
+   const fe=n.forEach;
+   if(!n.inputs||!Object.hasOwn(n.inputs,fe.fromSlot))add('FOREACH_INPUT_SLOT_MISSING',p+'.forEach.fromSlot',`forEach.fromSlot="${fe.fromSlot}" 必须在节点 inputs 中宣告并连边。`);
+   if(n.executionScope==='frame')add('FOREACH_SCOPE_CONFLICT',p+'.executionScope','宣告 forEach 的节点不可同时标为 executionScope="frame"，应使用 "per-instance"。');
+   if(multiplicityMode!=='single'&&fe.isolateFailures===false)add('FOREACH_ISOLATION_REQUIRED',p+'.forEach.isolateFailures','多工件 forEach 循环必须开启单实例故障隔离（isolateFailures !== false），单件崩溃不得连坐其余实例。');
+  }
+  const textBlob=`${n.title||''}\n${n.documentation||''}`;
+  const codeBlob=typeof n.code==='string'?n.code:'';
+  if(multiplicityMode!=='tray-grid'&&(/(?:固定|必须|正好|仅限)\s*(?:两|三|四|2|3|4)\s*(?:颗|个|件)/.test(textBlob)||/定位(?:两|三|2|3)(?:颗|个|件)/.test(textBlob)||/\b(?:count|num_parts|len\s*\([^)]+\))\s*==\s*[2-9]\b/.test(codeBlob))){
+   warnings.push({code:'SAMPLE_OVERFIT_FIXED_COUNT',path:p,message:`节点 ${n.id} 疑似把样例图的偶然工件数量写死为固定前提；真实来图可能是 0、1、3、10 或更多独立工件。`,hint:'除非人类明确确认存在固定 rows×cols 物理治具（使用 tray-grid），否则应按 0..N 动态实例发现并逐件循环执行。',level:'warning'});
+  }
+  if(/\b(?:left|middle|right)_[a-zA-Z0-9]+/.test(codeBlob)||/['"]left['"]\s*,\s*['"]middle['"]\s*,\s*['"]right['"]/.test(codeBlob)){
+   warnings.push({code:'SAMPLE_OVERFIT_POSITIONAL_KEYS',path:p,message:`节点 ${n.id} 使用了写死方位键（left/middle/right）组织多个工件，换图出现 1 颗或 10+ 颗时会失效。`,hint:'请使用一等字段 instanceId（以及可选 slot / instanceCondition / pose）表达独立工件实例。',level:'warning'});
+  }
+ }
+ if(multiplicityMode!=='single'&&nodes.length>1&&!nodes.some(n=>n.forEach||n.executionScope==='per-instance')){
+  warnings.push({code:'MULTIPLICITY_PREFER_FOREACH',path:'operatorGraph.nodes',message:'多工件方案建议采用三段式图级循环（frame 定位 → per-instance ForEach 逐件循环 → frame-reduce 汇总），以获得宿主级单件异常隔离、避免重复转正与单件算子复用。',hint:'为逐件节点宣告 executionScope="per-instance" 与 forEach:{fromSlot, itemsPath}，并在 Python 中使用 for_each_instance(...)。',level:'warning'});
  }
  const producers=new Map();
  for(const [i,n] of nodes.entries())for(const output of Array.isArray(n.expected_outputs)?n.expected_outputs:[]){const prior=producers.get(output.id);if(prior&&prior!==n.id)warnings.push({code:'DUPLICATE_ARTIFACT_PRODUCER',path:`operatorGraph.nodes.${i}.expected_outputs`,message:`产物 ${output.id} 由 ${prior} 与 ${n.id} 重复命名；输入仍以 nodeId+artifactId 绑定，请改成节点内唯一名称。`,hint:'这是相容警告，不会把有明确 nodeId 的合法输入判成无效。',level:'warning'});else producers.set(output.id,n.id);}

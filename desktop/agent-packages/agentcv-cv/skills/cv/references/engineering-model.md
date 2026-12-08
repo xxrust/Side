@@ -14,8 +14,9 @@
 
 | 对象 | 真正关系 | 不应混同 |
 | --- | --- | --- |
-| 图像源 DatasetSource | contains 原图身份，feeds 单件执行 | 图片数不是单次输入数 |
-| 工件 WorkpieceUnit | hasView 待检影像；appliesScheme 固定方案 | 多相机同件才是多视图 |
+| 图像源 DatasetSource | contains 原图身份，feeds 采集帧/单件执行 | 图片数不是单次输入数 |
+| 采集帧 CaptureFrame | containsInstance 0..N 个独立工件实例；hasView 原始图像 | 采集帧是成像容器，不等同于单个被检工件 |
+| 工件实例 WorkpieceUnit / WorkpieceInstance | appliesScheme 固定方案；occupiesSlot 可选治具槽位 | 多相机同件才是多视图；同帧多件是独立实例，严禁以 `left/middle/right` 拼成单件 |
 | 固定参考 ReferenceAsset | referenceFor 待检对象；boundBy slot＋内容hash | 不是待检工件，不进逐件计数 |
 | 工程节点 PurposeNode | contains 算子及子目的，requires 实际接口产物 | 不能把一次trace当完整宣告图 |
 | 算子 Invocation | produces 产物；requires/any_of/when 确定依赖 | 正常未找到不是执行故障 |
@@ -45,6 +46,10 @@
 
 - **持久图片的可验证性**：图像没有内嵌dataURL不等于缺图。使用宿主核对过的文件／CAS引用及一致SHA、大小、MIME和尺寸；未验证引用仍不可当图像证据。不要为修显示而放松步骤ownership或改写历史审计。
 - **默认回归角色**：固定参考图即使在工程图片索引中，也必须从默认待检迭代与total排除；切换单件时图像源选中图要与实际active图同步。
+- **样例图不是全集（Sample-Is-Not-Population）**：开发与建图阶段输入的样例图永远只是真实来图分布中的极少数样本。严禁将样例图的偶然计数（如恰好 3 颗）、偶然方位（如左中右）或绝对坐标固化为流程体硬前提、本体 `known` 条件或 `lsl=usl=N` 门控；未经人类明确确认是物理治具硬约束前，默认按动态泛化设计（换图 0 颗、1 颗、3 颗、10 颗、20+ 颗均独立执行）。
+- **单帧多工件实例独立性（槽位与散料分治）**：一帧内出现多个同类工件（含 2、3、20 或更多）默认彼此独立，不视为一个复合工件。禁止用 `left/middle/right` 等写死方位键或写死总件数门限把多件绑在一起；单颗实例失败或异常只影响本实例，不得阻断同帧其余正常工件。**推荐采用三段式图级循环架构**（`executionScope: "frame"` 定位发现 → `executionScope: "per-instance"` + `forEach` + `for_each_instance` 宿主硬隔离逐件扇出 → `executionScope: "frame-reduce"` 汇总），使单件算子跨模式复用、流程图显式表达 `1 → 0..N → 1` 基数边界，且单件崩溃不会拖垮整节点。
+  - **有槽位（`tray-grid`）**：空穴（`EMPTY`）独立于 `NOT_FOUND` 与 `FAULT`，以 `slot` 寻址并输出定长 `resultMap[]`，支持按槽位 SPC 与同穴连 NG 停线。
+  - **无槽位多目标 / 散料（`dynamic-multi`，如显微镜一次性采图挑瑕疵、散料质检、引导抓取等）**：无固定槽位，禁止伪造 `slot` 或空穴概念；压边/重叠/粘连/局部离焦等空间或成像限制通过 `instanceCondition` 独立标记，不污染产品瑕疵 NG 良率也不算 `FAULT`；`pose` 与 `conveyorTracking` 仅作为需要定位引导/随动执行的任务可选能力，静态挑瑕疵场景不强加引导语义。
 
 ## 分类决策与分支的建构契约
 

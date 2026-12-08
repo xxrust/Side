@@ -1,0 +1,1791 @@
+import {understandingEntries, understandingState} from '../project-understanding.js';
+
+export const FACTORY_BUNDLE_SCHEMA = 'agentcv-factory-bundle-1';
+export const FACTORY_OVERRIDES_SCHEMA = 'agentcv-factory-overrides-1';
+
+export const ITEM_STATES = Object.freeze([
+  'PASS',
+  'NG',
+  'MONITOR',
+  'NOT_FOUND',
+  'BLOCKED_UPSTREAM',
+  'FAULT',
+]);
+
+export const STATE_PRIORITY = Object.freeze([
+  'FAULT',
+  'NG',
+  'NOT_FOUND',
+  'BLOCKED_UPSTREAM',
+  'PASS',
+  'MONITOR',
+]);
+
+export const STATE_META = Object.freeze({
+  PASS: {label: '合格', short: 'OK', icon: '✓', tone: 'pass'},
+  NG: {label: '超差 NG', short: 'NG', icon: '✕', tone: 'ng'},
+  MONITOR: {label: '仅监控', short: '监控', icon: '◈', tone: 'monitor'},
+  NOT_FOUND: {label: '未检出', short: '未检出', icon: '△', tone: 'not_found'},
+  BLOCKED_UPSTREAM: {label: '前置阻断', short: '未计算', icon: '⊘', tone: 'blocked'},
+  FAULT: {label: '执行异常', short: 'FAULT', icon: '⚡', tone: 'fault'},
+});
+
+export const WORKPIECE_OUTCOME_META = Object.freeze({
+  OK: {label: '合格 OK', short: 'OK', icon: '✓', tone: 'ok'},
+  NG: {label: '不良 NG', short: 'NG', icon: '✕', tone: 'ng'},
+  FAULT: {label: '执行异常 FAULT', short: 'FAULT', icon: '⚡', tone: 'fault'},
+  EMPTY: {label: '空槽 EMPTY', short: '空', icon: '○', tone: 'empty'},
+  EXCLUDED: {label: '不可评估', short: '排除', icon: '◌', tone: 'excluded'},
+  UNKNOWN: {label: '证据不足', short: '未知', icon: '?', tone: 'not_found'},
+});
+
+export const CONDITION_REASON_LABELS = Object.freeze({
+  CLIPPED_BORDER: '压边截断',
+  OVERLAPPED: '目标重叠',
+  TOUCHING: '目标粘连',
+  OUT_OF_FOCUS: '离焦模糊',
+  OCCLUDED: '遮挡不全',
+});
+
+export const TELEMETRY_TABLES_SCHEMA = Object.freeze({
+  inspection_events: [
+    'event_id', 'frame_id', 'instance_id', 'slot_id', 'timestamp_utc', 'plant_id', 'line_id', 'station_id',
+    'recipe_id', 'recipe_version', 'bundle_fingerprint', 'effective_params_hash',
+    'lot_id', 'workpiece_sn', 'outcome', 'category_id', 'condition_reason', 'defect_codes',
+    'fault_code', 'cycle_ms', 'image_ref', 'human_review_label',
+  ],
+  measurement_values: [
+    'event_id', 'timestamp_utc', 'station_id', 'recipe_id', 'workpiece_index',
+    'check_id', 'quantity_id', 'quantity_name', 'value', 'unit', 'lsl', 'usl', 'status',
+  ],
+  machine_health_snapshots: [
+    'timestamp_utc', 'station_id', 'machine_state', 'recipe_id', 'throughput_ppm',
+    'yield_1h', 'fault_rate_1h', 'ct_p50_ms', 'ct_p99_ms',
+    'illumination_mean', 'illumination_drift_pct', 'disk_free_gb', 'active_alarm_codes',
+  ],
+  audit_and_alarm_events: [
+    'id', 'timestamp_utc', 'station_id', 'event_type', 'actor', 'code', 'severity', 'payload_json',
+  ],
+});
+
+const arr = v => (Array.isArray(v) ? v : []);
+const clone = v => (v == null ? v : JSON.parse(JSON.stringify(v)));
+const num = v => (typeof v === 'number' && Number.isFinite(v) ? v : null);
+const round = (v, d = 2) => (num(v) == null ? null : Number(v.toFixed(d)));
+
+const SIDE_LABELS = {
+  top: '上侧 (Top)',
+  bottom: '下侧 (Bottom)',
+  left: '左侧 (Left)',
+  right: '右侧 (Right)',
+};
+
+function stableHash(value) {
+  const str = JSON.stringify(value ?? null);
+  let h1 = 0xdeadbeef ^ str.length;
+  let h2 = 0x41c6ce57 ^ str.length;
+  for (let i = 0; i < str.length; i++) {
+    const ch = str.charCodeAt(i);
+    h1 = Math.imul(h1 ^ ch, 2654435761);
+    h2 = Math.imul(h2 ^ ch, 1597334677);
+  }
+  h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909);
+  h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909);
+  return (4294967296 * (2097151 & h2) + (h1 >>> 0)).toString(16).padStart(14, '0');
+}
+
+function detectCalibrationScale(content) {
+  const text = [
+    content?.goal || '',
+    ...arr(content?.conditions).map(c => `${c.name} ${c.description}`),
+    ...arr(content?.quantities).map(q => `${q.name} ${q.description}`),
+  ].join(' ');
+  const m = text.match(/(\d+(?:\.\d+)?)\s*(?:μm|um)\s*\/\s*px/i);
+  if (m) return {factor: Number(m[1]), unit: 'μm', rawUnit: 'px', label: `${m[1]} μm/px`};
+  return {factor: 1, unit: 'px', rawUnit: 'px', label: '1 px/px'};
+}
+
+function topoSortNodes(nodes, edges) {
+  const byId = new Map(nodes.map(n => [n.id, n]));
+  const indeg = new Map(nodes.map(n => [n.id, 0]));
+  const outs = new Map(nodes.map(n => [n.id, []]));
+  const deps = new Map(nodes.map(n => [n.id, []]));
+  for (const e of edges) {
+    if (!byId.has(e.from) || !byId.has(e.to) || e.from === e.to) continue;
+    outs.get(e.from).push(e.to);
+    deps.get(e.to).push(e.from);
+    indeg.set(e.to, (indeg.get(e.to) || 0) + 1);
+  }
+  const q = nodes.filter(n => (indeg.get(n.id) || 0) === 0).map(n => n.id);
+  const order = [];
+  while (q.length) {
+    const id = q.shift();
+    order.push(id);
+    for (const next of outs.get(id) || []) {
+      indeg.set(next, indeg.get(next) - 1);
+      if (indeg.get(next) === 0) q.push(next);
+    }
+  }
+  for (const n of nodes) if (!order.includes(n.id)) order.push(n.id);
+  return {order, deps, outs};
+}
+
+function mergeDeepObjects(base, extra) {
+  const out = clone(base || {});
+  if (!extra || typeof extra !== 'object' || Array.isArray(extra)) return out;
+  for (const [k, v] of Object.entries(extra)) {
+    if (v && typeof v === 'object' && !Array.isArray(v) && out[k] && typeof out[k] === 'object' && !Array.isArray(out[k])) {
+      out[k] = mergeDeepObjects(out[k], v);
+    } else if (out[k] === undefined) {
+      out[k] = clone(v);
+    }
+  }
+  return out;
+}
+
+const KNOWN_PARAM_META = {
+  rim_gray_level: {
+    label: 'Kovar 内缘灰度阈值',
+    unit: 'gray',
+    min: v => Math.max(0, Math.round(v - 50)),
+    max: v => Math.min(255, Math.round(v + 70)),
+    step: 2,
+    hint: '光源偏暗或亮框发灰时适当调低；腔内反光导致边缘误粘连时适当调高。',
+  },
+  min_ridge_contrast: {
+    label: 'padC 暗脊最小对比度',
+    unit: 'gray',
+    min: v => Math.max(0.2, round(v * 0.3, 2)),
+    max: v => round(v * 3, 2),
+    step: 0.1,
+    hint: '暗脊对比偏弱漏检时适当调低；背景噪声误检时适当调高。',
+  },
+  minRingBrightFrac: {
+    label: '焊缝环带亮带占比下限',
+    unit: 'ratio',
+    min: () => 0.05,
+    max: () => 0.85,
+    step: 0.02,
+    linkedCheckId: 'chk_weld_ring_bright',
+    toleranceScale: 100,
+    toleranceBound: 'lsl',
+    hint: '判定「已焊 vs 未焊」的整环亮像素占比门槛（对应下限 LSL %）；调高更严防未焊漏检，调低减少过杀。',
+  },
+  minSideBrightFrac: {
+    label: '单侧最小焊缝亮带下限',
+    unit: 'ratio',
+    min: () => 0.02,
+    max: () => 0.75,
+    step: 0.02,
+    linkedCheckId: 'chk_weld_side_bright',
+    toleranceScale: 100,
+    toleranceBound: 'lsl',
+    hint: '四侧中任意一侧焊缝亮带低于此比例即判未焊（对应下限 LSL %）。',
+  },
+  minRingContrastDelta: {
+    label: '焊缝环带对比差下限 ΔI',
+    unit: 'gray',
+    min: () => 5,
+    max: () => 110,
+    step: 2,
+    linkedCheckId: 'chk_weld_contrast',
+    toleranceScale: 1,
+    toleranceBound: 'lsl',
+    hint: '焊缝环带均值相对盖板内腔中位灰度的最小亮度差（对应下限 LSL gray）。',
+  },
+  contrastOffset: {
+    label: '焊缝自适应亮像素偏移',
+    unit: 'gray',
+    min: () => 15,
+    max: () => 90,
+    step: 2,
+    hint: '自适应亮阈值 = 盖板内腔中位灰度 + 此偏移量；光源变化大时先跑历史回测再微调。',
+  },
+  pixelTolerancePx: {
+    label: '盖板越界像素容差',
+    unit: 'px',
+    min: () => 0,
+    max: () => 25,
+    step: 0.5,
+    linkedCheckId: 'chk_lid_clearance',
+    toleranceScale: -1,
+    toleranceBound: 'lsl',
+    hint: '允许盖板相对底座边界的最大负余量容差（LSL = −容差 px）；超出即判歪斜 (SKEW)。',
+  },
+  seedLevel: {
+    label: '主工件分割灰度门槛',
+    unit: 'gray',
+    min: v => Math.max(5, Math.round(v - 30)),
+    max: v => Math.min(200, Math.round(v + 55)),
+    step: 2,
+    hint: '用于从背景分割主工件区域的初始灰度门槛；背景偏亮时适当调高。',
+  },
+  minAreaPx: {
+    label: '主工件最小面积门限',
+    unit: 'px²',
+    min: v => Math.max(5000, Math.round(v * 0.25)),
+    max: v => Math.round(v * 3),
+    step: 5000,
+    hint: '低于此像素面积视为未检测到完整工件，直接阻断下游计算（BLOCKED_UPSTREAM）。',
+  },
+};
+
+const FIELD_TUNABLE_KEY_RE = /^(rim_gray_level|min_ridge_contrast|minRingBrightFrac|minSideBrightFrac|minRingContrastDelta|contrastOffset|pixelTolerancePx|seedLevel|minAreaPx)$|(gray|thresh|level|bright|contrast|ridge|tolerance)/i;
+const SKIP_PARAM_BRANCH_RE = /^(display|lidPrior|pkgPrior|poseModel|quality|radiusModel|scan|lidWeldRing)$/i;
+
+/**
+ * Automatically infer field-tunable parameter declarations from Studio operator nodes
+ * AND their latest executed `run.parameters` (handling nested groups like `decision.*` / `search.*`).
+ */
+function buildTunableParams(nodes, latestRunByNode, ontologyContent) {
+  const tunables = [];
+  const entries = understandingEntries(ontologyContent);
+  const seenPaths = new Set();
+
+  for (const node of nodes) {
+    if (Array.isArray(node.fieldTunables) && node.fieldTunables.length) {
+      for (const spec of node.fieldTunables) {
+        const paramPath = spec.paramPath || `${node.id}.${spec.key}`;
+        seenPaths.add(paramPath);
+        tunables.push({...spec, nodeId: spec.nodeId || node.id, paramPath});
+      }
+      continue;
+    }
+
+    const runParams = latestRunByNode.get(node.id)?.parameters || {};
+    const mergedParams = mergeDeepObjects(node.params || node.parameters || {}, runParams);
+
+    const walk = (obj, prefix = [], depth = 0) => {
+      if (!obj || typeof obj !== 'object' || Array.isArray(obj) || depth > 2) return;
+      for (const [key, val] of Object.entries(obj)) {
+        if (depth === 0 && SKIP_PARAM_BRANCH_RE.test(key)) continue;
+        if (val && typeof val === 'object' && !Array.isArray(val)) {
+          walk(val, [...prefix, key], depth + 1);
+          continue;
+        }
+        if (typeof val !== 'number' || !Number.isFinite(val)) continue;
+        if (!FIELD_TUNABLE_KEY_RE.test(key)) continue;
+        if (/trial|sigma|count|step|sample|margin|inner|outer|span|frac$/i.test(key) && !KNOWN_PARAM_META[key]) continue;
+
+        const keyPath = [...prefix, key].join('.');
+        const paramPath = `${node.id}.${keyPath}`;
+        if (seenPaths.has(paramPath)) continue;
+        seenPaths.add(paramPath);
+
+        const known = KNOWN_PARAM_META[key];
+        const isGray = /gray|thresh|level|bright/i.test(key);
+        const isContrast = /contrast|ridge|delta/i.test(key);
+        const defaultMin = known ? known.min(val)
+          : isGray ? Math.max(0, Math.round(val - 50))
+            : isContrast ? Math.max(0.2, round(val * 0.3, 2))
+              : round(val * 0.5, 2);
+        const defaultMax = known ? known.max(val)
+          : isGray ? Math.min(255, Math.round(val + 70))
+            : isContrast ? round(val * 3, 2)
+              : round(val * 1.5, 2);
+        const step = known ? known.step
+          : isGray ? 2
+            : isContrast ? 0.1
+              : round(Math.max(0.1, (defaultMax - defaultMin) / 40), 2);
+
+        const linked = entries.find(e =>
+          (isGray && /kovar|亮框|灰度|阈值/i.test(`${e.name} ${e.description}`))
+          || (isContrast && /padc|暗脊|对比度/i.test(`${e.name} ${e.description}`)),
+        );
+        tunables.push({
+          paramPath,
+          nodeId: node.id,
+          key,
+          keyPath,
+          label: known?.label || (isGray ? '内缘灰度阈值' : isContrast ? '暗脊最小对比度' : `${node.title || node.id} · ${key}`),
+          unit: known?.unit ?? (isGray || isContrast ? 'gray' : ''),
+          defaultValue: val,
+          min: defaultMin,
+          max: defaultMax,
+          step,
+          linkedCheckId: known?.linkedCheckId || null,
+          toleranceScale: known?.toleranceScale ?? null,
+          toleranceBound: known?.toleranceBound || null,
+          roleRequired: 'process_engineer',
+          requiresReplayCheck: true,
+          aboutOntologyId: linked?.id || null,
+          tuningHint: known?.hint || '在受控范围内按现场实采样本微调，建议先运行历史回测对比。',
+        });
+      }
+    };
+
+    walk(mergedParams);
+  }
+  return tunables;
+}
+
+/**
+ * Automatically build the standardized Q / V / H / S factory alarm catalog,
+ * enriching visual alarms with probable causes straight from project ontology
+ * `nuisanceFactors` and `conditions`.
+ */
+export function buildAlarmCatalog(ontologyContent, nodes = []) {
+  const nuisances = arr(ontologyContent?.nuisanceFactors);
+  const conditions = arr(ontologyContent?.conditions);
+  const nuisanceCauses = nuisances.slice(0, 4).map(n => `${n.name}：${n.description}`);
+  const conditionChecks = conditions.slice(0, 3).map(c => `核对适用条件「${c.name}」是否偏移`);
+
+  return [
+    {
+      code: 'Q-WARN-001',
+      domain: 'Q',
+      severity: 'WARN',
+      stopLine: false,
+      plcBit: 'ALM_YIELD_LOW',
+      title: '滑动窗口良率低于预警线',
+      description: '最近 N 件检测良率低于工艺预警门限（不含执行故障 FAULT）。',
+      probableCauses: ['来料工艺偏移（焊接/点胶/贴片漂移）', '工装治具松动导致批量偏心'],
+      operatorSteps: ['打开「历史回测」查看最近 10 张 NG 原图叠层', '确认是否为同一缺陷项连续超差', '通知工艺员检查上游设备参数'],
+    },
+    {
+      code: 'Q-STOP-002',
+      domain: 'Q',
+      severity: 'STOP',
+      stopLine: true,
+      plcBit: 'ALM_CONSECUTIVE_NG',
+      title: '连续同类缺陷 NG 触发停线保护',
+      description: '连续 3 件及以上命中相同缺陷项，已输出停线信号防止批量不良流出。',
+      probableCauses: ['上游设备异常或耗材异常', '现场公差误设过严'],
+      operatorSteps: ['现场复检最近 3 件实物，区分真不良与误剔', '如为真不良，停机调整上游工艺机台', '如为光照/误剔，由工艺员在「模板配置」做历史回测后微调白名单阈值'],
+    },
+    {
+      code: 'V-STOP-001',
+      domain: 'V',
+      severity: 'STOP',
+      stopLine: true,
+      plcBit: 'ALM_INPUT_FORMAT',
+      title: '输入图像尺寸或格式不符契约',
+      description: '相机送入帧的分辨率、通道或位深与配方输入契约不一致，已拒绝计算并走 FAULT 出口。',
+      probableCauses: ['相机 ROI / Binning 配置被误改', '接错相机通道或线缆松动'],
+      operatorSteps: ['在「活手册 & 诊断」核对相机实采分辨率与契约要求', '重新加载机台相机配置文件并执行单次抓拍验证'],
+    },
+    {
+      code: 'V-STOP-003',
+      domain: 'V',
+      severity: 'STOP',
+      stopLine: true,
+      plcBit: 'ALM_LOCATOR_FAILED',
+      title: '前置视觉定位失败（下游量测已阻断）',
+      description: `前置定位步骤（${nodes[0]?.title || '定位节点'}）未检出预期工件或基准轮廓断裂，所有下游量测已安全置为 BLOCKED_UPSTREAM（未计算），不计入产品 NG。`,
+      probableCauses: nuisanceCauses.length ? nuisanceCauses : ['工件漏放、载盘偏移或遮挡', '光源亮度突变导致边缘断裂'],
+      operatorSteps: [
+        '检查载盘是否到位、工件数量是否完整',
+        ...(conditionChecks.length ? conditionChecks : ['检查环形/同轴光源是否正常点亮']),
+        '点「黄金集自检」排除软件/环境异常；若光照衰减请由工艺员微调阈值并先做历史回测',
+      ],
+    },
+    {
+      code: 'V-WARN-004',
+      domain: 'V',
+      severity: 'WARN',
+      stopLine: false,
+      plcBit: 'ALM_FEATURE_NOT_FOUND',
+      title: '子特征未检出或模型未收敛（前置定位已通过）',
+      description: '主工件已成功定位，但某子特征或几何模型在搜索区内未获得足够有效支持（如缺胶、暗脊对比不足或无焊缝圆角支持）。',
+      probableCauses: nuisanceCauses.length ? nuisanceCauses : ['目标缺失（缺胶/未焊/漏件）', '局部对比度不足或反光干扰'],
+      operatorSteps: ['点开渲染图查看橙色虚线搜索 ROI 区域', '确认实物是否存在目标缺失或局部污染', '若目标清晰可见但未检出，记录样本导出诊断包回流 Studio'],
+    },
+    {
+      code: 'V-STOP-005',
+      domain: 'V',
+      severity: 'STOP',
+      stopLine: true,
+      plcBit: 'ALM_COMPUTE_FAULT',
+      title: '算子执行超时或计算异常',
+      description: '单帧推理超过看门狗时限（maxMs）或算子返回 NaN/异常，已强制输出 FAULT 保护信号。',
+      probableCauses: ['工控机 CPU 占满或后台杀毒扫描', '图像数据异常导致算法死循环'],
+      operatorSteps: ['查看「活手册 & 诊断」中的 P99 耗时与系统资源', '导出该帧诊断包并通知视觉研发分析'],
+    },
+    {
+      code: 'H-STOP-003',
+      domain: 'H',
+      severity: 'STOP',
+      stopLine: true,
+      plcBit: 'ALM_RECIPE_MISMATCH',
+      title: 'PLC 配方号与当前加载配方不匹配',
+      description: '触发报文中的 RECIPE_NO 与当前运行配方不一致，已禁止检测并输出 FAULT 防呆。',
+      probableCauses: ['换型后未在视觉端切换对应配方', 'PLC 侧配方号映射错误'],
+      operatorSteps: ['核对产线当前产品型号与视觉顶部配方名', '切换至正确配方并跑一次「黄金集自检」后恢复自动运行'],
+    },
+    {
+      code: 'H-STOP-004',
+      domain: 'H',
+      severity: 'STOP',
+      stopLine: true,
+      plcBit: 'ALM_TRIGGER_OVERRUN',
+      title: '触发过载（上一帧未完成收到新触发）',
+      description: 'BUSY 期间收到新触发脉冲，已记丢帧告警防止 PLC 移位寄存器错位。',
+      probableCauses: ['光电传感器抖动产生重触发', '产线节拍快于视觉最大 CT'],
+      operatorSteps: ['检查传感器防抖时间设置', '确认产线节拍与视觉 P99 耗时余量'],
+    },
+    {
+      code: 'S-WARN-001',
+      domain: 'S',
+      severity: 'WARN',
+      stopLine: false,
+      plcBit: 'ALM_DISK_LOW',
+      title: '本地磁盘剩余空间低于警戒线',
+      description: '工控机存图分区剩余空间不足 15%，请及时归档或确认循环覆盖策略。',
+      probableCauses: ['历史 OK 全量存图未开启环形清理', 'MES 断网导致积压未同步'],
+      operatorSteps: ['检查网络与 MES 同步队列状态', '清理过期的 OK 抽检原图（NG/FAULT 图受保护）'],
+    },
+  ];
+}
+
+function getRunImageId(run) {
+  if (!run) return null;
+  if (run.imageId) return run.imageId;
+  if (run.inputContext?.imageId) return run.inputContext.imageId;
+  if (run.workpieceUnit?.imageId) return run.workpieceUnit.imageId;
+  for (const l of arr(run.structuredLayers)) {
+    if (l?.imageId) return l.imageId;
+  }
+  return null;
+}
+
+/**
+ * Strictly resolve the exact executed runs for each imageId without ever mixing
+ * structuredLayers or measurements from a different image!
+ */
+function resolveImageExecutionMap(data) {
+  const images = arr(data.images);
+  const runs = arr(data.algorithmRuns);
+  const runById = new Map();
+  for (const r of runs) {
+    const id = r.runId || r.id;
+    if (id) runById.set(id, r);
+  }
+
+  // Index datasetExecutions units by imageId (prefer the latest unit whose runIds resolve in runById,
+  // with full-dataset executions providing coverage for every image)
+  const unitByImageId = new Map();
+  const execs = arr(data.datasetExecutions);
+  for (const exec of execs) {
+    for (const u of arr(exec.units)) {
+      const iid = arr(u.imageIds)[0];
+      if (!iid) continue;
+      const resolvedRuns = arr(u.runIds).map(rid => runById.get(rid)).filter(Boolean);
+      const prev = unitByImageId.get(iid);
+      if (!prev || resolvedRuns.length >= prev.resolvedRuns.length) {
+        unitByImageId.set(iid, {unit: u, resolvedRuns});
+      }
+    }
+  }
+
+  const singleImageProject = images.length === 1;
+  const result = new Map();
+
+  for (const img of images) {
+    const entry = unitByImageId.get(img.id);
+    const runsByNode = new Map();
+
+    // 1. Prefer exact runs referenced by the datasetExecution unit for this imageId
+    if (entry) {
+      for (const r of entry.resolvedRuns) {
+        const rImgId = getRunImageId(r);
+        if (rImgId && rImgId !== img.id) continue;
+        if (r.schemeNodeId) runsByNode.set(r.schemeNodeId, r);
+      }
+    }
+
+    // 2. Fill any remaining nodes using runs strictly matching this imageId
+    for (const r of runs) {
+      if (!r.schemeNodeId) continue;
+      const rImgId = getRunImageId(r);
+      const matchesImg = rImgId === img.id || (singleImageProject && !rImgId);
+      if (!matchesImg) continue;
+      if (!runsByNode.has(r.schemeNodeId)) {
+        runsByNode.set(r.schemeNodeId, r);
+      } else if (!entry) {
+        // Without a datasetExecution unit, prefer the latest run for this exact imageId
+        runsByNode.set(r.schemeNodeId, r);
+      }
+    }
+
+    if (runsByNode.size > 0 || entry) {
+      result.set(img.id, {
+        image: img,
+        unit: entry?.unit || null,
+        runsByNode,
+      });
+    }
+  }
+
+  return {byImageId: result, runById};
+}
+
+function segmentMidpoint(pts) {
+  if (!pts?.length) return null;
+  const a = Array.isArray(pts[0]) ? {x: pts[0][0], y: pts[0][1]} : pts[0];
+  const b = Array.isArray(pts[pts.length - 1]) ? {x: pts[pts.length - 1][0], y: pts[pts.length - 1][1]} : pts[pts.length - 1];
+  if (!Number.isFinite(a?.x) || !Number.isFinite(b?.x)) return null;
+  return {x: (a.x + b.x) / 2, y: (a.y + b.y) / 2};
+}
+
+/**
+ * Attach semantic anchors (`checkId`, `instanceId`, `nodeId`, `role`, `closed`) to raw
+ * structuredLayer objects from ALL matched node runs for a single image.
+ */
+function anchorOverlayObjects(rawTaggedObjects, {nodeIds, gateNodeId, objectsNodeId, unweldNodeId}) {
+  const rimNode = gateNodeId || nodeIds.find(id => /rim|locate|frame|preprocess/i.test(id)) || nodeIds[0] || 'locator';
+  const glueNode = nodeIds.find(id => /glue|dot|pad/i.test(id)) || nodeIds[1] || rimNode;
+  const padcNode = nodeIds.find(id => /padc|seat/i.test(id)) || nodeIds[2] || rimNode;
+  const objNode = objectsNodeId || nodeIds.find(id => /object|skew|lid/i.test(id)) || rimNode;
+  const unwNode = unweldNodeId || nodeIds.find(id => /unweld|weld/i.test(id)) || rimNode;
+
+  const anchored = [];
+  const byId = new Map();
+
+  for (const item of arr(rawTaggedObjects)) {
+    const obj = item.obj || item;
+    const sourceNodeId = item.sourceNodeId || obj.nodeId || rimNode;
+    const id = String(obj.id || '');
+    const mPos = id.match(/^(left|middle|right)_(.+)$/i);
+    const mSide = id.match(/^(lid|pkg)-(top|bottom|left|right)(-support)?$/i);
+
+    // Prefer first-class platform instanceId / slot; fall back to legacy positional prefixes only for historical runs
+    const explicitInstanceId = (typeof obj.instanceId === 'string' && obj.instanceId.trim())
+      ? obj.instanceId.trim()
+      : (typeof obj.slot?.id === 'string' && obj.slot.id.trim() ? obj.slot.id.trim() : null);
+    let instanceId = explicitInstanceId
+      || (mPos ? mPos[1].toLowerCase() : (mSide ? mSide[2].toLowerCase() : 'default'));
+    // Separate WorkpieceInstance identity (workpieceId) from intra-workpiece sub-feature/side (instanceId)
+    const workpieceId = explicitInstanceId || (mPos ? mPos[1].toLowerCase() : 'main');
+    const slot = (obj.slot && typeof obj.slot === 'object' && obj.slot.id) ? clone(obj.slot) : null;
+    const instanceCondition = (obj.instanceCondition && typeof obj.instanceCondition === 'object' && typeof obj.instanceCondition.evaluable === 'boolean') ? clone(obj.instanceCondition) : null;
+    const pose = (obj.pose && typeof obj.pose === 'object' && num(obj.pose.x) != null && num(obj.pose.y) != null) ? clone(obj.pose) : null;
+    const tail = mPos ? mPos[2] : id;
+
+    let checkId = obj.checkId || null;
+    let nodeId = sourceNodeId;
+    let role = obj.role || 'geometry';
+    let closed = Boolean(obj.closed);
+
+    // Lid-Pkg overlays
+    if (/^lid-inner-edge$/i.test(id)) {
+      checkId = 'chk_weld_ring_bright';
+      nodeId = unwNode;
+      role = 'datum';
+      closed = true;
+    } else if (/^lid-weld-outer$/i.test(id)) {
+      checkId = 'chk_weld_ring_bright';
+      nodeId = unwNode;
+      role = 'geometry';
+      closed = true;
+    } else if (/^lid-model$/i.test(id)) {
+      checkId = 'chk_lid_clearance';
+      nodeId = objNode;
+      instanceId = 'model_min';
+      role = 'geometry';
+      closed = true;
+    } else if (/^pkg-model$/i.test(id)) {
+      checkId = 'chk_lid_clearance';
+      nodeId = objNode;
+      instanceId = 'model_min';
+      role = 'datum';
+      closed = true;
+    } else if (mSide) {
+      const entity = mSide[1].toLowerCase();
+      const side = mSide[2].toLowerCase();
+      const isSupport = Boolean(mSide[3]);
+      checkId = 'chk_lid_clearance';
+      nodeId = objNode;
+      instanceId = side;
+      role = isSupport ? 'support' : (entity === 'pkg' ? 'datum' : 'geometry');
+    }
+    // PadC overlays
+    else if (/^rim$/i.test(tail)) {
+      checkId = `gate_${rimNode}`;
+      nodeId = rimNode;
+      role = 'datum';
+      closed = true;
+    } else if (/^fitted_(top|left|right)|^bottom$/i.test(tail)) {
+      checkId = /top/i.test(tail) ? 'chk_glue_top' : /bottom/i.test(tail) ? 'chk_padc_normal' : 'chk_glue_side';
+      nodeId = /bottom/i.test(tail) ? padcNode : rimNode;
+      role = 'datum';
+    } else if (/^pad[ab]$/i.test(tail)) {
+      checkId = 'chk_glue_radius';
+      nodeId = glueNode;
+      role = 'geometry';
+      closed = true;
+    } else if (/^pad[ab]_center_top$/i.test(tail)) {
+      checkId = 'chk_glue_top';
+      nodeId = glueNode;
+      role = 'measurement';
+    } else if (/^pad[ab]_center_(left|right)$/i.test(tail)) {
+      checkId = 'chk_glue_side';
+      nodeId = glueNode;
+      role = 'measurement';
+    } else if (/^seat$/i.test(tail)) {
+      checkId = 'chk_padc_normal';
+      nodeId = padcNode;
+      role = 'geometry';
+    } else if (/^normal$/i.test(tail)) {
+      checkId = 'chk_padc_normal';
+      nodeId = padcNode;
+      role = 'measurement';
+    }
+
+    const subFeature = /padA/i.test(tail) ? 'padA' : /padB/i.test(tail) ? 'padB' : /seat|normal/i.test(tail) ? 'padC' : null;
+    const ov = {
+      id,
+      type: obj.type || 'polyline',
+      label: obj.label || id,
+      checkId,
+      nodeId,
+      workpieceId,
+      instanceId,
+      ...(slot ? {slot} : {}),
+      ...(instanceCondition ? {instanceCondition} : {}),
+      ...(pose ? {pose} : {}),
+      subFeature,
+      role,
+      closed,
+      geometry: clone(obj.geometry),
+    };
+    anchored.push(ov);
+    byId.set(id, ov);
+  }
+
+  // Synthesize crisp 2-point clearance callout connectors between pkg-{side} and lid-{side}
+  for (const side of ['top', 'bottom', 'left', 'right']) {
+    const lidOv = byId.get(`lid-${side}`);
+    const pkgOv = byId.get(`pkg-${side}`);
+    if (!lidOv || !pkgOv) continue;
+    const pLid = segmentMidpoint(lidOv.geometry?.points);
+    const pPkg = segmentMidpoint(pkgOv.geometry?.points);
+    if (!pLid || !pPkg) continue;
+    anchored.push({
+      id: `clearance-${side}`,
+      type: 'polyline',
+      label: `${SIDE_LABELS[side]} 余量`,
+      checkId: 'chk_lid_clearance',
+      nodeId: objNode,
+      workpieceId: lidOv.workpieceId || 'main',
+      instanceId: side,
+      subFeature: null,
+      role: 'measurement',
+      closed: false,
+      geometry: {points: [[pPkg.x, pPkg.y], [pLid.x, pLid.y]]},
+    });
+  }
+
+  return anchored;
+}
+
+function normalizeInstanceLabel(pos, sub) {
+  const p = (!pos || pos === 'default') ? '工件' : String(pos);
+  return sub ? `${p} · ${sub}` : p;
+}
+
+function buildWorkpiecesForSample({
+  img,
+  runsByNode,
+  anchoredOverlays,
+  perCheckValues,
+  checks,
+  gateNode,
+  hasPadMeasurements,
+  multiplicityHint,
+}) {
+  // Overlay metadata index per workpieceId
+  const ovMetaByWp = new Map();
+  for (const ov of arr(anchoredOverlays)) {
+    const wpId = ov.workpieceId;
+    if (!wpId || wpId === 'main') continue;
+    if (!ovMetaByWp.has(wpId)) {
+      ovMetaByWp.set(wpId, {
+        slot: ov.slot || null,
+        instanceCondition: ov.instanceCondition || null,
+        pose: ov.pose || null,
+        overlayIds: [],
+      });
+    }
+    const meta = ovMetaByWp.get(wpId);
+    meta.overlayIds.push(ov.id);
+    if (!meta.slot && ov.slot) meta.slot = ov.slot;
+    if (!meta.instanceCondition && ov.instanceCondition) meta.instanceCondition = ov.instanceCondition;
+    if (!meta.pose && ov.pose) meta.pose = ov.pose;
+  }
+
+  // Case 1: Explicit generic multi-workpiece array on any node run (result.workpieces / result.instances)
+  const wpRun = [...runsByNode.values()].find(r => Array.isArray(r?.result?.workpieces) || Array.isArray(r?.result?.instances));
+  const rawWps = wpRun ? arr(wpRun.result.workpieces || wpRun.result.instances) : [];
+  if (rawWps.length > 0) {
+    const built = rawWps.map((raw, idx) => {
+      const wpId = String(raw.instanceId || raw.slot?.id || raw.id || `wp-${String(idx + 1).padStart(2, '0')}`);
+      const ovMeta = ovMetaByWp.get(wpId);
+      const slot = raw.slot || ovMeta?.slot || null;
+      const instanceCondition = raw.instanceCondition || ovMeta?.instanceCondition || null;
+      const pose = raw.pose || ovMeta?.pose || null;
+      const empty = Boolean(raw.empty || raw.status === 'EMPTY');
+      const fault = raw.fault && typeof raw.fault === 'object'
+        ? {code: raw.fault.code || 'V-INST-FAULT', reason: raw.fault.reason || '单实例执行异常'}
+        : (raw.status === 'FAULT' ? {code: raw.faultCode || 'V-INST-FAULT', reason: raw.reason || '单实例执行异常'} : null);
+      const label = raw.label || (slot?.id ? `槽位 ${slot.id}` : `工件 #${idx + 1}`);
+
+      const wpValues = {};
+      if (raw.valuesByCheck && typeof raw.valuesByCheck === 'object') {
+        for (const [cid, rows] of Object.entries(raw.valuesByCheck)) {
+          wpValues[cid] = arr(rows).map(r => ({...clone(r), workpieceId: wpId}));
+        }
+      } else if (raw.metrics && typeof raw.metrics === 'object') {
+        for (const chk of arr(checks)) {
+          if (chk.kind === 'gate') {
+            wpValues[chk.id] = [{
+              instanceId: wpId,
+              workpieceId: wpId,
+              label: slot?.id ? `${slot.id} 定位` : `${label} 定位`,
+              value: empty ? 0 : 1,
+              status: empty ? 'NOT_FOUND' : 'MEASURED',
+              evidence: empty ? '空槽位' : '定位通过',
+            }];
+            continue;
+          }
+          const rawVal = raw.metrics[chk.id] ?? raw.metrics[chk.quantityId];
+          if (rawVal === undefined) continue;
+          if (rawVal && typeof rawVal === 'object' && !Array.isArray(rawVal)) {
+            wpValues[chk.id] = [{
+              instanceId: rawVal.instanceId || wpId,
+              workpieceId: wpId,
+              label: rawVal.label || chk.title,
+              value: num(rawVal.value),
+              status: rawVal.status || (num(rawVal.value) != null ? 'MEASURED' : 'NOT_FOUND'),
+              evidence: rawVal.evidence || null,
+              overlayId: rawVal.overlayId || ovMeta?.overlayIds?.[0] || null,
+            }];
+          } else {
+            wpValues[chk.id] = [{
+              instanceId: wpId,
+              workpieceId: wpId,
+              label: chk.title,
+              value: num(rawVal),
+              status: num(rawVal) != null ? 'MEASURED' : 'NOT_FOUND',
+              overlayId: ovMeta?.overlayIds?.[0] || null,
+            }];
+          }
+        }
+      }
+
+      return {
+        instanceId: wpId,
+        label,
+        ...(slot ? {slot: clone(slot)} : {}),
+        ...(instanceCondition ? {instanceCondition: clone(instanceCondition)} : {}),
+        ...(pose ? {pose: clone(pose)} : {}),
+        ...(empty ? {empty: true} : {}),
+        ...(fault ? {fault} : {}),
+        valuesByCheck: wpValues,
+      };
+    });
+
+    // Also fill frame-level perCheckValues from workpieces if empty so legacy summaries work
+    for (const chk of arr(checks)) {
+      if (arr(perCheckValues[chk.id]).length) continue;
+      const merged = [];
+      for (const wp of built) {
+        if (wp.empty || wp.fault || wp.instanceCondition?.evaluable === false) continue;
+        for (const r of arr(wp.valuesByCheck[chk.id])) {
+          merged.push({
+            ...clone(r),
+            instanceId: `${wp.instanceId}::${r.instanceId || chk.id}`,
+            workpieceId: wp.instanceId,
+            label: `${wp.label}${r.label && r.label !== chk.title ? ` · ${r.label}` : ''}`,
+          });
+        }
+      }
+      if (merged.length) perCheckValues[chk.id] = merged;
+    }
+    return built;
+  }
+
+  // Case 2: Legacy PadC multi-crystal measurements lifted into independent WorkpieceInstance records
+  if (hasPadMeasurements) {
+    const wpIds = [];
+    const seen = new Set();
+    for (const rows of Object.values(perCheckValues)) {
+      for (const r of arr(rows)) {
+        const g = r.group;
+        if (!g || seen.has(g)) continue;
+        seen.add(g);
+        wpIds.push(g);
+      }
+    }
+    if (wpIds.length > 0) {
+      return wpIds.map((wpId, idx) => {
+        const ovMeta = ovMetaByWp.get(wpId);
+        const wpValues = {};
+        if (gateNode) {
+          wpValues[`gate_${gateNode.id}`] = [{
+            instanceId: wpId,
+            workpieceId: wpId,
+            group: wpId,
+            label: '亮框定位',
+            value: 1,
+            status: 'MEASURED',
+            evidence: 'Kovar 亮框闭合',
+          }];
+        }
+        for (const [cid, rows] of Object.entries(perCheckValues)) {
+          if (cid.startsWith('gate_')) continue;
+          const own = arr(rows).filter(r => r.group === wpId).map(r => ({
+            ...clone(r),
+            workpieceId: wpId,
+            label: r.subFeature ? `${r.subFeature}` : r.label,
+          }));
+          if (own.length) wpValues[cid] = own;
+        }
+        return {
+          instanceId: wpId,
+          label: `工件 #${idx + 1} (${wpId})`,
+          ...(ovMeta?.slot ? {slot: clone(ovMeta.slot)} : {}),
+          ...(ovMeta?.instanceCondition ? {instanceCondition: clone(ovMeta.instanceCondition)} : {}),
+          ...(ovMeta?.pose ? {pose: clone(ovMeta.pose)} : {}),
+          valuesByCheck: wpValues,
+        };
+      });
+    }
+  }
+
+  // Case 3: Structured-layer-only explicit multi-workpiece instances (e.g. 20 tray slots or microscope specimens)
+  if (ovMetaByWp.size > 1 || (multiplicityHint?.mode && multiplicityHint.mode !== 'single' && ovMetaByWp.size >= 1)) {
+    const ordered = [...ovMetaByWp.entries()].sort((a, b) => {
+      const sa = a[1].slot, sb = b[1].slot;
+      if (sa && sb) {
+        if (num(sa.index) != null && num(sb.index) != null) return sa.index - sb.index;
+        if (num(sa.row) != null && num(sb.row) != null && sa.row !== sb.row) return sa.row - sb.row;
+        if (num(sa.col) != null && num(sb.col) != null) return sa.col - sb.col;
+      }
+      return a[0].localeCompare(b[0]);
+    });
+    return ordered.map(([wpId, meta], idx) => ({
+      instanceId: wpId,
+      label: meta.slot?.id ? `槽位 ${meta.slot.id}` : `工件 #${idx + 1}`,
+      ...(meta.slot ? {slot: clone(meta.slot)} : {}),
+      ...(meta.instanceCondition ? {instanceCondition: clone(meta.instanceCondition)} : {}),
+      ...(meta.pose ? {pose: clone(meta.pose)} : {}),
+      valuesByCheck: {},
+    }));
+  }
+
+  // Case 4: Single workpiece per frame (e.g. Lid-Pkg)
+  return [{
+    instanceId: 'main',
+    label: img?.name || '主工件',
+    valuesByCheck: clone(perCheckValues),
+  }];
+}
+
+/**
+ * Build a structured Classification Flow Contract (`contracts.classification`) so the
+ * Factory HMI renders a live interactive Classification Decision Diagram (`分类判定图`).
+ */
+function buildClassificationContract(scheme, {hasWeldChecks, hasClearanceChecks}) {
+  const spec = scheme?.classificationSpec;
+  const hasProductClasses = arr(spec?.categories).some(c => c.quality === 'good' || c.quality === 'bad');
+  if (!spec || !hasProductClasses) {
+    return {
+      mode: 'metrology',
+      id: 'metrology-ok-ng-fault',
+      categories: [
+        {id: 'OK', label: '合格 (全部量测项在公差内)', quality: 'good'},
+        {id: 'NG', label: '不良 (任一量测项超差或未检出)', quality: 'bad'},
+      ],
+      rules: [
+        {
+          id: 'metrology_ng',
+          priority: 1,
+          categoryId: 'NG',
+          categoryLabel: '不良 (NG)',
+          quality: 'bad',
+          defectLabels: ['尺寸超差 / 特征未检出'],
+          summary: '任一已启用公差的量测项超差 (NG) 或关键特征未检出',
+          checkIds: [],
+          when: {anyCheckStatus: ['NG', 'NOT_FOUND']},
+        },
+        {
+          id: 'metrology_ok',
+          priority: 2,
+          categoryId: 'OK',
+          categoryLabel: '合格 (OK)',
+          quality: 'good',
+          defectLabels: [],
+          summary: '前置定位通过，且全部启用公差的量测项均在 [LSL, USL] 范围内',
+          checkIds: [],
+          when: {allChecksPass: true},
+        },
+      ],
+      fallbackCategoryId: 'NG',
+      faultExit: 'FAULT',
+      provenance: [],
+    };
+  }
+
+  const catById = new Map(arr(spec.categories).map(c => [c.id, c]));
+  const priorityOrder = arr(spec.conflicts?.priority);
+  const sortedRules = arr(spec.rules).slice().sort((a, b) => {
+    const ia = priorityOrder.indexOf(a.id);
+    const ib = priorityOrder.indexOf(b.id);
+    return (ia < 0 ? 999 : ia) - (ib < 0 ? 999 : ib);
+  });
+
+  const metricToChecks = {
+    unweldedSupported: hasWeldChecks ? ['chk_weld_ring_bright', 'chk_weld_side_bright', 'chk_weld_contrast'] : [],
+    weldedSupported: hasWeldChecks ? ['chk_weld_ring_bright', 'chk_weld_side_bright', 'chk_weld_contrast'] : [],
+    skewSupported: hasClearanceChecks ? ['chk_lid_clearance'] : [],
+    containedSupported: hasClearanceChecks ? ['chk_lid_clearance'] : [],
+  };
+
+  const describeClause = clause => {
+    if (!clause) return '';
+    if (Array.isArray(clause.all)) return clause.all.map(describeClause).filter(Boolean).join(' 且 ');
+    if (Array.isArray(clause.any)) return clause.any.map(describeClause).filter(Boolean).join(' 或 ');
+    if (clause.metric) {
+      const m = clause.metric;
+      const eq = clause.equals;
+      if (m === 'unweldedSupported') return eq ? '焊缝亮带/对比度不达标' : '非未焊';
+      if (m === 'weldedSupported') return eq ? '四侧焊缝亮带完整达标' : '未达已焊门槛';
+      if (m === 'skewSupported') return eq ? '盖板余量低于容差下限 (越界)' : '无盖板越界';
+      if (m === 'containedSupported') return eq ? '盖板完整在底座容差内' : '未确认包含';
+      return `${m} = ${String(eq)}`;
+    }
+    return '';
+  };
+
+  const collectClauseMetrics = (clause, acc = new Set()) => {
+    if (!clause) return acc;
+    if (Array.isArray(clause.all)) clause.all.forEach(c => collectClauseMetrics(c, acc));
+    if (Array.isArray(clause.any)) clause.any.forEach(c => collectClauseMetrics(c, acc));
+    if (clause.metric) acc.add(clause.metric);
+    return acc;
+  };
+
+  const rules = sortedRules.map((r, idx) => {
+    const cat = catById.get(r.categoryId);
+    const metrics = [...collectClauseMetrics(r.when)];
+    const checkIds = [...new Set(metrics.flatMap(m => metricToChecks[m] || []))];
+    return {
+      id: r.id,
+      priority: idx + 1,
+      categoryId: r.categoryId,
+      categoryLabel: cat?.label || r.categoryId,
+      quality: cat?.quality || 'bad',
+      defectLabels: arr(r.defectLabels),
+      summary: describeClause(r.when) || arr(r.evidence).map(e => e.label).join('；'),
+      evidenceLabels: arr(r.evidence).map(e => e.label).filter(Boolean),
+      checkIds,
+      when: clone(r.when),
+    };
+  });
+
+  return {
+    mode: 'classification',
+    id: spec.id || 'classification-spec',
+    categories: arr(spec.categories).map(c => ({
+      id: c.id,
+      label: c.label || c.id,
+      quality: c.quality || 'undetermined',
+    })),
+    rules,
+    fallbackCategoryId: spec.coverage?.fallbackCategoryId || 'UNKNOWN',
+    faultExit: spec.fault?.exit || 'FAULT',
+    provenance: arr(spec.provenance).map(p => p.ref).filter(Boolean),
+  };
+}
+
+/**
+ * Compile an AgentCV Studio project into an immutable, self-documenting
+ * offline Factory Bundle (`agentcv-factory-bundle-1`).
+ */
+export function compileFactoryBundle(projectData, {
+  version = '1.0.0',
+  targetPlatform = 'universal',
+  imageResolver = null,
+  projectPath = null,
+} = {}) {
+  const data = projectData?.data || projectData || {};
+  const scheme = data.purposeScheme || {};
+  const graph = scheme.operatorGraph || {nodes: [], edges: []};
+  const nodes = arr(graph.nodes);
+  const edges = arr(graph.edges);
+  const {order, deps} = topoSortNodes(nodes, edges);
+  const uState = understandingState(data);
+  const ontology = uState.current?.content || uState.pending?.content || null;
+  const calibration = detectCalibrationScale(ontology);
+
+  const {byImageId} = resolveImageExecutionMap(data);
+
+  // Collect representative latest run per node for parameter & schema inspection
+  const latestRunByNode = new Map();
+  for (const r of arr(data.algorithmRuns)) {
+    if (r.schemeNodeId) latestRunByNode.set(r.schemeNodeId, r);
+  }
+
+  const orderedNodes = order.map(id => nodes.find(n => n.id === id)).filter(Boolean);
+  const pipelineNodes = orderedNodes.map((n, idx) => {
+    const dependsOn = deps.get(n.id) || [];
+    const hasDownstream = edges.some(e => e.from === n.id);
+    const mergedParams = mergeDeepObjects(n.params || n.parameters || {}, latestRunByNode.get(n.id)?.parameters || {});
+    return {
+      id: n.id,
+      title: n.title || n.name || n.id,
+      dependsOn,
+      isGate: dependsOn.length === 0 && hasDownstream,
+      order: idx,
+      language: n.language || (n.rustSource ? 'rust' : 'python'),
+      params: mergedParams,
+      documentation: n.documentation || '',
+    };
+  });
+
+  const nodeIds = pipelineNodes.map(n => n.id);
+  const gateNode = pipelineNodes.find(n => n.isGate) || pipelineNodes[0] || null;
+  const glueNode = pipelineNodes.find(n => /glue|dot/i.test(n.id)) || pipelineNodes[1] || gateNode;
+  const padcNode = pipelineNodes.find(n => /padc|seat/i.test(n.id)) || pipelineNodes[2] || gateNode;
+
+  // Detect real domain capabilities from executed runs across images
+  const allRuns = arr(data.algorithmRuns);
+  const padReportRun = allRuns.findLast(r => r.schemeNodeId === 'report' && arr(r.result?.measurements).length)
+    || allRuns.findLast(r => arr(r.result?.measurements).length);
+  const hasPadMeasurements = arr(padReportRun?.result?.measurements)
+    .some(m => m.radius_px !== undefined || m.center_to_top_px !== undefined || m.normal_distance_px !== undefined);
+
+  const unweldSampleRun = allRuns.findLast(r => r.result?.ringBrightFraction !== undefined || r.result?.sidesBrightFraction);
+  const objectsSampleRun = allRuns.findLast(r => r.result?.clearance || r.result?.modelClearance);
+  const sharedPrepSampleRun = allRuns.findLast(r => r.result?.shared_data?.areaPx !== undefined);
+
+  const unweldNodeId = unweldSampleRun?.schemeNodeId || pipelineNodes.find(n => /unweld|weld/i.test(n.id))?.id || null;
+  const objectsNodeId = objectsSampleRun?.schemeNodeId || pipelineNodes.find(n => /object|skew/i.test(n.id))?.id || null;
+  const hasWeldChecks = Boolean(unweldSampleRun);
+  const hasClearanceChecks = Boolean(objectsSampleRun);
+
+  const tunableParams = buildTunableParams(orderedNodes, latestRunByNode, ontology);
+  const alarmCatalog = buildAlarmCatalog(ontology, pipelineNodes);
+
+  // Build structured Check definitions (Gate -> Dependent Measurements with REAL thresholds)
+  const checks = [];
+  const ontQuantities = arr(ontology?.quantities);
+  const findOntQty = pattern => ontQuantities.find(q => pattern.test(`${q.id} ${q.name}`));
+
+  if (gateNode) {
+    if (sharedPrepSampleRun) {
+      const minArea = num(sharedPrepSampleRun.result?.shared_data?.minAreaPx)
+        ?? num(sharedPrepSampleRun.parameters?.search?.minAreaPx)
+        ?? 50000;
+      checks.push({
+        id: `gate_${gateNode.id}`,
+        kind: 'gate',
+        nodeId: gateNode.id,
+        dependsOnNodeIds: [],
+        title: gateNode.title || '主工件定位与预处理',
+        displayKind: 'gate',
+        unit: 'px²',
+        scaleFactor: 1,
+        specEnabled: true,
+        lsl: minArea,
+        usl: null,
+        description: '从原始灰度图提取主工件连通区域与外接框；若未检出主工件或面积低于门限，所有下游检测项置为 BLOCKED_UPSTREAM（未计算）。',
+        tunableParamPaths: tunableParams.filter(t => t.nodeId === gateNode.id).map(t => t.paramPath),
+      });
+    } else if (hasPadMeasurements) {
+      checks.push({
+        id: `gate_${gateNode.id}`,
+        kind: 'gate',
+        nodeId: gateNode.id,
+        dependsOnNodeIds: [],
+        title: gateNode.title || '动态工件定位与发现',
+        aboutOntologyId: arr(ontology?.objects).find(o => /kovar|框|封装/i.test(o.name))?.id || null,
+        displayKind: 'gate',
+        unit: '件',
+        scaleFactor: 1,
+        specEnabled: true,
+        lsl: 1,
+        usl: null,
+        description: '动态发现视野内 0..N 个独立工件实例与基准内缘（不写死样例件数）；仅当本帧未检出有效目标时才阻断下游。',
+        tunableParamPaths: tunableParams.filter(t => t.nodeId === gateNode.id).map(t => t.paramPath),
+      });
+    } else {
+      checks.push({
+        id: `gate_${gateNode.id}`,
+        kind: 'gate',
+        nodeId: gateNode.id,
+        dependsOnNodeIds: [],
+        title: gateNode.title || '前置工件定位',
+        displayKind: 'gate',
+        unit: '项',
+        scaleFactor: 1,
+        specEnabled: true,
+        lsl: 1,
+        usl: null,
+        description: '前置定位通过后方可执行下游量测与分类判断。',
+        tunableParamPaths: tunableParams.filter(t => t.nodeId === gateNode.id).map(t => t.paramPath),
+      });
+    }
+  }
+
+  if (hasWeldChecks) {
+    const th = unweldSampleRun.result?.thresholds || unweldSampleRun.parameters?.decision || {};
+    const minRingPct = round((num(th.minRingBrightFrac) ?? 0.35) * 100, 1);
+    const minSidePct = round((num(th.minSideBrightFrac) ?? 0.20) * 100, 1);
+    const minDelta = round(num(th.minRingContrastDelta) ?? 35, 1);
+
+    checks.push(
+      {
+        id: 'chk_weld_ring_bright',
+        kind: 'measurement',
+        nodeId: unweldNodeId || gateNode?.id || 'unweld_analysis',
+        dependsOnNodeIds: gateNode && gateNode.id !== unweldNodeId ? [gateNode.id] : [],
+        title: '焊缝环带亮带占比',
+        quantityId: 'weld_ring_bright',
+        displayKind: 'scalar',
+        unit: '%',
+        scaleFactor: 1,
+        stepSize: 1,
+        specEnabled: true,
+        lsl: minRingPct,
+        usl: null,
+        ruleRole: 'weld',
+        description: `动态焊缝环带（外扩 5~30 px）内亮像素占比须 ≥ ${minRingPct}%；低于下限即支持判定「未焊 (UNWELDED)」。`,
+        tunableParamPaths: tunableParams
+          .filter(t => t.nodeId === unweldNodeId && ['minRingBrightFrac', 'contrastOffset'].includes(t.key))
+          .map(t => t.paramPath),
+      },
+      {
+        id: 'chk_weld_side_bright',
+        kind: 'measurement',
+        nodeId: unweldNodeId || gateNode?.id || 'unweld_analysis',
+        dependsOnNodeIds: gateNode && gateNode.id !== unweldNodeId ? [gateNode.id] : [],
+        title: '四侧焊缝亮带占比 (最弱边)',
+        quantityId: 'weld_min_side_bright',
+        displayKind: 'scalar',
+        unit: '%',
+        scaleFactor: 1,
+        stepSize: 1,
+        specEnabled: true,
+        lsl: minSidePct,
+        usl: null,
+        ruleRole: 'weld',
+        description: `上/下/左/右四侧焊缝亮带占比须全部 ≥ ${minSidePct}%；任一侧缺失即支持判定「未焊 (UNWELDED)」。`,
+        tunableParamPaths: tunableParams
+          .filter(t => t.nodeId === unweldNodeId && ['minSideBrightFrac', 'contrastOffset'].includes(t.key))
+          .map(t => t.paramPath),
+      },
+      {
+        id: 'chk_weld_contrast',
+        kind: 'measurement',
+        nodeId: unweldNodeId || gateNode?.id || 'unweld_analysis',
+        dependsOnNodeIds: gateNode && gateNode.id !== unweldNodeId ? [gateNode.id] : [],
+        title: '焊缝环带内外对比差 ΔI',
+        quantityId: 'weld_contrast_delta',
+        displayKind: 'scalar',
+        unit: 'gray',
+        scaleFactor: 1,
+        stepSize: 2,
+        specEnabled: true,
+        lsl: minDelta,
+        usl: null,
+        ruleRole: 'weld',
+        description: `焊缝环带平均灰度相对盖板内腔中位灰度的亮度差须 ≥ ${minDelta} gray；偏低说明缺乏金属反光焊缝。`,
+        tunableParamPaths: tunableParams
+          .filter(t => t.nodeId === unweldNodeId && ['minRingContrastDelta'].includes(t.key))
+          .map(t => t.paramPath),
+      },
+    );
+  }
+
+  if (hasClearanceChecks) {
+    const tolPx = num(objectsSampleRun.parameters?.decision?.pixelTolerancePx)
+      ?? Math.abs(num(arr(objectsSampleRun.result?.boundaryChecks).find(b => b.id === 'model_clearance')?.threshold?.minimumPx) ?? 4);
+    const lslPx = round(-Math.abs(tolPx), 1);
+
+    checks.push(
+      {
+        id: 'chk_lid_clearance',
+        kind: 'measurement',
+        nodeId: objectsNodeId || gateNode?.id || 'objects',
+        dependsOnNodeIds: gateNode && gateNode.id !== objectsNodeId ? [gateNode.id] : [],
+        title: '盖板-底座四侧余量 (歪斜越界)',
+        quantityId: 'model_clearance',
+        displayKind: 'linear',
+        unit: 'px',
+        scaleFactor: 1,
+        stepSize: 0.5,
+        specEnabled: true,
+        lsl: lslPx,
+        usl: null,
+        ruleRole: 'clearance',
+        description: `盖板四侧边界相对底座外缘的内缩余量（正值=底座包住盖板，负值=盖板越出底座）；低于 ${lslPx} px 判定「歪斜 (SKEW)」。`,
+        tunableParamPaths: tunableParams
+          .filter(t => t.nodeId === objectsNodeId && ['pixelTolerancePx'].includes(t.key))
+          .map(t => t.paramPath),
+      },
+      {
+        id: 'chk_pkg_model_quality',
+        kind: 'measurement',
+        nodeId: objectsNodeId || gateNode?.id || 'objects',
+        dependsOnNodeIds: gateNode && gateNode.id !== objectsNodeId ? [gateNode.id] : [],
+        title: '盖板模型边缘拟合残差',
+        quantityId: 'coherent_model_quality',
+        displayKind: 'scalar',
+        unit: 'px',
+        scaleFactor: 1,
+        stepSize: 0.5,
+        specEnabled: false, // Diagnostic monitor check (upper bound 5.0 px)
+        lsl: null,
+        usl: 5.0,
+        ruleRole: 'diagnostic',
+        description: '四侧实测边缘点到正交圆角矩形模型的法向拟合残差（监控项，参考上限 5.0 px）。',
+        tunableParamPaths: [],
+      },
+    );
+  }
+
+  if (hasPadMeasurements) {
+    const scale = calibration.factor;
+    const unit = calibration.unit;
+    const qRadius = findOntQty(/radius|半径/i);
+    const qTop = findOntQty(/top|上内缘/i);
+    const qSide = findOntQty(/side|同侧/i);
+    const qPadc = findOntQty(/padc|normal|法向/i);
+
+    checks.push(
+      {
+        id: 'chk_glue_top',
+        kind: 'measurement',
+        nodeId: glueNode?.id || 'glue',
+        dependsOnNodeIds: gateNode ? [gateNode.id] : [],
+        title: '胶点质心至上内缘垂距',
+        quantityId: qTop?.id || 'qty_glue_center_to_top',
+        aboutOntologyId: qTop?.id || null,
+        displayKind: 'linear',
+        unit,
+        scaleFactor: scale,
+        specEnabled: true,
+        lsl: round(65 * scale, 1),
+        usl: round(85 * scale, 1),
+        description: qTop?.description || '导电胶点（padA / padB）质心到 Kovar 上内缘拟合直边的垂直距离。',
+        tunableParamPaths: tunableParams.filter(t => t.nodeId === gateNode?.id || t.nodeId === glueNode?.id).map(t => t.paramPath),
+      },
+      {
+        id: 'chk_glue_side',
+        kind: 'measurement',
+        nodeId: glueNode?.id || 'glue',
+        dependsOnNodeIds: gateNode ? [gateNode.id] : [],
+        title: '胶点质心至同侧内缘垂距',
+        quantityId: qSide?.id || 'qty_glue_center_to_side',
+        aboutOntologyId: qSide?.id || null,
+        displayKind: 'linear',
+        unit,
+        scaleFactor: scale,
+        specEnabled: true,
+        lsl: round(68 * scale, 1),
+        usl: round(88 * scale, 1),
+        description: qSide?.description || 'padA 至右内缘、padB 至左内缘拟合直边的垂直距离。',
+        tunableParamPaths: tunableParams.filter(t => t.nodeId === gateNode?.id || t.nodeId === glueNode?.id).map(t => t.paramPath),
+      },
+      {
+        id: 'chk_glue_radius',
+        kind: 'measurement',
+        nodeId: glueNode?.id || 'glue',
+        dependsOnNodeIds: gateNode ? [gateNode.id] : [],
+        title: '导电胶点等效半径',
+        quantityId: qRadius?.id || 'qty_glue_equiv_radius',
+        aboutOntologyId: qRadius?.id || null,
+        displayKind: 'scalar',
+        unit,
+        scaleFactor: scale,
+        specEnabled: false,
+        lsl: round(30 * scale, 1),
+        usl: round(46 * scale, 1),
+        description: qRadius?.description || 'padA / padB 导电胶点的等效半径（当前设为监控项，可随时开启公差判定）。',
+        tunableParamPaths: tunableParams.filter(t => t.nodeId === glueNode?.id).map(t => t.paramPath),
+      },
+      {
+        id: 'chk_padc_normal',
+        kind: 'measurement',
+        nodeId: padcNode?.id || 'padc',
+        dependsOnNodeIds: gateNode ? [gateNode.id] : [],
+        title: 'padC 枕座至下内缘法向距',
+        quantityId: qPadc?.id || 'qty_padc_normal_distance',
+        aboutOntologyId: qPadc?.id || null,
+        displayKind: 'linear',
+        unit,
+        scaleFactor: scale,
+        specEnabled: true,
+        lsl: round(30 * scale, 1),
+        usl: round(45 * scale, 1),
+        description: qPadc?.description || 'padC 枕座暗脊中点到相邻 Kovar 下内缘直边的法向距离。',
+        tunableParamPaths: tunableParams.filter(t => t.nodeId === padcNode?.id).map(t => t.paramPath),
+      },
+    );
+  }
+
+  // Generic fallback for any future project without PadC / Lid-Pkg specific keys
+  if (!hasPadMeasurements && !hasWeldChecks && !hasClearanceChecks) {
+    const seenCheckIds = new Set(checks.map(c => c.id));
+    const checkDefRun = arr(data.algorithmRuns).find(r => Array.isArray(r?.result?.checkDefs));
+    for (const def of arr(checkDefRun?.result?.checkDefs)) {
+      if (!def?.id || seenCheckIds.has(def.id)) continue;
+      seenCheckIds.add(def.id);
+      checks.push({
+        id: def.id,
+        kind: def.kind || 'measurement',
+        nodeId: def.nodeId || pipelineNodes.at(-1)?.id || 'report',
+        dependsOnNodeIds: Array.isArray(def.dependsOnNodeIds) ? def.dependsOnNodeIds : (gateNode && gateNode.id !== (def.nodeId || pipelineNodes.at(-1)?.id) ? [gateNode.id] : []),
+        title: def.title || def.id,
+        quantityId: def.quantityId || def.id,
+        aboutOntologyId: def.aboutOntologyId || null,
+        displayKind: def.displayKind || 'scalar',
+        unit: def.unit || 'px',
+        scaleFactor: num(def.scaleFactor) ?? 1,
+        specEnabled: def.specEnabled ?? (num(def.lsl) != null || num(def.usl) != null),
+        lsl: num(def.lsl),
+        usl: num(def.usl),
+        description: def.description || '',
+        tunableParamPaths: arr(def.tunableParamPaths).length ? def.tunableParamPaths : tunableParams.map(t => t.paramPath),
+      });
+    }
+    for (const q of ontQuantities) {
+      const cid = `chk_${q.id}`;
+      if (seenCheckIds.has(cid)) continue;
+      seenCheckIds.add(cid);
+      checks.push({
+        id: cid,
+        kind: 'measurement',
+        nodeId: pipelineNodes.at(-1)?.id || 'report',
+        dependsOnNodeIds: gateNode && gateNode.id !== (pipelineNodes.at(-1)?.id || 'report') ? [gateNode.id] : [],
+        title: q.name,
+        quantityId: q.id,
+        aboutOntologyId: q.id,
+        displayKind: /距|宽|高|长|偏移|gap|dist/i.test(q.name) ? 'linear' : 'scalar',
+        unit: q.unit || 'px',
+        scaleFactor: 1,
+        specEnabled: q.specEnabled ?? (num(q.lsl) != null || num(q.usl) != null),
+        lsl: num(q.lsl),
+        usl: num(q.usl),
+        description: q.description || '',
+        tunableParamPaths: tunableParams.map(t => t.paramPath),
+      });
+    }
+  }
+
+  const classification = buildClassificationContract(scheme, {hasWeldChecks, hasClearanceChecks});
+
+  // Build Golden Samples from ALL real executed images (activeImg FIRST, strict imageId matching!)
+  const images = arr(data.images);
+  const activeImg = images.find(i => i.id === data.activeId) || images[0] || null;
+
+  const candidateImages = [];
+  const seenImgIds = new Set();
+  if (activeImg) {
+    candidateImages.push(activeImg);
+    seenImgIds.add(activeImg.id);
+  }
+  for (const img of images) {
+    if (seenImgIds.has(img.id)) continue;
+    if (byImageId.has(img.id)) {
+      candidateImages.push(img);
+      seenImgIds.add(img.id);
+    }
+  }
+
+  const goldenSamples = [];
+  for (const img of candidateImages) {
+    const execRec = byImageId.get(img.id);
+    const runsByNode = execRec?.runsByNode || new Map();
+    const unit = execRec?.unit || null;
+
+    // Collect ONLY layers belonging to THIS exact imageId across ALL matched node runs!
+    const rawTaggedLayers = [];
+    for (const [nodeId, run] of runsByNode) {
+      for (const layer of arr(run.structuredLayers)) {
+        if (layer.imageId && layer.imageId !== img.id) continue;
+        for (const obj of arr(layer.objects)) {
+          rawTaggedLayers.push({obj, sourceNodeId: nodeId});
+        }
+      }
+    }
+    const anchoredOverlays = anchorOverlayObjects(rawTaggedLayers, {
+      nodeIds,
+      gateNodeId: gateNode?.id,
+      objectsNodeId,
+      unweldNodeId,
+    });
+
+    const perCheckValues = {};
+    let totalCycleMs = 0;
+    for (const run of runsByNode.values()) totalCycleMs += num(run.durationMs) || 0;
+
+    // 1. Gate values
+    if (gateNode) {
+      const gateRun = runsByNode.get(gateNode.id);
+      if (sharedPrepSampleRun) {
+        const sd = gateRun?.result?.shared_data;
+        const areaPx = num(sd?.areaPx);
+        const bbox = arr(gateRun?.result?.bbox || sd?.bbox);
+        const valid = gateRun ? gateRun.result?.valid !== false && areaPx != null : true;
+        perCheckValues[`gate_${gateNode.id}`] = [{
+          instanceId: 'main',
+          label: '主工件连通面积',
+          value: areaPx != null ? Math.round(areaPx) : null,
+          status: valid ? 'MEASURED' : 'NOT_FOUND',
+          evidence: bbox.length === 4 ? `外接框 ${bbox[2]}×${bbox[3]} px` : '主工件已定位',
+        }];
+      } else if (hasPadMeasurements) {
+        const repRunForGate = runsByNode.get('report') || [...runsByNode.values()].find(r => arr(r.result?.measurements).length);
+        const discoveredIds = new Set(
+          arr(repRunForGate?.result?.measurements)
+            .map(m => m.instanceId || m.slot?.id || m.position)
+            .filter(Boolean),
+        );
+        const detectedCount = discoveredIds.size;
+        perCheckValues[`gate_${gateNode.id}`] = [{
+          instanceId: 'all',
+          label: '视野检出独立工件数',
+          value: detectedCount,
+          status: detectedCount > 0 ? 'MEASURED' : 'NOT_FOUND',
+          evidence: detectedCount > 0 ? `已动态发现 ${detectedCount} 件独立工件` : '本帧未检出有效工件',
+        }];
+      } else {
+        perCheckValues[`gate_${gateNode.id}`] = [{
+          instanceId: 'main',
+          label: '定位状态',
+          value: gateRun?.result?.valid === false ? 0 : 1,
+          status: gateRun?.result?.valid === false ? 'NOT_FOUND' : 'MEASURED',
+          evidence: gateRun?.result?.valid === false ? '前置定位失败' : '定位通过',
+        }];
+      }
+    }
+
+    // 2. Weld analysis real values
+    if (hasWeldChecks) {
+      const unwRun = runsByNode.get(unweldNodeId);
+      const ures = unwRun?.result;
+      if (ures && ures.ringBrightFraction !== undefined) {
+        const ringPct = round(ures.ringBrightFraction * 100, 1);
+        perCheckValues.chk_weld_ring_bright = [{
+          instanceId: 'ring',
+          group: 'ring',
+          label: '整环焊缝亮带',
+          value: ringPct,
+          status: 'MEASURED',
+          overlayId: 'lid-weld-outer',
+          datumOverlayId: 'lid-inner-edge',
+          evidence: `亮像素门槛 ${ures.adaptiveBrightThreshold ?? '—'} · 环带 ${ures.bandPixels ?? '—'} px`,
+        }];
+
+        const sbf = ures.sidesBrightFraction || {};
+        perCheckValues.chk_weld_side_bright = ['top', 'bottom', 'left', 'right']
+          .filter(side => num(sbf[side]) != null)
+          .map(side => ({
+            instanceId: side,
+            group: side,
+            label: SIDE_LABELS[side],
+            value: round(sbf[side] * 100, 1),
+            status: 'MEASURED',
+            overlayId: 'lid-weld-outer',
+            evidence: `单侧亮带占比 ${(sbf[side] * 100).toFixed(1)}%`,
+          }));
+
+        const scd = ures.sidesContrastDelta || {};
+        const contrastRows = [{
+          instanceId: 'ring',
+          group: 'ring',
+          label: '整环内外对比差 ΔI',
+          value: round(ures.ringContrastDelta, 1),
+          status: 'MEASURED',
+          overlayId: 'lid-weld-outer',
+          evidence: `环带均值 ${round(ures.ringMean, 1)} vs 内腔中位 ${round(ures.interiorMedian, 1)}`,
+        }];
+        for (const side of ['top', 'bottom', 'left', 'right']) {
+          if (num(scd[side]) != null) {
+            contrastRows.push({
+              instanceId: `side_${side}`,
+              group: side,
+              label: `${SIDE_LABELS[side]} 对比差 (参考)`,
+              value: round(scd[side], 1),
+              status: 'MEASURED',
+              monitorOnly: true, // Per-side contrast is diagnostic; overall ringContrastDelta drives rule!
+              overlayId: 'lid-weld-outer',
+            });
+          }
+        }
+        perCheckValues.chk_weld_contrast = contrastRows;
+      }
+    }
+
+    // 3. Lid-Pkg clearance & model quality real values
+    if (hasClearanceChecks) {
+      const objRun = runsByNode.get(objectsNodeId);
+      const ores = objRun?.result;
+      if (ores) {
+        const bChecks = arr(ores.boundaryChecks);
+        const bClearance = bChecks.find(b => b.id === 'model_clearance');
+        const bQuality = bChecks.find(b => b.id === 'coherent_model_quality');
+        const bSupport = bChecks.find(b => b.id === 'independent_pkg_support');
+        const isNotEvaluated = bClearance?.status === 'NOT_EVALUATED';
+        const mc = ores.modelClearance || {};
+        const clr = ores.clearance || {};
+
+        if (isNotEvaluated) {
+          const reasonDetail = bSupport?.status === 'FAIL'
+            ? '底座独立可见边不足'
+            : bQuality?.status === 'FAIL'
+              ? '模型圆角/质量未收敛（常见于未焊件无亮边）'
+              : '越界检查未触发';
+          const nomRef = num(mc.nominalPx) != null ? ` · 名义参考 ${round(mc.nominalPx, 1)} px` : '';
+          const rows = [{
+            instanceId: 'model_min',
+            group: 'model_min',
+            label: '模型最小余量',
+            value: null,
+            nominalRef: round(mc.nominalPx, 1),
+            status: 'NOT_FOUND',
+            overlayId: 'lid-model',
+            datumOverlayId: 'pkg-model',
+            evidence: `${reasonDetail}${nomRef}`,
+          }];
+          for (const side of ['top', 'bottom', 'left', 'right']) {
+            if (num(clr[side]?.nominal) != null) {
+              rows.push({
+                instanceId: side,
+                group: side,
+                label: `${SIDE_LABELS[side]} (未收敛参考)`,
+                value: round(clr[side].nominal, 1),
+                status: 'MEASURED',
+                monitorOnly: true,
+                overlayId: `clearance-${side}`,
+                datumOverlayId: `pkg-${side}`,
+                evidence: `模型未收敛，名义值 ${round(clr[side].nominal, 1)} px`,
+              });
+            }
+          }
+          perCheckValues.chk_lid_clearance = rows;
+        } else {
+          const rows = [];
+          const modelMinVal = num(mc.candidateFamilyMinimumPx) ?? num(mc.nominalPx);
+          if (modelMinVal != null) {
+            rows.push({
+              instanceId: 'model_min',
+              group: 'model_min',
+              label: '模型全局最小余量',
+              value: round(modelMinVal, 1),
+              status: 'MEASURED',
+              overlayId: 'lid-model',
+              datumOverlayId: 'pkg-model',
+              evidence: num(mc.nominalPx) != null ? `名义最小 ${round(mc.nominalPx, 1)} px` : '模型全局余量',
+            });
+          }
+          for (const side of ['top', 'bottom', 'left', 'right']) {
+            const c = clr[side];
+            if (num(c?.nominal) != null) {
+              rows.push({
+                instanceId: side,
+                group: side,
+                label: SIDE_LABELS[side],
+                value: round(c.nominal, 1),
+                status: 'MEASURED',
+                overlayId: `clearance-${side}`,
+                datumOverlayId: `pkg-${side}`,
+                evidence: num(c.low) != null && num(c.high) != null
+                  ? `边界区间 [${round(c.low, 1)}, ${round(c.high, 1)}] px`
+                  : `名义余量 ${round(c.nominal, 1)} px`,
+              });
+            }
+          }
+          perCheckValues.chk_lid_clearance = rows;
+        }
+
+        // Model fit residual monitor rows
+        const resMap = ores.selectedModel?.lid?.normalResidualPx || {};
+        const anchors = arr(bSupport?.actual?.anchors).join(' + ') || '—';
+        const qRows = ['top', 'bottom', 'left', 'right']
+          .filter(side => num(resMap[side]) != null)
+          .map(side => ({
+            instanceId: side,
+            group: side,
+            label: `${SIDE_LABELS[side]} 拟合残差`,
+            value: round(resMap[side], 2),
+            status: 'MEASURED',
+            overlayId: `lid-${side}`,
+            evidence: `底座可见锚点：${anchors}`,
+          }));
+        if (qRows.length) perCheckValues.chk_pkg_model_quality = qRows;
+      }
+    }
+
+    // 4. PadC measurements
+    if (hasPadMeasurements) {
+      const repRun = runsByNode.get('report') || [...runsByNode.values()].find(r => arr(r.result?.measurements).length);
+      const rawMeasurements = arr(repRun?.result?.measurements);
+      const scale = calibration.factor;
+      perCheckValues.chk_glue_top = [];
+      perCheckValues.chk_glue_side = [];
+      perCheckValues.chk_glue_radius = [];
+      perCheckValues.chk_padc_normal = [];
+      for (const m of rawMeasurements) {
+        const pos = m.instanceId || m.slot?.id || m.position || 'default';
+        const sub = m.pad || '';
+        const instKey = `${pos}_${sub}`.toLowerCase();
+        const label = normalizeInstanceLabel(pos, sub);
+        if (Number.isFinite(m.center_to_top_px)) {
+          perCheckValues.chk_glue_top.push({
+            instanceId: instKey, group: pos, subFeature: sub, label,
+            value: round(m.center_to_top_px * scale, 2),
+            rawPx: m.center_to_top_px,
+            status: 'MEASURED',
+            overlayId: `${pos}_${sub}_center_top`,
+            datumOverlayId: `${pos}_fitted_top`,
+          });
+        }
+        if (Number.isFinite(m.center_to_side_px)) {
+          perCheckValues.chk_glue_side.push({
+            instanceId: instKey, group: pos, subFeature: sub, label,
+            value: round(m.center_to_side_px * scale, 2),
+            rawPx: m.center_to_side_px,
+            status: 'MEASURED',
+            overlayId: `${pos}_${sub}_center_${m.side || (sub === 'padA' ? 'right' : 'left')}`,
+            datumOverlayId: `${pos}_fitted_${m.side || (sub === 'padA' ? 'right' : 'left')}`,
+          });
+        }
+        if (Number.isFinite(m.radius_px)) {
+          perCheckValues.chk_glue_radius.push({
+            instanceId: instKey, group: pos, subFeature: sub, label,
+            value: round(m.radius_px * scale, 2),
+            rawPx: m.radius_px,
+            status: 'MEASURED',
+            overlayId: `${pos}_${sub}`,
+            center: m.center_xy,
+          });
+        }
+        if (Number.isFinite(m.normal_distance_px)) {
+          perCheckValues.chk_padc_normal.push({
+            instanceId: instKey, group: pos, subFeature: sub, label,
+            value: round(m.normal_distance_px * scale, 2),
+            rawPx: m.normal_distance_px,
+            status: 'MEASURED',
+            overlayId: `${pos}_normal`,
+            datumOverlayId: `${pos}_bottom`,
+            evidence: m.source === 'estimated_dark_ridge' ? '自动暗脊提取' : '参考线校准',
+          });
+        }
+      }
+    }
+
+    const resolvedUrl = imageResolver ? imageResolver(img) : (img.dataURL || img.dataUrl || null);
+    const sha = img.contentSha256 || img.assetRef?.sha256 || null;
+    const baseDir = projectPath ? String(projectPath).replace(/\/manifest\.agentcv\.json$/i, '').replace(/\/+$/, '') : null;
+    const assetFilePath = (baseDir && sha)
+      ? `${baseDir}/assets/${sha}.bmp`
+      : (img.source_path || null);
+    const recordedCategory = unit?.result?.categoryId
+      || (typeof unit?.finalExit === 'string' && unit.finalExit.startsWith('PRODUCT:') ? unit.finalExit.slice(8) : null);
+    const expectedCategory = arr(unit?.regression?.expected)[0] || null;
+
+    const workpieces = buildWorkpiecesForSample({
+      img,
+      runsByNode,
+      anchoredOverlays,
+      perCheckValues,
+      checks,
+      gateNode,
+      hasPadMeasurements,
+      multiplicityHint: scheme?.execution?.multiplicity || null,
+    });
+
+    goldenSamples.push({
+      id: img.id,
+      name: img.name || `sample-${goldenSamples.length + 1}`,
+      lotId: recordedCategory ? `DATASET-${recordedCategory}` : 'GOLDEN-REF',
+      workpieceSn: img.name || `REF-${goldenSamples.length + 1}`,
+      width: img.width || 1280,
+      height: img.height || 1024,
+      sha256: sha,
+      assetFilePath,
+      imageUrl: resolvedUrl,
+      cycleMs: Math.round(totalCycleMs || 42),
+      illuminationMean: round(runsByNode.get(unweldNodeId)?.result?.interiorMedian ?? 168.4, 1),
+      recordedCategory,
+      expectedCategory,
+      valuesByCheck: perCheckValues,
+      workpieces,
+      overlays: anchoredOverlays,
+    });
+  }
+
+  // Infer effective multiplicity when not declared explicitly on scheme
+  const inferredMultiplicity = (() => {
+    if (scheme?.execution?.multiplicity) return clone(scheme.execution.multiplicity);
+    const maxWps = goldenSamples.reduce((m, s) => Math.max(m, arr(s.workpieces).length), 0);
+    if (maxWps <= 1) return {mode: 'single', isolateInstanceFailures: true};
+    const allSlots = goldenSamples.flatMap(s => arr(s.workpieces).map(w => w.slot).filter(Boolean));
+    if (allSlots.length >= maxWps && allSlots.some(sl => Number.isInteger(sl.row) && Number.isInteger(sl.col))) {
+      const rows = Math.max(...allSlots.map(sl => (sl.row ?? 0) + 1));
+      const cols = Math.max(...allSlots.map(sl => (sl.col ?? 0) + 1));
+      return {mode: 'tray-grid', rows, cols, slotOrder: 'row-major', allowEmptySlots: true, isolateInstanceFailures: true};
+    }
+    return {mode: 'dynamic-multi', ordering: 'reading-order', borderOrOverlapPolicy: 'exclude-from-yield', isolateInstanceFailures: true};
+  })();
+
+  const bundleCore = {
+    schema: FACTORY_BUNDLE_SCHEMA,
+    manifest: {
+      bundleId: `bundle-${stableHash({name: data.name, version, nodeIds})}`,
+      name: data.name || '未命名视觉配方',
+      version,
+      plcRecipeNo: 1,
+      targetPlatform,
+      createdAt: new Date().toISOString(),
+      schemeFingerprint: stableHash({nodes: pipelineNodes, edges}),
+      understandingRevision: uState.revision || 0,
+      calibration,
+    },
+    pipeline: {
+      nodes: pipelineNodes,
+      edges: clone(edges),
+    },
+    contracts: {
+      input: {
+        slots: [{id: 'primary', width: activeImg?.width || null, height: activeImg?.height || null, channels: 3, bitDepth: 8}],
+        multiplicity: inferredMultiplicity,
+        maxCycleMs: scheme?.execution?.timingRequirement?.maxUnitMs || 250,
+        timingScope: 'triggerToOutput',
+      },
+      output: {
+        plcStates: ['OK', 'NG', 'FAULT'],
+        mutuallyExclusive: true,
+        faultNeverMapsToNg: true,
+        checks,
+      },
+      classification,
+      tunableParams,
+      alarmCatalog,
+      telemetryTables: TELEMETRY_TABLES_SCHEMA,
+    },
+    docs: {
+      goal: ontology?.goal || arr(scheme.classificationSpec?.provenance).map(p => p.ref).join('；') || '（未填写项目目标）',
+      ontologySummary: ontology ? {
+        objects: arr(ontology.objects).map(o => ({id: o.id, name: o.name, description: o.description, state: o.state, observability: o.observability})),
+        relations: arr(ontology.relations).map(r => ({id: r.id, name: r.name, predicate: r.predicate, subjectId: r.subjectId, objectId: r.objectId})),
+        conditions: arr(ontology.conditions),
+        nuisanceFactors: arr(ontology.nuisanceFactors),
+        questions: arr(ontology.questions),
+        sources: arr(ontology.sources),
+      } : null,
+      operators: pipelineNodes.map(n => ({id: n.id, title: n.title, language: n.language, documentation: n.documentation})),
+    },
+    goldenSamples,
+  };
+
+  bundleCore.manifest.bundleFingerprint = stableHash({
+    pipeline: bundleCore.pipeline,
+    contracts: bundleCore.contracts,
+  });
+
+  return bundleCore;
+}

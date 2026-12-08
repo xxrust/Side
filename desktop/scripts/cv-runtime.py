@@ -271,6 +271,33 @@ def validate_structured_layers(layers, image_records, trace, existing_ids=()):
                         invalid(gp, "Expected finite measured value" + (" > 0" if field == "radius" else ""), "Place value and unit inside geometry, never at the object top level", actual_type=kind)
                 elif not isinstance(value, str) or field == "unit" and not value:
                     invalid(gp, "Expected text" + (" unit" if field == "unit" else ""), "Place text/unit inside geometry", actual_type=kind)
+            if "instanceId" in obj and not identity(obj.get("instanceId")):
+                invalid(op + ".instanceId", "instanceId must be a nonempty string", "Tag multi-workpiece objects with explicit instanceId instead of left/middle/right prefixes", actual_type=kind)
+            if "slot" in obj:
+                sl = obj.get("slot")
+                if not isinstance(sl, dict) or not identity(sl.get("id")) or any(k not in ("id", "row", "col", "index") for k in sl):
+                    invalid(op + ".slot", "slot must be {id, row?, col?, index?}", "Use explicit fixture slot addressing such as {'id': 'R2C4', 'row': 1, 'col': 3, 'index': 8}", actual_type=kind)
+                for sk in ("row", "col", "index"):
+                    if sk in sl and (isinstance(sl[sk], bool) or not isinstance(sl[sk], int) or sl[sk] < 0):
+                        invalid(f"{op}.slot.{sk}", f"slot.{sk} must be a non-negative integer", "Use 0-based integer indices", actual_type=kind)
+            if "instanceCondition" in obj:
+                ic = obj.get("instanceCondition")
+                if not isinstance(ic, dict) or any(k not in ("evaluable", "reason") for k in ic):
+                    invalid(op + ".instanceCondition", "instanceCondition must be {evaluable: bool, reason?}", "Separate border/overlap/touching/defocus exclusions from product NG and FAULT", actual_type=kind)
+                if not isinstance(ic.get("evaluable"), bool):
+                    invalid(op + ".instanceCondition.evaluable", "instanceCondition.evaluable must be a boolean", "State explicitly whether the instance has complete evaluation conditions", actual_type=kind)
+                if "reason" in ic and not identity(ic.get("reason")):
+                    invalid(op + ".instanceCondition.reason", "instanceCondition.reason must be a nonempty string", "Describe exclusion condition (e.g. CLIPPED_BORDER/OVERLAPPED/TOUCHING/OUT_OF_FOCUS)", actual_type=kind)
+            if "pose" in obj:
+                ps = obj.get("pose")
+                if not isinstance(ps, dict) or any(k not in ("x", "y", "thetaDeg", "unit") for k in ps):
+                    invalid(op + ".pose", "pose must be {x, y, unit, thetaDeg?}", "Use geometric pose only when guidance/alignment is needed", actual_type=kind)
+                if not finite(ps.get("x")) or not finite(ps.get("y")):
+                    invalid(op + ".pose", "pose x/y must be finite numbers", "Provide finite measured coordinates", actual_type=kind)
+                if "thetaDeg" in ps and not finite(ps.get("thetaDeg")):
+                    invalid(op + ".pose.thetaDeg", "pose.thetaDeg must be a finite number", "Provide rotation angle in degrees", actual_type=kind)
+                if ps.get("unit") not in ("px", "mm"):
+                    invalid(op + ".pose.unit", "pose.unit must be 'px' or 'mm'", "Use 'px' before calibration or 'mm' after verified calibration", actual_type=kind)
             obj["locked"] = True
     return normalized
 
@@ -1270,6 +1297,69 @@ def execute(request_path: Path, run_directory: Path, resident=None, *, request_d
             (save_image, save_json, save_array, save_file, save_layers)]
         resource_paths = verified_resources(request)
         report["resourceInputs"] = request.get("resourceInputs") or {}
+        def for_each_instance(
+            items,
+            fn,
+            *,
+            id_field="instanceId",
+            condition_field="instanceCondition",
+            skip_non_evaluable=True,
+            isolate_failures=True,
+        ):
+            """In-process per-instance fan-out with hard exception isolation (zero extra IPC per instance)."""
+            rows = []
+            faults = []
+            ok_count = 0
+            excluded_count = 0
+            for idx, item in enumerate(items or []):
+                inst_id = (
+                    item.get(id_field)
+                    if isinstance(item, dict) and isinstance(item.get(id_field), str) and item.get(id_field).strip()
+                    else f"instance-{idx + 1:02d}"
+                )
+                cond = item.get(condition_field) if isinstance(item, dict) else None
+                if skip_non_evaluable and isinstance(cond, dict) and cond.get("evaluable") is False:
+                    excluded_count += 1
+                    rows.append({
+                        "instanceId": inst_id,
+                        "status": "EXCLUDED",
+                        "instanceCondition": cond,
+                        "measured": False,
+                        "value": None,
+                    })
+                    continue
+                try:
+                    out = fn(item)
+                    ok_count += 1
+                    rows.append({
+                        "instanceId": inst_id,
+                        "status": "OK",
+                        "instanceCondition": cond if isinstance(cond, dict) else {"evaluable": True},
+                        "measured": True,
+                        "value": out,
+                    })
+                except Exception as exc:
+                    if not isolate_failures:
+                        raise
+                    err = {"type": type(exc).__name__, "message": str(exc)}
+                    faults.append({"instanceId": inst_id, "error": err})
+                    rows.append({
+                        "instanceId": inst_id,
+                        "status": "FAULT",
+                        "instanceCondition": cond if isinstance(cond, dict) else {"evaluable": True},
+                        "measured": False,
+                        "value": None,
+                        "error": err,
+                    })
+            return {
+                "rows": rows,
+                "totalCount": len(rows),
+                "okCount": ok_count,
+                "excludedCount": excluded_count,
+                "faultCount": len(faults),
+                "faults": faults,
+            }
+
         namespace = {
             "__name__": "__agentcv_algorithm__", "__file__": str(run_directory / "algorithm.py"),
             "np": np, "cv2": cv2, "Image": Image, "image": first, "images": workpiece_images,
@@ -1279,6 +1369,7 @@ def execute(request_path: Path, run_directory: Path, resident=None, *, request_d
             "step": lambda unit_id, name=None, **metadata: trace.unit("step", unit_id, name=name, **metadata),
             "skip_step": trace.skip, "run_step": trace.run,
             "invoke": trace.invoke, "found": found, "not_found": not_found,
+            "for_each_instance": for_each_instance,
             "save_layers": save_layers, "structuredLayers": structured_layers,
             "gray": gray, "image_records": workpiece_records, "input_file": input_file, "source": source,
             "parameters": request.get("parameters", {}), "params": request.get("parameters", {}),

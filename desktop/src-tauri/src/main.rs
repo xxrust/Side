@@ -72,6 +72,8 @@ mod ghostty_pty;
 mod issue_book;
 mod vm_export;
 mod session_bridge;
+mod factory_lid_pkg;
+mod factory_runtime;
 
 struct PiProcess {
     child: Child,
@@ -379,6 +381,11 @@ fn main() {
         if let Err(error) = vm_export::write_headless() { eprintln!("{error}"); std::process::exit(1); }
         return;
     }
+    if std::env::args().nth(1).as_deref() == Some("--factory-cli-verify") {
+        let target = std::env::args_os().nth(2).map(PathBuf::from).unwrap_or_else(|| PathBuf::from("."));
+        if let Err(error) = factory_runtime::run_cli_verify(&target) { eprintln!("{error}"); std::process::exit(1); }
+        return;
+    }
     if std::env::args().nth(1).as_deref()==Some("--cv-resident-headless") {if let Err(error)=cv_runtime::headless_service(){eprintln!("{error}");std::process::exit(1);}return;}
     let app = tauri::Builder::default()
         .manage(Session::default())
@@ -414,6 +421,20 @@ fn main() {
             };
             std::fs::create_dir_all(&runtime)?;
             std::env::set_var("AGENTCV_RUNTIME_ROOT", &runtime);
+            // Direct Factory Terminal boot: `--factory-terminal [--station <dir>]`
+            let args: Vec<String> = std::env::args().collect();
+            if let Some(pos) = args.iter().position(|a| a == "--station") {
+                if let Some(dir) = args.get(pos + 1) {
+                    std::env::set_var("AGENTCV_FACTORY_STATION_ROOT", dir);
+                }
+            }
+            if args.iter().any(|a| a == "--factory-terminal") {
+                if let Some(win) = app.get_webview_window("main") {
+                    let _ = win.set_title("AgentCV 2D 设备终端");
+                    let _ = win.maximize();
+                    let _ = win.eval("window.location.replace('runtime.html');");
+                }
+            }
             // Windows file associations and the versioned launcher supply the
             // document on the command line (there is no RunEvent::Opened).
             #[cfg(windows)]
@@ -513,7 +534,23 @@ fn main() {
             ghostty_pty::ghostty_open_target,
             ghostty_pty::ghostty_open_external,
             session_bridge::session_bridge_start,
-            session_bridge::session_bridge_respond
+            session_bridge::session_bridge_respond,
+            factory_runtime::factory_get_status,
+            factory_runtime::factory_set_state,
+            factory_runtime::factory_login,
+            factory_runtime::factory_logout,
+            factory_runtime::factory_set_user_pin,
+            factory_runtime::factory_set_lot,
+            factory_runtime::factory_set_save_mode,
+            factory_runtime::factory_update_storage_policy,
+            factory_runtime::factory_execute_cleanup,
+            factory_runtime::factory_ack_alarm,
+            factory_runtime::factory_reset_alarms,
+            factory_runtime::factory_manual_io_jog,
+            factory_runtime::factory_commit_overrides,
+            factory_runtime::factory_toggle_webvisu,
+            factory_runtime::factory_inspect_lid_pkg_native,
+            factory_runtime::factory_pick_and_inspect_lid_pkg
         ])
         .on_window_event(|window, event| {
             if matches!(event, tauri::WindowEvent::Destroyed) {

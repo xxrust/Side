@@ -18,6 +18,8 @@
 `coordinates` 例：`{frame:{kind:"input",slot:"image"},unit:"px"}`。
 固定模板用 `{kind:"reference",slot:"template"}`；某步产图用 `{kind:"artifact",nodeId:"segment",artifactId:"resized"}`。坐标系绑定到本次真实来源／产物，不填猜测的 image ID。单图 draft 使用 input slot `image`；多图使用具名 workpiece inputSlots/views。
 
+**单帧多工件基数声明（`execution.multiplicity`）**：一帧内含多个独立工件时，必须在方案 `execution.multiplicity` 显式声明 `mode`（`single` / `tray-grid` / `dynamic-multi`）且保持 `isolateInstanceFailures: true`。其中 `tray-grid` 必须声明 `rows` 与 `cols` 并区分 `EMPTY` 空穴；`dynamic-multi`（无槽位多目标/散料，覆盖显微镜一次性采图挑瑕疵、散料质检与引导抓取）禁止伪造 `rows/cols`，通过 `borderOrOverlapPolicy` 隔离压边/重叠/粘连等不可评估实例，`ordering`、`emitPose`、`conveyorTracking` 按具体任务按需声明。
+
 缩放／裁切图像拥有新坐标系。若轮廓需回原图，程序必须真正做反变换后输出原图坐标，不能只改 coordinates。平台检查引用、尺寸、资料格式与单位，不会证明变换数学正确；仍要叠图目检及回归。
 
 例如轮廓端口宣告：
