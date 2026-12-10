@@ -1,6 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createRequire} from 'node:module';
+import fs from 'node:fs';
+import path from 'node:path';
 import {ProjectionHost} from '../src/v2/projections.js';
 import {SessionStore, V2_MCP_TOOLS} from '../src/v2/session-store.js';
 import {VisionStage} from '../src/v2/vision-stage.js';
@@ -656,7 +658,7 @@ test('Module Info shows the active image results, toggles numbered source, and r
   assert.equal(l3.children.length, 0);
   key('ArrowLeft');
   key('ArrowLeft');
-  assert.deepEqual(visible(), [true, false, false]);
+  assert.deepEqual(visible(), [true, true, false]); // Parameters retain the same-run visual evidence.
   assert.match(l1.textContent, /环带完整.*struct limits.*score.*节点设计文档与交互图解/);
   key('ArrowRight');
   key('ArrowRight');
@@ -807,6 +809,43 @@ function graphDomFixture(t) {
   window.document.body.append(fixture.host.root);
   return {...fixture, window};
 }
+
+test('Studio L2 paints the circle for the selected real padC rerun target and clears it on image switch', {
+  skip: !process.env.AGENTCV_PADC_QA_PROJECT || !process.env.AGENTCV_PADC_QA_NATIVE,
+}, async t => {
+  const {store, host, key, openGraph, window} = graphDomFixture(t);
+  const project = JSON.parse(fs.readFileSync(path.join(process.env.AGENTCV_PADC_QA_PROJECT, 'manifest.agentcv.json'))).project;
+  const native = JSON.parse(fs.readFileSync(process.env.AGENTCV_PADC_QA_NATIVE));
+  const image = project.images[0];
+  Object.assign(store.project.data, {images: [image, {id: 'other', name: 'second.bmp'}], activeId: image.id,
+    purposeScheme: project.purposeScheme, algorithmRuns: native.runs});
+  let draw;
+  window.requestAnimationFrame = fn => { draw = fn; return 1; };
+  window.cancelAnimationFrame = () => {};
+  const bitmap = {};
+  t.mock.method(store, 'loadImageBitmap', async () => ({width: image.width, height: image.height, bitmap}));
+  const ctx = {clearRect() {}, setTransform() {}, translate() {}, scale() {}, beginPath() {}, stroke() {}, save() {},
+    restore() {}, setLineDash() {}, closePath() {}, drawImage: t.mock.fn(), arc: t.mock.fn(), moveTo: t.mock.fn(), lineTo: t.mock.fn()};
+  window.HTMLCanvasElement.prototype.getContext = () => ctx;
+  openGraph('glue');
+  key('Enter');
+  await new Promise(resolve => setImmediate(resolve));
+  const surface = host.body.querySelector('.v2-image-surface');
+  Object.defineProperties(surface, {clientWidth: {value: image.width}, clientHeight: {value: image.height}});
+  const button = text => [...host.body.querySelectorAll('button.v2-check-badge')].find(b => b.textContent.includes(text));
+  assert.ok(button('crystal-01 · padA · 75.44 μm · 面积计算轮廓 / 面积等效圆 / 像素半径 R'));
+  button('crystal-01 · padA').click();
+  draw();
+  assert.deepEqual(ctx.drawImage.mock.calls[0].arguments, [bitmap, 0, 0, image.width, image.height]);
+  const [x, y, radius] = ctx.arc.mock.calls.at(-1).arguments;
+  assert.deepEqual([x, y, Number(radius.toFixed(2))], [638.21, 1045.21, 37.72]);
+  assert.deepEqual(ctx.lineTo.mock.calls.at(-1).arguments, [x + 37.72, y]);
+  button('crystal-01 · padB').click();
+  draw();
+  assert.equal(ctx.arc.mock.calls.at(-1).arguments[0], 425.37);
+  store.selectImage('other');
+  assert.equal(button('crystal-01 · padA'), undefined);
+});
 
 function structGraphFixture(t, parameters, justification, ontology) {
   const {store, host, key} = graphDomFixture(t);

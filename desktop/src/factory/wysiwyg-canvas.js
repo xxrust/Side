@@ -10,6 +10,9 @@
  * - Auto-focus zoom to selected check / instance + reverse tap picking
  */
 
+import {resultGeometryPoints} from '../result-geometry.js';
+import {checkMeasurementEvidence, measurementDefinitionValid, measurementOverlays} from '../measurement-evidence.js';
+
 const STATE_COLOR = {
   PASS: '#34d399',
   OK: '#34d399',
@@ -26,9 +29,7 @@ const STATE_COLOR = {
 const SIDE_SHORT = {top: '上', bottom: '下', left: '左', right: '右'};
 
 function pointsOf(overlay) {
-  const pts = overlay?.geometry?.points || [];
-  return pts.map(p => (Array.isArray(p) ? {x: p[0], y: p[1]} : {x: p?.x, y: p?.y}))
-    .filter(p => Number.isFinite(p.x) && Number.isFinite(p.y));
+  return resultGeometryPoints(overlay?.geometry);
 }
 
 function boundsOf(points) {
@@ -70,6 +71,11 @@ export class WysiwygCanvas {
     this.selectedCheckId = null;
     this.selectedInstanceId = null;
     this.focusOnly = false;
+    this.baselineOverlays = null;
+    this.thresholdPreview = null; // {threshold: number, label: string, enabled: boolean} | null
+    this.overrideImageUrl = null;
+    this.overrideImage = null;
+    this._grayCache = null;
 
     this.image = null;
     this.imageUrl = null;
@@ -83,22 +89,52 @@ export class WysiwygCanvas {
     }
   }
 
-  setData({sample, evaluation, selectedWorkpieceId = null, selectedCheckId = null, selectedInstanceId = null, autoFocus = false}) {
+  setData({
+    sample,
+    evaluation,
+    selectedWorkpieceId = null,
+    selectedCheckId = null,
+    selectedInstanceId = null,
+    baselineOverlays = null,
+    thresholdPreview = null,
+    overrideImageUrl = null,
+    autoFocus = false,
+  }) {
     const sampleChanged = this.sample?.id !== sample?.id || this.imageUrl !== sample?.imageUrl;
+    const overrideChanged = this.overrideImageUrl !== (overrideImageUrl || null);
     this.sample = sample || null;
     this.evaluation = evaluation || null;
     this.selectedWorkpieceId = selectedWorkpieceId;
     this.selectedCheckId = selectedCheckId;
     this.selectedInstanceId = selectedInstanceId;
+    this.baselineOverlays = Array.isArray(baselineOverlays) && baselineOverlays.length ? baselineOverlays : null;
+    this.thresholdPreview = thresholdPreview || null;
+    this.overrideImageUrl = overrideImageUrl || null;
+
+    if (overrideChanged) {
+      this.overrideImage = null;
+      if (this.overrideImageUrl && typeof Image === 'function') {
+        const oimg = new Image();
+        const targetUrl = this.overrideImageUrl;
+        oimg.onload = () => {
+          if (this.overrideImageUrl !== targetUrl) return;
+          this.overrideImage = oimg;
+          this.render();
+        };
+        oimg.src = targetUrl;
+      }
+    }
 
     if (sampleChanged) {
       this.imageUrl = sample?.imageUrl || null;
       this.image = null;
+      this._grayCache = null;
       if (this.imageUrl && typeof Image === 'function') {
         const img = new Image();
         img.onload = () => {
           if (this.imageUrl !== sample?.imageUrl) return;
           this.image = img;
+          this._grayCache = null;
           this.fit();
         };
         img.src = this.imageUrl;
@@ -164,6 +200,10 @@ export class WysiwygCanvas {
     const wpRes = workpieceId ? this.evaluation?.workpieceResults?.find(w => w.instanceId === workpieceId) : null;
     const res = (wpRes?.checkResults || this.evaluation?.checkResults || []).find(r => r.checkId === checkId);
     const inst = instanceId ? res?.instances?.find(i => i.instanceId === instanceId) : null;
+    if (this.mode === 'setup' && res && measurementDefinitionValid(res.check)) {
+      const evidence = checkMeasurementEvidence(this.sample, res.check, inst || res.worstInstance);
+      return evidence ? measurementOverlays(evidence) : [];
+    }
     if (inst) {
       const exact = pool.filter(o =>
         o.id === inst.overlayId || o.id === inst.datumOverlayId
@@ -289,6 +329,116 @@ export class WysiwygCanvas {
     }
   }
 
+  _ensureGrayCache() {
+    if (!this.image || !this.image.naturalWidth || !this.image.naturalHeight) return null;
+    if (this._grayCache && this._grayCache.imageUrl === this.imageUrl) return this._grayCache;
+    if (typeof document === 'undefined') return null;
+    const nw = this.image.naturalWidth;
+    const nh = this.image.naturalHeight;
+    const scale = Math.min(1, 1024 / Math.max(nw, nh));
+    const cw = Math.max(1, Math.round(nw * scale));
+    const ch = Math.max(1, Math.round(nh * scale));
+    const srcCanvas = document.createElement('canvas');
+    srcCanvas.width = cw;
+    srcCanvas.height = ch;
+    const srcCtx = srcCanvas.getContext?.('2d', {willReadFrequently: true});
+    if (!srcCtx) return null;
+    try {
+      srcCtx.drawImage(this.image, 0, 0, cw, ch);
+      const rgba = srcCtx.getImageData(0, 0, cw, ch).data;
+      const gray = new Uint8Array(cw * ch);
+      for (let i = 0, p = 0; i < gray.length; i++, p += 4) {
+        // Rec.601 luminance matching OpenCV cv2.cvtColor(..., COLOR_BGR2GRAY)
+        gray[i] = (rgba[p] * 77 + rgba[p + 1] * 150 + rgba[p + 2] * 29) >> 8;
+      }
+      const maskCanvas = document.createElement('canvas');
+      maskCanvas.width = cw;
+      maskCanvas.height = ch;
+      const maskCtx = maskCanvas.getContext?.('2d');
+      if (!maskCtx) return null;
+      const imgData = maskCtx.createImageData(cw, ch);
+      this._grayCache = {imageUrl: this.imageUrl, w: cw, h: ch, gray, maskCanvas, maskCtx, imgData, lastThreshold: null};
+      return this._grayCache;
+    } catch {
+      return null;
+    }
+  }
+
+  _drawThresholdMask(ctx, origin, sw, sh, iw, ih, isMultiWp) {
+    if (this.mode !== 'setup' || !this.thresholdPreview?.enabled) return;
+    const thr = Number(this.thresholdPreview.threshold);
+    if (!Number.isFinite(thr)) return;
+    const cache = this._ensureGrayCache();
+    if (!cache) return;
+    if (cache.lastThreshold !== thr) {
+      const {w, h, gray, imgData, maskCtx} = cache;
+      const out = imgData.data;
+      for (let y = 0; y < h; y++) {
+        const row = y * w;
+        for (let x = 0; x < w; x++) {
+          const idx = row + x;
+          const p = idx * 4;
+          if (gray[idx] > thr) {
+            const isEdge = x === 0 || y === 0 || x === w - 1 || y === h - 1
+              || gray[idx - 1] <= thr || gray[idx + 1] <= thr
+              || gray[idx - w] <= thr || gray[idx + w] <= thr;
+            if (isEdge) {
+              out[p] = 125; out[p + 1] = 211; out[p + 2] = 252; out[p + 3] = 235;
+            } else {
+              out[p] = 56; out[p + 1] = 189; out[p + 2] = 248; out[p + 3] = 74;
+            }
+          } else {
+            out[p + 3] = 0;
+          }
+        }
+      }
+      maskCtx.putImageData(imgData, 0, 0);
+      cache.lastThreshold = thr;
+    }
+
+    ctx.save();
+    // Scope the pixel mask to the designated Template Workpiece ROI (plus generous padding) on multi-workpiece frames
+    if (isMultiWp && this.selectedWorkpieceId) {
+      const refPool = this.baselineOverlays || this.sample?.overlays || [];
+      const wpPts = refPool
+        .filter(o => (o.workpieceId || o.instanceId) === this.selectedWorkpieceId && o.role !== 'support')
+        .flatMap(pointsOf);
+      const box = boundsOf(wpPts);
+      if (box) {
+        const pad = Math.max(64, Math.max(box.w, box.h) * 0.25);
+        const tl = this._toScreen({x: Math.max(0, box.minX - pad), y: Math.max(0, box.minY - pad)});
+        const br = this._toScreen({x: Math.min(iw, box.maxX + pad), y: Math.min(ih, box.maxY + pad)});
+        ctx.beginPath();
+        ctx.rect(tl.x, tl.y, br.x - tl.x, br.y - tl.y);
+        ctx.clip();
+      }
+    }
+    ctx.imageSmoothingEnabled = false;
+    ctx.drawImage(cache.maskCanvas, origin.x, origin.y, sw, sh);
+    ctx.restore();
+  }
+
+  _drawBaselineGhosts(ctx, isMultiWp) {
+    if (this.mode !== 'setup' || !this.baselineOverlays?.length) return;
+    ctx.save();
+    ctx.strokeStyle = 'rgba(250, 204, 21, 0.48)';
+    ctx.lineWidth = 1.3;
+    ctx.setLineDash([4, 4]);
+    for (const ov of this.baselineOverlays) {
+      if (ov.role === 'support') continue;
+      if (isMultiWp && this.selectedWorkpieceId && (ov.workpieceId || ov.instanceId) !== this.selectedWorkpieceId) continue;
+      const pts = pointsOf(ov);
+      if (pts.length < 2) continue;
+      const sPts = pts.map(p => this._toScreen(p));
+      ctx.beginPath();
+      ctx.moveTo(sPts[0].x, sPts[0].y);
+      for (let i = 1; i < sPts.length; i++) ctx.lineTo(sPts[i].x, sPts[i].y);
+      if ((ov.closed || ov.type === 'roi') && sPts.length > 2) ctx.closePath();
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+
   render() {
     const ctx = this.canvas.getContext?.('2d');
     if (!ctx) return;
@@ -299,7 +449,15 @@ export class WysiwygCanvas {
       this.canvas.height = Math.round(h * dpr);
     }
     ctx.save();
-    ctx.scale(dpr, dpr);
+    try {
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      this._paintFrame(ctx, w, h);
+    } finally {
+      ctx.restore();
+    }
+  }
+
+  _paintFrame(ctx, w, h) {
     ctx.fillStyle = '#07090d';
     ctx.fillRect(0, 0, w, h);
 
@@ -308,19 +466,19 @@ export class WysiwygCanvas {
       ctx.font = '14px -apple-system, PingFang SC, sans-serif';
       ctx.textAlign = 'center';
       ctx.fillText('请导入配方包或选择样图', w / 2, h / 2);
-      ctx.restore();
       return;
     }
 
     const iw = this.image?.naturalWidth || this.sample.width || 1280;
     const ih = this.image?.naturalHeight || this.sample.height || 1024;
 
-    // 1. Draw base image strictly matching overlay pixel coordinate space
+    // 1. Draw base image (or live operator raster preview when toggled) strictly matching overlay pixel space
     const origin = this._toScreen({x: 0, y: 0});
     const sw = iw * this.camera.scale;
     const sh = ih * this.camera.scale;
-    if (this.image) {
-      ctx.drawImage(this.image, origin.x, origin.y, sw, sh);
+    const displayImg = this.overrideImage || this.image;
+    if (displayImg) {
+      ctx.drawImage(displayImg, origin.x, origin.y, sw, sh);
     } else {
       ctx.fillStyle = '#0e131b';
       ctx.fillRect(origin.x, origin.y, sw, sh);
@@ -337,6 +495,36 @@ export class WysiwygCanvas {
     const hasSelection = Boolean(this.selectedCheckId || this.selectedWorkpieceId);
     const gateFailed = (this.evaluation?.checkResults || []).some(r => r.check.kind === 'gate' && r.status !== 'PASS');
     const selectedRes = this.selectedCheckId ? resByCheck.get(this.selectedCheckId) : null;
+
+    // 2B. Real-pixel grayscale threshold preview mask (60fps while tuning gray-threshold params)
+    //     + Amber dashed baseline contour ghost when live recompute moved geometry!
+    this._drawThresholdMask(ctx, origin, sw, sh, iw, ih, isMultiWp);
+    this._drawBaselineGhosts(ctx, isMultiWp);
+
+    if (this.mode === 'setup' && selectedRes && measurementDefinitionValid(selectedRes.check)) {
+      const target = selectedRes.instances.find(i => i.instanceId === this.selectedInstanceId) || selectedRes.worstInstance;
+      const evidence = checkMeasurementEvidence(this.sample, selectedRes.check, target);
+      if (!evidence) return;
+      for (const item of measurementOverlays(evidence)) {
+        ctx.save();
+        ctx.strokeStyle = item.role === 'source' ? '#f59e0b' : STATE_COLOR[target.status] || '#38bdf8';
+        ctx.lineWidth = 2;
+        if (item.role === 'source') ctx.setLineDash([5, 4]);
+        ctx.beginPath();
+        if (item.type === 'circle') {
+          const center = this._toScreen(item.geometry.center);
+          ctx.arc(center.x, center.y, item.geometry.radius * this.camera.scale, 0, Math.PI * 2);
+        } else {
+          const [first, ...rest] = item.points.map(p => this._toScreen(p));
+          ctx.moveTo(first.x, first.y);
+          for (const p of rest) ctx.lineTo(p.x, p.y);
+          if (item.closed) ctx.closePath();
+        }
+        ctx.stroke();
+        ctx.restore();
+      }
+      return;
+    }
 
     // 3. Draw anchored overlays
     const badges = [];
@@ -381,6 +569,27 @@ export class WysiwygCanvas {
       const active = matchesWp && isSelectedCheck && isSelectedInst;
       if (this.focusOnly && hasSelection && !active) continue;
 
+      // In Setup single-template mode on multi-workpiece frames: keep non-template workpieces
+      // as quiet faint outer contours only (so the engineer can tap another workpiece to switch template,
+      // while all measurements/bands/badges focus cleanly on the ONE designated template workpiece!).
+      if (this.mode === 'setup' && isMultiWp && this.selectedWorkpieceId && !matchesWp) {
+        const isOuterFrame = ov.type === 'roi' || ov.id.endsWith('_rim') || ov.checkId?.startsWith('gate_');
+        if (!isOuterFrame) continue;
+        const sPts = pts.map(p => this._toScreen(p));
+        ctx.save();
+        ctx.globalAlpha = 0.22;
+        ctx.strokeStyle = STATE_COLOR[ovWp?.outcome || 'MONITOR'] || '#64748b';
+        ctx.lineWidth = 1.2;
+        ctx.setLineDash([5, 4]);
+        ctx.beginPath();
+        ctx.moveTo(sPts[0].x, sPts[0].y);
+        for (let i = 1; i < sPts.length; i++) ctx.lineTo(sPts[i].x, sPts[i].y);
+        if ((ov.closed || ov.type === 'roi') && sPts.length > 2) ctx.closePath();
+        ctx.stroke();
+        ctx.restore();
+        continue;
+      }
+
       // Monitor mode stays clean for walk-by legibility: skip noisy support dots & fine datum clutter
       if (this.mode === 'monitor') {
         if (ov.role === 'support') continue;
@@ -404,7 +613,7 @@ export class WysiwygCanvas {
 
       const color = STATE_COLOR[itemStatus] || '#38bdf8';
       const alpha = hasSelection
-        ? (active ? 1 : 0.18)
+        ? (active ? 1 : (matchesWp ? 0.52 : 0.18))
         : (ov.role === 'datum' ? 0.58 : itemStatus === 'NG' || itemStatus === 'NOT_FOUND' ? 1 : 0.8);
 
       // Special: NOT_FOUND -> draw orange dashed Search ROI around its bounding area!
@@ -676,8 +885,6 @@ export class WysiwygCanvas {
         this._paintPill(ctx, b.text, b.x, b.y, b.color);
       }
     }
-
-    ctx.restore();
   }
 
   _paintPill(ctx, text, x, y, color) {

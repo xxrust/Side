@@ -12,6 +12,7 @@ import {confusionModel} from './sample-matrix.js';
 import {showVmExport, vmExportMenu} from './vm-export-dialog.js';
 import {structuredOverlay} from './structured-overlay.js';
 import {inspectionImage} from './inspection-image.js';
+import {measurementOverlays, runMeasurementEvidence} from '../measurement-evidence.js';
 import {layoutFlowchart, mountFlowchart} from './tui-flowchart.js';
 import {renderOntologyExplorer, buildOntologyExportHtml} from './ontology-explorer.js';
 
@@ -325,8 +326,8 @@ function extractRunMetrics(run) {
 }
 
 // Draw only endpoints recorded in the active image's original-pixel coordinate system.
-function recordedLines(image, run) {
-  if (!image || !run) return null;
+function recordedLines(image, run, measurement) {
+  if (!image || !run || run.status === 'FAILED' || run.execution?.status === 'FAULT' || run.result?.valid === false) return null;
   const result = run.result || {};
   const lines = [];
   const addLine = line => {
@@ -342,9 +343,16 @@ function recordedLines(image, run) {
     if (output.selection?.reason) reasons.push(output.selection.reason);
   }
   const layers = run.structuredLayers?.filter(layer => layer.imageId === image.id);
-  const overlay = layers?.length ? structuredOverlay({structuredLayers: layers}) : null;
+  const overlay = measurement ? measuredResultOverlay(measurement) : layers?.length ? structuredOverlay({structuredLayers: layers}) : null;
   if (!lines.length && !overlay) return null;
   return {lines, overlay, caption: reasons.join(' · ') || (overlay ? '原图与本次量测轮廓' : '本次记录的选线')};
+}
+
+function measuredResultOverlay(measurement) {
+  return {kind: 'structured', items: measurementOverlays(measurement).map(item => ({
+    ...item, measurementRole: item.role, dashed: item.role === 'source',
+    color: item.role === 'source' ? '#f59e0b' : '#38bdf8', lineWidth: 2,
+  }))};
 }
 
 async function artifactPixels(artifact, reference, run) {
@@ -454,6 +462,21 @@ export class ProjectionHost {
     });
     this.store.addEventListener('ontology-changed', () => {
       if (this.view === 'ontology') this.render();
+    });
+    this.store.addEventListener('run-node-progress', event => {
+      if (!this.root.hidden && this.view === 'graph' && this.graphInspectorNodeId) { this.render(); return; }
+      if (this.root.hidden || this.view !== 'graph' || this.graphInspectorNodeId || !this.flowchart?.updateLiveState) return;
+      const live = event.detail?.live;
+      if (!live) return;
+      this.flowchart.updateLiveState(live);
+      if (this._graphBaseTitle) {
+        const runningTag = live.currentNodeId
+          ? `● 运行中: ${live.currentNodeId}`
+          : live.phase === 'classifying'
+            ? '● 分类判定中…'
+            : '● 执行中…';
+        this.titleEl.textContent = `${this._graphBaseTitle} · ${runningTag}`;
+      }
     });
     this.store.addEventListener('run-completed', () => this.render());
     this.store.addEventListener('saved', () => { if (this.view === 'history') this.render(); });
@@ -603,7 +626,8 @@ export class ProjectionHost {
     const count = execution ? `${execution.processed}/${execution.total}` : `${status.execution.completedNodeCount}/${status.execution.nodeCount}`;
     const faults = execution?.counts?.execution?.FAULT ?? Number(['FAULT', 'FAILED', 'TIMEOUT'].includes(status.execution.status));
     const title = scheme?.presentation?.title || scheme?.title || this.store.projectTitle;
-    this.titleEl.textContent = `GRAPH · ${title || '—'} · fp:${fp?.slice(0, 12) || '—'} · ${count} · ${faults} FAULT`;
+    this._graphBaseTitle = `GRAPH · ${title || '—'} · fp:${fp?.slice(0, 12) || '—'} · ${count} · ${faults} FAULT`;
+    this.titleEl.textContent = this._graphBaseTitle;
     this.flowchart = null;
     const {nodes, edges, executionId, unitId} = graphData(project);
     const declared = new Map((scheme?.operatorGraph?.nodes || []).map(node => [node.id, node]));
@@ -802,7 +826,8 @@ export class ProjectionHost {
       }
       this.measurementImage?.dispose();
       this.measurementImage = null;
-      const evidence = recordedLines(image, run);
+      const measurements = runMeasurementEvidence(image, run);
+      const evidence = recordedLines(image, run, measurements[0]);
       let artifact = step?.preferredArtifact;
       let reference;
       if (!artifact && run?.artifacts?.length) {
@@ -817,14 +842,30 @@ export class ProjectionHost {
       const missingRaster = !artifact && run?.artifacts?.some(a => a.type === 'image');
       if (missingRaster) {
         l2.append(this._missingRender(image, id));
-      } else if (evidence || artifact) {
+      }
+      if ((!missingRaster && (evidence || artifact)) || measurements.length) {
         this.measurementImage = inspectionImage({
           store: this.store, image, artifact, ...evidence,
           caption: evidence?.caption || image?.name,
           artifactURL: () => artifactPixels(artifact, reference, run),
         });
         l2.append(this.measurementImage.figure);
-        this.measurementImage.setVisible(this.graphInspectorPage === 1);
+        this.measurementImage.setVisible(this.graphInspectorPage !== 2);
+      }
+      if (measurements.length) {
+        const targets = el('div', 'v2-node-checks');
+        for (const [index, measurement] of measurements.entries()) {
+          const shapes = measurementOverlays(measurement).map(item => item.label).join(' / ');
+          const button = el('button', 'v2-check-badge', `${measurement.label || measurement.targetId} · ${measurement.value} ${measurement.unit} · ${shapes}`);
+          button.type = 'button';
+          button.setAttribute('aria-pressed', String(index === 0));
+          button.onclick = () => {
+            for (const control of targets.children) control.setAttribute('aria-pressed', String(control === button));
+            this.measurementImage?.setOverlay(measuredResultOverlay(measurement));
+          };
+          targets.append(button);
+        }
+        l2.append(targets);
       }
       if (checks.length) {
         const badges = el('div', 'v2-node-checks');
@@ -841,6 +882,14 @@ export class ProjectionHost {
         l2.append(badges);
       }
       if (metrics.length) l2.append(moduleValues(metrics));
+      if (run) {
+        l2.append(el('div', 'v2-tui-muted', `样本 ${image?.id || '—'} · 步骤 ${id} · 运行 ${run.runId || '未记录 ID'}`));
+        const raw = el('details', 'v2-step-result');
+        const scopedResult = result && Array.isArray(result.measurementOutputs)
+          ? {...result, measurementOutputs: result.measurementOutputs.filter(output => output.imageId === image?.id)} : result;
+        raw.append(el('summary', '', '本步骤真实输出'), el('pre', '', JSON.stringify(scopedResult ?? null, null, 2)));
+        l2.append(raw);
+      }
       const selected = result?.selectedCandidate ?? result?.selectedLine ?? result?.selectedCandidateId;
       if (selected != null) {
         const entries = Array.isArray(result.candidateSummary) ? result.candidateSummary : [];
@@ -905,11 +954,11 @@ export class ProjectionHost {
       if (index === 2 && !l3.children.length) loadSource();
       tabs.forEach((tab, i) => {
         const selected = index === i;
-        pages[i].hidden = !selected;
+        pages[i].hidden = !selected && !(index === 0 && i === 1);
         tab.setAttribute('aria-selected', String(selected));
         tab.tabIndex = selected ? 0 : -1;
       });
-      this.measurementImage?.setVisible(index === 1);
+      this.measurementImage?.setVisible(index === 0 || index === 1);
       this.showDocumentationFigures?.(index === 0);
       if (focus) {
         this.body.scrollTop = 0;

@@ -73,6 +73,39 @@ export function compileWorkpiecePlan(scheme){
   if(/\b(?:left|middle|right)_[a-zA-Z0-9]+/.test(codeBlob)||/['"]left['"]\s*,\s*['"]middle['"]\s*,\s*['"]right['"]/.test(codeBlob)){
    warnings.push({code:'SAMPLE_OVERFIT_POSITIONAL_KEYS',path:p,message:`节点 ${n.id} 使用了写死方位键（left/middle/right）组织多个工件，换图出现 1 颗或 10+ 颗时会失效。`,hint:'请使用一等字段 instanceId（以及可选 slot / instanceCondition / pose）表达独立工件实例。',level:'warning'});
   }
+  if(Array.isArray(n.fieldTunables)){
+   for(const [ti,spec]of n.fieldTunables.entries()){
+    if(spec?.nodeId&&spec.nodeId!==n.id)add('FIELD_TUNABLE_CROSS_NODE',`${p}.fieldTunables.${ti}`,`节点 ${n.id} 的 fieldTunables 不可声明归属其他节点 (${spec.nodeId}) 的参数。`);
+    if(typeof spec?.paramPath==='string'&&spec.paramPath.includes('.')&&spec.paramPath.split('.')[0]!==n.id)add('FIELD_TUNABLE_CROSS_NODE',`${p}.fieldTunables.${ti}`,`节点 ${n.id} 的 fieldTunables 路径 ${spec.paramPath} 必须以 ${n.id}. 开头，禁止跨节点混挂参数。`);
+   }
+  }
+ }
+ // Scheme-level visual observability lint: any node exposing tunable parameters MUST produce
+ // visual evidence (its own image/layers output or a downstream node emitting structured layers/image)
+ // so adjusting that parameter in Factory Setup ALWAYS produces visible feedback on the image.
+ const collectNumericKeys=(obj,acc=[])=>{if(!obj||typeof obj!=='object'||Array.isArray(obj))return acc;for(const [k,v]of Object.entries(obj)){if(typeof v==='number'&&Number.isFinite(v))acc.push(k);else if(v&&typeof v==='object'&&!Array.isArray(v))collectNumericKeys(v,acc);}return acc;};
+ const nodeHasVisualOutput=node=>{
+  const outs=Array.isArray(node?.expected_outputs)?node.expected_outputs:[];
+  if(outs.some(o=>o?.type==='image'))return true;
+  if(typeof node?.code==='string'&&/\bsave_layers\s*\(|\bsave_image\s*\(/.test(node.code))return true;
+  if(node?.nativePlan?.backend==='rust-native')return true;
+  return false;
+ };
+ const downstreamReachable=startId=>{
+  const seen=new Set([startId]),queue=[startId];
+  while(queue.length){const cur=queue.shift();for(const e of edges){if(e?.from===cur&&!seen.has(e.to)){seen.add(e.to);queue.push(e.to);}}}
+  return seen;
+ };
+ for(const [i,n]of nodes.entries()){
+  const p=`operatorGraph.nodes.${i}`;
+  const hasTunable=(Array.isArray(n.fieldTunables)&&n.fieldTunables.length>0)
+   ||collectNumericKeys(n.parameters).some(k=>/(rim_gray_level|glue_edge_gradient|min_ridge_contrast|minRingBrightFrac|minSideBrightFrac|minRingContrastDelta|contrastOffset|pixelTolerancePx|seedLevel|minAreaPx|gray|thresh|level|bright|contrast|ridge|grad|gradient|tolerance)/i.test(k));
+  if(!hasTunable)continue;
+  const reach=downstreamReachable(n.id);
+  const anyVisual=[...reach].some(rid=>nodeHasVisualOutput(byId.get(rid)));
+  if(!anyVisual){
+   warnings.push({code:'TUNABLE_NODE_NO_VISUAL_OUTPUT',path:`${p}.expected_outputs`,message:`节点 ${n.id} 开放了现场可调参数，但本节点及其下游均未输出图像或结构化矢量叠层（save_layers / save_image）；用户调参时无法在图中看到实际变化。`,hint:'请在本节点或下游节点输出对应检测特征的 save_layers（带 checkId/instanceId）或 save_image 结果图。',level:'warning'});
+  }
  }
  if(multiplicityMode!=='single'&&nodes.length>1&&!nodes.some(n=>n.forEach||n.executionScope==='per-instance')){
   warnings.push({code:'MULTIPLICITY_PREFER_FOREACH',path:'operatorGraph.nodes',message:'多工件方案建议采用三段式图级循环（frame 定位 → per-instance ForEach 逐件循环 → frame-reduce 汇总），以获得宿主级单件异常隔离、避免重复转正与单件算子复用。',hint:'为逐件节点宣告 executionScope="per-instance" 与 forEach:{fromSlot, itemsPath}，并在 Python 中使用 for_each_instance(...)。',level:'warning'});

@@ -24,12 +24,17 @@ import {
   ONTOLOGY_PATCH_SCHEMA,
   ONTOLOGY_SCHEMA_HINT,
 } from './ontology-patch.js';
-import {adaptNativePipelineResponse, runDatasetScheme, runPurposeScheme} from '../algorithm-workspace.js';
+import {adaptNativePipelineResponse, algorithmExecutionContext, beginCompiledSession, runAlgorithm, runDatasetScheme, runPurposeScheme} from '../algorithm-workspace.js';
+import {validateProjectScheme} from '../scheme-validation.js';
+import {schemeFingerprint} from '../purpose-compiler.js';
+import {runNativeWorkpieceSession} from '../native-workpiece-session.js';
+import {scheduleWorkpieceNodes} from '../workpiece-node-scheduler.js';
+import {applyParamOverridesToScheme, computeParamOverridesKey} from '../factory/evaluation-engine.js';
 import {isWorkpiecePlan} from '../workpiece-plan.js';
 import {createInspectionRecords} from '../inspection-records.js';
 import {addProjectResource, installProjectResources} from '../project-resources.js';
 import {DEFAULT_BATCH_ARTIFACT_RETENTION} from '../artifact-retention.js';
-import {workpieceArtifactPixel} from '../workpiece-live-state.js';
+import {activeWorkpieceExecution, workpieceArtifactPixel} from '../workpiece-live-state.js';
 import {purposeNodeTitle} from '../purpose-node-presentation.js';
 import {extractVectorOverlay} from '../node-output-model.js';
 import {createNativeSessionExecutor} from '../native-session-bridge.js';
@@ -92,7 +97,7 @@ const runMatchesImage = (run, imageId) => run.workpieceUnit?.imageIds?.includes(
   run.sourceBinding?.imageId === imageId || run.imageId === imageId;
 const unitMatchesImage = (unit, imageId) => unit.imageIds?.includes(imageId) || unit.imageId === imageId;
 const categoryOf = record => record.result || record.classification || record;
-const nodeWithNoRun = state => ['SKIPPED', 'PENDING', 'DECLARED'].includes(state?.status);
+const nodeWithNoRun = state => ['RUNNING', 'SKIPPED', 'PENDING', 'DECLARED'].includes(state?.status);
 const regressionOf = record => record.regression?.status || record.regressionStatus ||
   (typeof record.regression === 'string' ? record.regression : null);
 function legacyVerdictRecord(acceptance, imageId) {
@@ -1184,9 +1189,12 @@ export class SessionStore extends EventTarget {
     if (nodeId == null) return null;
     const live = this.liveWorkpieceResults.get(imageId);
     const saved = this._savedImageUnit(imageId);
-    const record = live?.record || (this.archivedStep?.imageId === imageId && this.archivedStep.unit === saved ? this.archivedStep.record : saved);
+    const active = this.busy ? activeWorkpieceExecution(this.project) : null;
+    const record = (active?.imageIds?.includes(imageId) ? active : null) || live?.record ||
+      (this.archivedStep?.imageId === imageId && this.archivedStep.unit === saved ? this.archivedStep.record : saved);
     const nodeState = record?.nodeStates?.find(item => item.nodeId === nodeId);
-    const run = nodeWithNoRun(nodeState) ? null : this._imageRuns(imageId).flat().find(item => item.schemeNodeId === nodeId);
+    const run = nodeWithNoRun(nodeState) ? null : this._imageRuns(imageId).flat().find(item =>
+      item.schemeNodeId === nodeId && (!record?.runIds || record.runIds.includes(item.runId)));
     if (!run && !nodeState) return null;
     const artifacts = [];
     const metadataOnlyArtifactNames = [];
@@ -1431,6 +1439,194 @@ export class SessionStore extends EventTarget {
       projectPath: this.projectPath || null,
       imageResolver: img => urls.get(img?.id) || img?.dataURL || img?.dataUrl || null,
     });
+  }
+
+  /**
+   * Non-destructively execute the real operator pipeline on a single image with
+   * temporary `paramOverrides` for Factory HMI Setup WYSIWYG live preview.
+   * Never mutates `this.project.data`, `purposeScheme`, or `algorithmRuns`.
+   */
+  async previewFactoryParams({sampleId, paramOverrides = {}, signal = null} = {}) {
+    if (!isTauri()) {
+      return {ok: false, mode: 'static', reason: '浏览器预览态无本地算法后端'};
+    }
+    const project = this.project;
+    const epoch = project?.epoch;
+    const baseScheme = project?.purposeScheme;
+    if (!baseScheme?.operatorGraph?.nodes?.length) {
+      return {ok: false, mode: 'static', reason: '当前项目无已编译算子图'};
+    }
+    const imgs = project.data?.images || [];
+    const img = imgs.find(i => i.id === sampleId) || this.activeImage() || imgs[0];
+    if (!img) {
+      return {ok: false, mode: 'static', reason: '找不到对应原图'};
+    }
+
+    const started = performance.now();
+    const previewScheme = applyParamOverridesToScheme(baseScheme, paramOverrides);
+    const previewProject = Object.create(project);
+    previewProject.data = {
+      ...project.data,
+      purposeScheme: previewScheme,
+      algorithmRuns: [],
+      datasetExecutions: [],
+    };
+
+    const compilation = validateProjectScheme(previewProject, previewScheme, {mode: 'scheme', sampleEvaluation: true});
+    if (!compilation.ok) {
+      return {ok: false, mode: 'error', reason: compilation.errors?.[0]?.message || '临时参数方案校验未通过'};
+    }
+
+    await installProjectResources(project, invoke);
+    if (signal?.aborted || this.project !== project || project.epoch !== epoch) {
+      return {ok: false, aborted: true};
+    }
+
+    const referenceInputs = previewScheme.execution?.referenceInputs || {};
+    const referenceIds = [...new Set(Object.values(referenceInputs))];
+    const inputIds = [...new Set([img.id, ...referenceIds])];
+    if (project.ensureImagePixels) {
+      for (const id of inputIds) await project.ensureImagePixels(id);
+    }
+    if (signal?.aborted || this.project !== project || project.epoch !== epoch) {
+      return {ok: false, aborted: true};
+    }
+
+    const byNode = new Map(previewScheme.operatorGraph.nodes.map(n => [n.id, n]));
+    const orderedNodes = compilation.order.map(id => byNode.get(id)).filter(Boolean);
+    const basis = schemeFingerprint(previewScheme);
+    const unit = {id: img.id, imageIds: [img.id]};
+    const cloneObj = v => (v === undefined ? undefined : JSON.parse(JSON.stringify(v)));
+    const argsForNode = (node, upstream = {}) => {
+      const context = algorithmExecutionContext(previewProject, {imageIds: inputIds});
+      return {
+        mode: 'scheme',
+        scheme_node_id: node.id,
+        title: node.title || node.id,
+        code: node.code,
+        ...(node.language ? {language: node.language} : {}),
+        parameters_json: JSON.stringify(node.parameters || {}),
+        source: context.source,
+        image_ids: inputIds,
+        referenceInputs,
+        upstream,
+        documentation: node.documentation,
+        justification: {
+          ...cloneObj(node.justification),
+          meta: {...cloneObj(node.justification?.meta), sourceFingerprint: context.sourceFingerprint},
+        },
+        expected_outputs: node.expected_outputs,
+        fileBackedInputs: true,
+        procedureValueCapture: 'essential',
+        artifactMode: 'inline',
+        workpieceUnit: {id: unit.id, imageIds: [img.id], views: null},
+      };
+    };
+
+    const releaseSession = beginCompiledSession(previewProject, compilation);
+    let runs = [];
+    let nodeStates = [];
+    let decision = null;
+    try {
+      if (isWorkpiecePlan(previewScheme)) {
+        const executeSession = createNativeSessionExecutor({
+          invoke,
+          Channel,
+          project: previewProject,
+          deferProcedureTrace: true,
+        });
+        const native = await runNativeWorkpieceSession(previewProject, {
+          nodes: orderedNodes,
+          scheme: previewScheme,
+          unit,
+          executionId: `factory-preview-${Date.now()}`,
+          fingerprint: basis,
+          argsForNode,
+          executeSession,
+          signal,
+          isCurrent: () => !signal?.aborted && this.project === project && project.epoch === epoch,
+        });
+        runs = native.runs || [];
+        nodeStates = native.nodeStates || [];
+        decision = native.decision || null;
+      } else {
+        const execute = async request => {
+          if (request.nativePipeline) {
+            const {image: [nativeImg], plan} = request.nativePipeline;
+            const response = await invoke('execute_native_pipeline', {
+              request: {
+                image: nativeImg,
+                plan,
+                planFingerprint: request.runtimePlan?.fingerprint || 'native-plan',
+                pixelFingerprint: nativeImg.sourceSha256,
+                inputIdentity: request.sourceBinding?.images?.[0] || {imageId: nativeImg.id},
+              },
+            });
+            return adaptNativePipelineResponse(response, request);
+          }
+          return invoke('execute_cv_algorithm', {request});
+        };
+        const runMap = new Map();
+        await scheduleWorkpieceNodes({
+          nodes: orderedNodes,
+          graph: previewScheme.operatorGraph,
+          nodeStates,
+          runMap,
+          runs,
+          cancelled: () => Boolean(signal?.aborted),
+          recordNodeState: s => nodeStates.push(s),
+          execute: async (node, upstream) => runAlgorithm(previewProject, argsForNode(node, upstream), req => execute(req)),
+        });
+      }
+    } finally {
+      releaseSession();
+    }
+
+    if (signal?.aborted || this.project !== project || project.epoch !== epoch) {
+      return {ok: false, aborted: true};
+    }
+
+    const previewBundle = compileFactoryBundle({
+      data: {
+        ...project.data,
+        purposeScheme: previewScheme,
+        images: [img],
+        algorithmRuns: runs,
+        datasetExecutions: [{
+          id: 'factory-preview',
+          units: [{
+            unitId: unit.id,
+            imageIds: [img.id],
+            runIds: runs.map(r => r.runId),
+            result: decision?.result || null,
+            nodeStates,
+          }],
+        }],
+      },
+    }, {
+      projectPath: this.projectPath || null,
+      imageResolver: () => null,
+    });
+    const fresh = previewBundle.goldenSamples?.[0];
+    if (!fresh) {
+      return {ok: false, mode: 'error', reason: '实时重算未返回样本结果'};
+    }
+    const elapsedMs = Math.round(performance.now() - started);
+    return {
+      ok: true,
+      mode: 'live',
+      elapsedMs,
+      samplePatch: {
+        overlays: fresh.overlays,
+        valuesByCheck: fresh.valuesByCheck,
+        workpieces: fresh.workpieces,
+        stepEvidence: fresh.stepEvidence,
+        ...(fresh.nodePreviewImages ? {nodePreviewImages: fresh.nodePreviewImages} : {}),
+        cycleMs: elapsedMs,
+        recordedCategory: fresh.recordedCategory,
+        liveParamKey: computeParamOverridesKey(paramOverrides),
+      },
+    };
   }
 
   _autoPersistOntology() {
@@ -1736,6 +1932,7 @@ export class SessionStore extends EventTarget {
         return invoke('execute_cv_algorithm', {request});
       };
       const executeSession = createNativeSessionExecutor({invoke, Channel, project, deferProcedureTrace: batch || !wantDiagnostics});
+      let lastNodeProgressAt = 0;
       const result = isWorkpiecePlan(scheme)
         ? await runDatasetScheme(project, execute, {
           ...(!batch && {units: [{id: img.id, imageIds: [img.id]}]}),
@@ -1747,6 +1944,13 @@ export class SessionStore extends EventTarget {
           artifactMode: 'inspection',
           diagnostics: wantDiagnostics,
           artifactRetention: DEFAULT_BATCH_ARTIFACT_RETENTION,
+          onNodeProgress: live => {
+            if (!isCurrentProject()) return;
+            const now = performance.now();
+            if (batch && now - lastNodeProgressAt < 65 && live?.phase !== 'unit-started') return;
+            lastNodeProgressAt = now;
+            this.emitChange('run-node-progress', {scope, live});
+          },
           onProgress: progress => {
             if (!isCurrentProject()) return;
             let streamedImageId = null;
@@ -1937,6 +2141,8 @@ export class SessionStore extends EventTarget {
         return {ok: true, text: '已打开触控产线预演 (Factory HMI)'};
       case 'export-factory': {
         const bundle = await this.buildFactoryBundle();
+        const error = bundle.contracts.lintIssues.find(issue => issue.code.startsWith('MEASUREMENT_') && issue.severity === 'error');
+        if (error) return {ok: false, text: `配方编译拦截：${error.message}`};
         this.emitChange('export-factory-bundle', {bundle});
         return {ok: true, bundle, text: `已编译离线产线配方包 ${bundle.manifest.name} (${bundle.manifest.bundleFingerprint})`};
       }

@@ -377,6 +377,8 @@ async function boot() {
       factoryHmi = new FactoryRuntimeHmi(factoryOverlay, {
         bundle,
         onBackToStudio: closeFactoryOverlay,
+        onPreviewParams: ({sample, paramOverrides, signal}) =>
+          store.previewFactoryParams({sampleId: sample?.baseSampleId || sample?.id, paramOverrides, signal}),
       });
     } catch (err) {
       store.emitChange('toast', {level: 'error', text: `启动产线预演失败：${err?.message || err}`});

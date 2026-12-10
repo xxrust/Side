@@ -41,7 +41,7 @@ export function inspectionImage({store, image, artifact, artifactURL, lines = []
   if (image) available.set('original', {load: () => store.loadImageBitmap(image)});
   if (artifact) available.set('output', {load: async () => loadRaster(await artifactURL())});
   const hasLines = Boolean(lines.length || overlay);
-  let kind = artifact ? 'output' : 'original';
+  let kind = image && overlay?.items?.some(item => item.measurementRole) ? 'original' : artifact ? 'output' : 'original';
   let frame, origin, camera, drag, pointer, observer, probe, ticket = 0;
   let selection = 0, loading = false;
   let active = false, disposed = false, showLines = true, dirty = true;
@@ -209,6 +209,7 @@ export function inspectionImage({store, image, artifact, artifactURL, lines = []
 
   return {
     figure,
+    setOverlay(next) { overlay = next; schedule(true); },
     setVisible(visible) {
       active = visible;
       if (!visible) { pointer = drag = null; return; }

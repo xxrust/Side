@@ -1,4 +1,5 @@
 import {STATE_PRIORITY, CONDITION_REASON_LABELS} from './bundle-contract.js';
+import {checkMeasurementEvidence, measurementDefinitionValid} from '../measurement-evidence.js';
 
 const arr = v => (Array.isArray(v) ? v : []);
 const isNum = v => typeof v === 'number' && Number.isFinite(v);
@@ -11,6 +12,56 @@ function stableHash(value) {
     h = Math.imul(h, 16777619);
   }
   return (h >>> 0).toString(16).padStart(8, '0');
+}
+
+/**
+ * Canonical key for a set of field parameter overrides so the evaluator and HMI
+ * can verify whether `sample` was ALREADY live-recomputed by the real backend
+ * for the exact active `paramOverrides` (avoiding double-applying static heuristics).
+ */
+export function computeParamOverridesKey(paramOverrides = {}) {
+  const entries = Object.entries(paramOverrides || {})
+    .filter(([, v]) => typeof v === 'number' && Number.isFinite(v))
+    .sort(([a], [b]) => a.localeCompare(b));
+  return JSON.stringify(entries);
+}
+
+/**
+ * Non-destructively clone `purposeScheme` and apply dot-path parameter overrides
+ * (e.g. `rim.rim_gray_level = 166` or `unweld_analysis.decision.minRingBrightFrac = 0.4`)
+ * onto matching `operatorGraph.nodes[*].parameters` (and any matching `nativePlan` params).
+ */
+export function applyParamOverridesToScheme(scheme, paramOverrides = {}) {
+  const cloned = JSON.parse(JSON.stringify(scheme || {}));
+  const nodes = cloned?.operatorGraph?.nodes;
+  if (!Array.isArray(nodes) || !paramOverrides || typeof paramOverrides !== 'object') return cloned;
+  for (const [paramPath, rawVal] of Object.entries(paramOverrides)) {
+    if (typeof rawVal !== 'number' || !Number.isFinite(rawVal)) continue;
+    const parts = String(paramPath).split('.').filter(Boolean);
+    if (parts.length < 2) continue;
+    const [nodeId, ...keyParts] = parts;
+    const node = nodes.find(n => n.id === nodeId);
+    if (!node) continue;
+    if (!node.parameters || typeof node.parameters !== 'object') node.parameters = {};
+    let target = node.parameters;
+    for (let i = 0; i < keyParts.length - 1; i++) {
+      const k = keyParts[i];
+      if (!target[k] || typeof target[k] !== 'object' || Array.isArray(target[k])) target[k] = {};
+      target = target[k];
+    }
+    const leafKey = keyParts[keyParts.length - 1];
+    target[leafKey] = rawVal;
+    // Also mirror onto Rust nativePlan node params if present
+    const nativeNodes = node.nativePlan?.plan?.nodes;
+    if (Array.isArray(nativeNodes)) {
+      for (const nn of nativeNodes) {
+        if (nn?.params && Object.prototype.hasOwnProperty.call(nn.params, leafKey)) {
+          nn.params[leafKey] = rawVal;
+        }
+      }
+    }
+  }
+  return cloned;
 }
 
 export function worstState(states) {
@@ -235,6 +286,7 @@ function evaluateClassification(bundle, checkResults, {hasFault, faultCode}) {
 }
 
 function evaluateCheckList({
+  sample,
   checks,
   tunables,
   valuesByCheck,
@@ -360,7 +412,7 @@ function evaluateCheckList({
 
       let value = inst.value;
       // Deterministic physical sensitivity previews when engineer nudges threshold params
-      if (isNum(value) && rimGrayDelta !== 0 && ['chk_glue_top', 'chk_glue_side', 'chk_padc_normal'].includes(check.id)) {
+      if (!inst.measurementEvidence && isNum(value) && rimGrayDelta !== 0 && ['chk_glue_top', 'chk_glue_side', 'chk_padc_normal'].includes(check.id)) {
         const shiftPx = rimGrayDelta * 0.065;
         value = Number((value + shiftPx * (check.scaleFactor || 1)).toFixed(2));
       }
@@ -371,6 +423,9 @@ function evaluateCheckList({
 
       if (!isNum(value)) {
         return {...inst, value: null, status: 'NOT_FOUND', reason: '无有效量测值'};
+      }
+      if (measurementDefinitionValid(check) && !checkMeasurementEvidence(sample, check, inst)) {
+        return {...inst, value, status: 'MONITOR', monitorOnly: true, reason: '缺少可校验的量测证据', margin: null, delta: 0};
       }
       if (inst.monitorOnly || !tol.specEnabled || (!isNum(tol.lsl) && !isNum(tol.usl))) {
         return {...inst, value, status: 'MONITOR', margin: null, delta: 0};
@@ -430,6 +485,7 @@ function evaluateCheckList({
 }
 
 function evaluateSingleWorkpieceInstance(bundle, wp, {
+  sample,
   checks,
   tunables,
   nodeStates,
@@ -549,6 +605,7 @@ function evaluateSingleWorkpieceInstance(bundle, wp, {
     .filter(c => arr(wp.valuesByCheck?.[c.id]).length > 0 || c.kind === 'gate')
     .map(c => (c.kind === 'gate' ? {...c, lsl: 1, usl: null} : c));
   const wpCheckResults = evaluateCheckList({
+    sample,
     checks: wpChecks,
     tunables,
     valuesByCheck: wp.valuesByCheck || {},
@@ -617,17 +674,21 @@ export function evaluateSample(bundle, sample, {
     effectiveParams[t.paramPath] = Math.max(t.min, Math.min(t.max, Number(raw)));
   }
   const effectiveParamsHash = stableHash({effectiveParams, tolerances});
+  const activeParamKey = computeParamOverridesKey(paramOverrides);
+  const isLiveRecomputed = Boolean(sample?.liveParamKey && sample.liveParamKey === activeParamKey);
 
   // 1. Evaluate pipeline node execution & upstream dependency blocking
   const nodeStates = new Map();
   const nodeById = new Map(nodes.map(n => [n.id, n]));
 
-  const rimGrayParam = tunables.find(t => t.key === 'rim_gray_level');
+  // When `sample` has already been live-recomputed by the real Python/Rust backend
+  // for `activeParamKey`, NEVER apply static JS extrapolation heuristics on top of real outputs!
+  const rimGrayParam = isLiveRecomputed ? null : tunables.find(t => t.key === 'rim_gray_level');
   const rimGrayDelta = rimGrayParam ? (effectiveParams[rimGrayParam.paramPath] - rimGrayParam.defaultValue) : 0;
-  const padcContrastParam = tunables.find(t => t.key === 'min_ridge_contrast');
+  const padcContrastParam = isLiveRecomputed ? null : tunables.find(t => t.key === 'min_ridge_contrast');
   const padcContrastVal = padcContrastParam ? effectiveParams[padcContrastParam.paramPath] : 1.5;
-  const minAreaParam = tunables.find(t => t.key === 'minAreaPx');
-  const contrastOffsetParam = tunables.find(t => t.key === 'contrastOffset');
+  const minAreaParam = isLiveRecomputed ? null : tunables.find(t => t.key === 'minAreaPx');
+  const contrastOffsetParam = isLiveRecomputed ? null : tunables.find(t => t.key === 'contrastOffset');
   const contrastOffsetDelta = contrastOffsetParam
     ? (effectiveParams[contrastOffsetParam.paramPath] - contrastOffsetParam.defaultValue)
     : 0;
@@ -683,6 +744,7 @@ export function evaluateSample(bundle, sample, {
 
   // 2. Evaluate frame-level check results
   const checkResults = evaluateCheckList({
+    sample,
     checks,
     tunables,
     valuesByCheck: sample?.valuesByCheck || {},
@@ -711,6 +773,7 @@ export function evaluateSample(bundle, sample, {
   const isMultiWorkpiece = multiplicity.mode !== 'single' || rawWorkpieces.length > 1;
   const workpieceResults = isMultiWorkpiece
     ? rawWorkpieces.map(wp => evaluateSingleWorkpieceInstance(bundle, wp, {
+        sample,
         checks,
         tunables,
         nodeStates,

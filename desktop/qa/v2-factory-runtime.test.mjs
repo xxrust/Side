@@ -1,10 +1,206 @@
 import assert from 'node:assert/strict';
 import {createRequire} from 'node:module';
+import fs from 'node:fs';
+import path from 'node:path';
 import test from 'node:test';
-import {compileFactoryBundle, FACTORY_BUNDLE_SCHEMA} from '../src/factory/bundle-contract.js';
-import {evaluateSample, runWhatIfReplay, buildTelemetryRows} from '../src/factory/evaluation-engine.js';
+import {compileFactoryBundle, lintFactoryBundle, FACTORY_BUNDLE_SCHEMA} from '../src/factory/bundle-contract.js';
+import {compileWorkpiecePlan} from '../src/workpiece-plan.js';
+import {evaluateSample, runWhatIfReplay, buildTelemetryRows, applyParamOverridesToScheme, computeParamOverridesKey} from '../src/factory/evaluation-engine.js';
 import {computeSpcMetrics, runMsaStudy, evaluateReleaseGate, buildSpcChartSvg} from '../src/factory/quality-engine.js';
 import {FactoryRuntimeHmi} from '../src/factory/runtime-hmi.js';
+import {WysiwygCanvas} from '../src/factory/wysiwyg-canvas.js';
+import {resultGeometryPoints} from '../src/result-geometry.js';
+import {structuredOverlay} from '../src/v2/structured-overlay.js';
+
+const padcQaProject = process.env.AGENTCV_PADC_QA_PROJECT;
+const padcQaNative = process.env.AGENTCV_PADC_QA_NATIVE;
+
+test('template canvas wheel zoom and fit restore the same view at 2× pixel density', t => {
+  const require = createRequire(import.meta.url);
+  const {JSDOM} = require('../../qa/node_modules/jsdom');
+  const {createCanvas} = require('../../qa/node_modules/@napi-rs/canvas');
+  const {window} = new JSDOM();
+  const canvas = createCanvas(640, 480);
+  const ctx = canvas.getContext('2d');
+  const source = createCanvas(200, 120);
+  const sourceCtx = source.getContext('2d');
+  sourceCtx.fillStyle = '#fff';
+  sourceCtx.fillRect(0, 0, 200, 120);
+  const saved = new Map(['document', 'devicePixelRatio'].map(key => [key, Object.getOwnPropertyDescriptor(globalThis, key)]));
+  Object.defineProperty(globalThis, 'document', {configurable: true, value: window.document});
+  Object.defineProperty(globalThis, 'devicePixelRatio', {configurable: true, value: 2});
+  const view = new WysiwygCanvas();
+  t.after(() => {
+    view.destroy();
+    window.close();
+    for (const [key, descriptor] of saved) {
+      if (descriptor) Object.defineProperty(globalThis, key, descriptor);
+      else delete globalThis[key];
+    }
+  });
+  view.root.getBoundingClientRect = () => ({width: 320, height: 240});
+  view.canvas.getBoundingClientRect = () => ({left: 0, top: 0});
+  view.canvas.getContext = () => ctx;
+  const sample = {id: 'image', width: 200, height: 120, imageUrl: null,
+    stepEvidence: {measure: {imageId: 'image', runId: 'run', status: 'SUCCEEDED'}}};
+  view.image = source;
+  for (const measurementEvidence of [{
+    imageId: 'image', runId: 'run', nodeId: 'measure', objectId: 'part', targetId: 'a', metricId: 'length',
+    coordinateSpace: 'original-image-pixels', kind: 'segment', value: 20, unit: 'px',
+    geometry: {points: [{x: 90, y: 60}, {x: 110, y: 60}]},
+  }, undefined]) {
+    view.setData({sample, selectedCheckId: 'length', evaluation: {checkResults: [{
+      checkId: 'length', check: {nodeId: 'measure', unit: 'px', measurementMetricId: 'length', measurementGeometry: 'segment'},
+      instances: [{instanceId: 'a', objectId: 'part', targetId: 'a', value: 20, status: 'PASS', measurementEvidence}],
+    }]}});
+    view.image = source;
+    view.fit();
+    const initialCamera = {...view.camera};
+    const pixels = () => ctx.getImageData(0, 0, 640, 480).data;
+    const fitted = pixels();
+    const wheel = deltaY => view.canvas.dispatchEvent(new window.WheelEvent('wheel', {clientX: 140, clientY: 120, deltaY}));
+    for (let i = 0; i < 3; i++) wheel(-100);
+    assert.ok(view.camera.scale > initialCamera.scale);
+    assert.notDeepEqual(pixels(), fitted);
+    for (let i = 0; i < 2; i++) wheel(100);
+    view.canvas.dispatchEvent(new window.MouseEvent('dblclick'));
+    assert.deepEqual(view.camera, initialCamera);
+    assert.equal(ctx.getTransform().a, 1);
+    assert.deepEqual(pixels(), fitted);
+  }
+});
+
+test('real padC archive and native rerun show the original contour, equivalent circle, radius line and same-object verdict', {
+  skip: !padcQaProject || !padcQaNative,
+}, t => {
+  const {JSDOM} = createRequire(import.meta.url)('../../qa/node_modules/jsdom');
+  const {window} = new JSDOM('<div id=mount></div>');
+  const previous = globalThis.document;
+  globalThis.document = window.document;
+  t.after(() => { globalThis.document = previous; window.close(); });
+  const project = JSON.parse(fs.readFileSync(path.join(padcQaProject, 'manifest.agentcv.json'))).project;
+  const native = JSON.parse(fs.readFileSync(padcQaNative));
+  const original = project.images[0].dataURL;
+  const imageUrl = 'data:' + original.mime + ';base64,' + fs.readFileSync(path.join(padcQaProject, original.$asset)).toString('base64');
+  const mount = document.getElementById('mount');
+  window.HTMLCanvasElement.prototype.getContext = () => null;
+  assert.ok(native.runs.every(run => run.status === 'SUCCEEDED'));
+  const rerun = {...project, algorithmRuns: native.runs, datasetExecutions: [{
+    id: native.executionId, units: [{imageIds: [project.activeId], runIds: native.runs.map(run => run.runId)}],
+  }]};
+  const click = selector => {
+    const target = mount.querySelector(selector);
+    assert.ok(target, selector);
+    target.click();
+  };
+  const selectCheck = id => click(`[data-check-id=${id}] .fh-check-head`);
+  const evidence = () => mount.querySelector('.fh-step-evidence');
+  for (const [data, glueRunId] of [[project, 'py-fe-glue-real'], [rerun, native.runs.find(run => run.schemeNodeId === 'glue').runId]]) {
+    const bundle = compileFactoryBundle(data, {imageResolver: () => imageUrl});
+    assert.deepEqual(bundle.contracts.lintIssues.filter(i => i.severity === 'error'), []);
+    const sample = bundle.goldenSamples[0];
+    const hmi = new FactoryRuntimeHmi(mount, {bundle, initialTab: 'setup'});
+    try {
+      const template = mount.querySelector('.fh-tpl-select');
+      template.value = 'crystal-01';
+      template.dispatchEvent(new window.Event('change'));
+      selectCheck('chk_glue_radius');
+      click('[data-instance-id=crystal-01_pada]');
+      click('.fh-toggle-pill');
+      assert.equal(evidence().dataset.imageId, sample.id);
+      assert.equal(evidence().dataset.runId, glueRunId);
+      const readCircle = () => {
+        const circle = evidence().querySelector('circle[data-evidence-role=measurement]');
+        assert.ok(circle);
+        assert.equal(circle.dataset.objectId, 'crystal-01');
+        assert.equal(circle.dataset.targetId, 'padA');
+        return ['cx', 'cy', 'r'].map(attr => Number(circle.getAttribute(attr)));
+      };
+      assert.deepEqual(readCircle(), [638.21, 1045.21, 37.72]);
+      assert.equal(evidence().querySelector('image').getAttribute('href'), imageUrl);
+      const source = evidence().querySelector('polygon[data-evidence-role=source]');
+      assert.ok(source);
+      const dots = data.algorithmRuns.find(run => run.runId === glueRunId).artifacts.find(a => a.id === 'dots').data;
+      const dot = dots.rows.find(row => row.instanceId === 'crystal-01' && row.pad === 'padA');
+      assert.equal(source.getAttribute('points'), dot.outline_xy.map(point => point.join(',')).join(' '));
+      assert.equal(evidence().querySelector('[data-evidence-role=radius]').getAttribute('points'), '638.21,1045.21 675.9300000000001,1045.21');
+      assert.equal(evidence().querySelectorAll('[data-evidence-role]').length, 3);
+      assert.match(evidence().textContent, /75\.44 μm.*92.*PASS/);
+      click('.fh-stepper:last-child .fh-stepper-val-btn');
+      for (const key of ['7', '5', '确认']) click(`.fh-kp-key[data-key="${key}"]`);
+      assert.match(evidence().textContent, /75\.44 μm.*75.*NG/);
+      assert.deepEqual(readCircle(), [638.21, 1045.21, 37.72]);
+      click('.fh-stepper:last-child .fh-stepper-val-btn');
+      for (const key of ['9', '2', '确认']) click(`.fh-kp-key[data-key="${key}"]`);
+      assert.match(evidence().textContent, /75\.44 μm.*92.*PASS/);
+      click('[data-instance-id=crystal-01_padb]');
+      assert.equal(evidence().querySelector('circle').dataset.targetId, 'padB');
+      assert.match(evidence().textContent, /80\.27 μm/);
+      click('.fh-detail-back');
+      selectCheck('chk_padc_normal');
+      assert.match(evidence().textContent, /79\.3 μm.*法向量测线/);
+      assert.equal(evidence().querySelector('circle'), null);
+      assert.equal(evidence().querySelector('[data-evidence-role=measurement]').getAttribute('points'), '570.4,1428.9 575.31,1468.24');
+    } finally { hmi.destroy(); }
+  }
+});
+
+test('generic result geometry supports rectangles, measured segments and positive circles', () => {
+  assert.equal(resultGeometryPoints({x: 10, y: 20, width: 30, height: 40}).length, 5);
+  assert.equal(structuredOverlay({structuredLayers: [{objects: [{id: 'locator', geometry: {from: {x: 1, y: 2}, to: {x: 3, y: 4}}}]}]}).items[0].points.length, 2);
+  assert.equal(resultGeometryPoints({center: {x: 1, y: 2}, radius: -1}).length, 0);
+});
+
+test('declared measurement evidence rejects foreign runs, images, targets and partial geometry', () => {
+  const identity = {imageId: 'one', runId: 'current', nodeId: 'measure', objectId: 'part', targetId: 'a', metricId: 'radius'};
+  const valid = {...identity, kind: 'area-equivalent-circle', unit: 'px', value: 2,
+    coordinateSpace: 'original-image-pixels', geometry: {center: {x: 10, y: 10}, radius: 2},
+    sourceGeometry: {points: [{x: 10 - Math.PI, y: 8}, {x: 10 + Math.PI, y: 8}, {x: 10 + Math.PI, y: 10}, {x: 10 - Math.PI, y: 10}]}};
+  const make = measurement => {
+    const checkDefs = [{id: 'size', nodeId: 'measure', measurementMetricId: 'radius', measurementGeometry: 'area-equivalent-circle', unit: 'px', lsl: 1, usl: 3}];
+    const valuesByCheck = {size: [{instanceId: 'target', objectId: 'part', targetId: 'a', value: 2, status: 'MEASURED', overlayId: 'outline'}]};
+    return compileFactoryBundle({activeId: 'one', images: [{id: 'one'}, {id: 'two'}], purposeScheme: {
+      operatorGraph: {nodes: [{id: 'measure'}], edges: []},
+    }, algorithmRuns: [{runId: 'current', schemeNodeId: 'measure', status: 'SUCCEEDED', sourceBinding: {images: [{imageId: 'one'}]},
+      result: {checkDefs, valuesByCheck, measurementEvidence: [measurement]}, structuredLayers: [{imageId: 'one',
+        objects: [{id: 'outline', instanceId: 'part', checkId: 'size', type: 'polyline', geometry: valid.sourceGeometry}]}]}]});
+  };
+  const bundle = make(valid);
+  assert.ok(!bundle.contracts.lintIssues.some(i => i.code.startsWith('MEASUREMENT_')));
+  assert.equal(bundle.goldenSamples[0].valuesByCheck.size[0].measurementEvidence.runId, 'current');
+  for (const patch of [{runId: 'old'}, {imageId: 'two'}, {objectId: 'neighbor'}, {targetId: 'b'}, {metricId: 'width'},
+    {sourceGeometry: null}, {geometry: valid.sourceGeometry}, {geometry: {...valid.geometry, radius: 4}}]) {
+    const invalid = make({...valid, ...patch});
+    assert.ok(invalid.contracts.lintIssues.some(i => i.code === 'MEASUREMENT_EVIDENCE_INVALID'), JSON.stringify(patch));
+    assert.equal(evaluateSample(invalid, invalid.goldenSamples[0]).checkResults.find(r => r.checkId === 'size').instances[0].status, 'MONITOR');
+  }
+});
+
+test('latest partial execution cannot borrow previous step geometry or values', () => {
+  const project = padcProjectFixture();
+  project.algorithmRuns[0].runId = 'old-report';
+  project.algorithmRuns[0].imageId = 'img-1';
+  project.datasetExecutions = [
+    {units: [{imageIds: ['img-1'], runIds: ['old-report']}]},
+    {units: [{imageIds: ['img-1'], runIds: [], nodeStates: [{nodeId: 'report', status: 'FAULT'}]}]},
+  ];
+  const sample = compileFactoryBundle(project).goldenSamples[0];
+  assert.equal(sample.overlays.length, 0);
+  assert.deepEqual(sample.stepEvidence, {});
+});
+
+test('producer-defined non-glue check carries exact same-run values and explicit overlay IDs', () => {
+  const bundle = compileFactoryBundle({activeId: 'a', images: [{id: 'a', width: 100, height: 100}],
+    purposeScheme: {operatorGraph: {nodes: [{id: 'edge'}], edges: []}},
+    algorithmRuns: [{runId: 'edge-run', imageId: 'a', schemeNodeId: 'edge', status: 'SUCCEEDED',
+      result: {checkDefs: [{id: 'width', nodeId: 'edge', unit: 'px'}],
+        valuesByCheck: {width: [{instanceId: 'part', label: '边缘宽度', value: 17, overlayId: 'actual-edge', status: 'MEASURED'}]}},
+      structuredLayers: [{imageId: 'a', objects: [{id: 'actual-edge', geometry: {from: {x: 2, y: 3}, to: {x: 19, y: 3}}}]}]}]});
+  const sample = bundle.goldenSamples[0];
+  assert.equal(sample.valuesByCheck.width[0].value, 17);
+  assert.equal(sample.overlays.find(o => o.id === 'actual-edge').checkId, 'width');
+  assert.equal(sample.stepEvidence.edge.runId, 'edge-run');
+});
 
 function padcProjectFixture() {
   return {
@@ -356,6 +552,15 @@ test('multi-image classification bundle enforces strict imageId overlay alignmen
   assert.ok(mount.querySelector('.fh-ng-reasons'));
   assert.match(mount.querySelector('.fh-ng-reasons').textContent, /13\.2 %.*35 %/);
 
+  // Master-Detail Touch Setup: Level 1 list shows zero inline steppers; tap a check card to open dedicated Level 2 editor
+  assert.equal(mount.querySelectorAll('.fh-pane-setup .fh-stepper-val-btn').length, 0);
+  const firstMetricHead = mount.querySelector('.fh-check-card[data-check-id="chk_weld_ring_bright"] .fh-check-head');
+  assert.ok(firstMetricHead);
+  firstMetricHead.click();
+  assert.ok(mount.querySelector('.fh-detail-nav'));
+  assert.equal(mount.querySelectorAll('.fh-check-card').length, 1);
+  assert.ok(mount.querySelector('.fh-check-card.is-expanded.is-detail-view'));
+
   // Tap LSL numeric readout -> opens evolved TouchKeypadSheet & updates tolerance via keypad buttons
   const lslBtn = mount.querySelector('.fh-check-card.is-expanded .fh-stepper-val-btn');
   assert.ok(lslBtn);
@@ -366,6 +571,12 @@ test('multi-image classification bundle enforces strict imageId overlay alignmen
   mount.querySelector('.fh-kp-key[data-key="0"]').click();
   mount.querySelector('.fh-kp-key[data-key="确认"]').click();
   assert.equal(hmi.draftConfig.tolerances[hmi.selectedCheckId].lsl, 40);
+
+  // Back button returns cleanly to Master check list with zero stacked steppers
+  mount.querySelector('.fh-detail-back').click();
+  assert.equal(mount.querySelector('.fh-detail-nav'), null);
+  assert.equal(mount.querySelectorAll('.fh-check-card').length >= 3, true);
+  assert.equal(mount.querySelectorAll('.fh-pane-setup .fh-stepper-val-btn').length, 0);
 
   // Save mode toggle & LOT switch work cleanly
   mount.querySelector('.fh-save-pill').click();
@@ -502,15 +713,18 @@ test('multi-workpiece factory runtime evaluates 20-slot tray-grid (with EMPTY & 
   assert.equal(trayHmi.shiftStats.empty, 1);
   assert.equal(trayHmi.shiftStats.fault, 1);
 
-  // Clicking NG slot R2C4 on Monitor jumps to Setup scoped ONLY to R2C4
+  // Clicking NG slot R2C4 on Monitor jumps to Setup scoped ONLY to R2C4 as active template instance
   mount.querySelector('.fh-pane-monitor .fh-tray-cell[data-workpiece-id="wp-R2C4"]').click();
   assert.equal(mount.querySelector('.fh-pane-setup').hidden, false);
   assert.equal(trayHmi.selectedWorkpieceId, 'wp-R2C4');
-  assert.match(mount.querySelector('.fh-wp-detail-card').textContent, /wp-R2C4/);
+  assert.equal(mount.querySelector('.fh-pane-setup .fh-tpl-select').value, 'wp-R2C4');
+  assert.equal(mount.querySelectorAll('.fh-pane-setup .fh-tray-cell').length, 0); // Setup uses clean 1-row template selector, never dumps 20 cells into sidebar!
   assert.equal(mount.querySelectorAll('.fh-pane-setup .fh-check-card').length, 2); // gate + chk_defect_area for R2C4 only
 
-  // Clicking EMPTY slot R3C2 shows empty note with zero fake NG checks
-  mount.querySelector('.fh-pane-setup .fh-tray-cell[data-workpiece-id="wp-R3C2"]').click();
+  // Switching template selector to EMPTY slot R3C2 shows empty note with zero fake NG checks
+  const tplSel = mount.querySelector('.fh-pane-setup .fh-tpl-select');
+  tplSel.value = 'wp-R3C2';
+  tplSel.onchange();
   assert.match(mount.querySelector('.fh-wp-detail-card').textContent, /空槽位/);
   assert.equal(mount.querySelectorAll('.fh-pane-setup .fh-check-card').length, 0);
 
@@ -572,8 +786,10 @@ test('multi-workpiece factory runtime evaluates 20-slot tray-grid (with EMPTY & 
   assert.match(mount.querySelector('.fh-wp-detail-card').textContent, /压边截断/);
   assert.equal(mount.querySelector('.fh-wp-pose-line'), null); // no pose fabricated for static specimen!
 
-  // Specimen-01 carries optional geometric pose -> rendered cleanly when present
-  mount.querySelector('.fh-pane-setup .fh-wp-chip[data-workpiece-id="specimen-01"]').click();
+  // Switching template selector to Specimen-01 (which carries optional geometric pose) renders pose cleanly
+  const microSel = mount.querySelector('.fh-pane-setup .fh-tpl-select');
+  microSel.value = 'specimen-01';
+  microSel.onchange();
   assert.match(mount.querySelector('.fh-wp-pose-line').textContent, /x=112\.5, y=84\.0, θ=18\.5°/);
 });
 
@@ -630,4 +846,271 @@ test('same crystal measurement pipeline generalizes dynamically across 1-crystal
   assert.equal(ev10.workpieceResults[6].outcome, 'NG');
   assert.equal(ev10.workpieceResults[0].outcome, 'OK');
   assert.equal(ev10.workpieceResults[9].outcome, 'OK');
+});
+
+test('tuning an algorithm parameter (e.g. Kovar rim_gray_level) live-recomputes canvas overlays, activates threshold mask, preserves baseline ghost, and avoids heuristic double-counting', async t => {
+  const {JSDOM} = createRequire(import.meta.url)('../../qa/node_modules/jsdom');
+  const {window} = new JSDOM('<!doctype html><html><body><div id="mount"></div></body></html>');
+  const prevDoc = globalThis.document;
+  globalThis.document = window.document;
+  t.after(() => { globalThis.document = prevDoc; window.close(); });
+
+  // 1) Pure scheme override helper sets both top-level & nested paths non-destructively
+  const baseScheme = {
+    operatorGraph: {
+      nodes: [
+        {id: 'rim', parameters: {rim_gray_level: 150}},
+        {id: 'unweld', parameters: {decision: {minRingBrightFrac: 0.35}}, nativePlan: {plan: {nodes: [{params: {minRingBrightFrac: 0.35}}]}}},
+      ],
+    },
+  };
+  const patchedScheme = applyParamOverridesToScheme(baseScheme, {
+    'rim.rim_gray_level': 176,
+    'unweld.decision.minRingBrightFrac': 0.42,
+  });
+  assert.equal(baseScheme.operatorGraph.nodes[0].parameters.rim_gray_level, 150, 'source scheme untouched');
+  assert.equal(patchedScheme.operatorGraph.nodes[0].parameters.rim_gray_level, 176);
+  assert.equal(patchedScheme.operatorGraph.nodes[1].parameters.decision.minRingBrightFrac, 0.42);
+  assert.equal(patchedScheme.operatorGraph.nodes[1].nativePlan.plan.nodes[0].params.minRingBrightFrac, 0.42);
+
+  // 2) HMI live preview wires threshold mask + live overlay recompute + baseline ghost + clean reset
+  const bundle = compileFactoryBundle(padcProjectFixture());
+  const originalOverlays = bundle.goldenSamples[0].overlays;
+  const previewCalls = [];
+
+  const mount = document.getElementById('mount');
+  const hmi = new FactoryRuntimeHmi(mount, {
+    bundle,
+    initialTab: 'setup',
+    onPreviewParams: async ({sample, paramOverrides}) => {
+      previewCalls.push(paramOverrides);
+      const shiftedOverlays = originalOverlays.map(o => ({
+        ...o,
+        geometry: {
+          ...o.geometry,
+          points: (o.geometry?.points || []).map(pt =>
+            Array.isArray(pt) ? [pt[0] + 6, pt[1] + 3] : {x: pt.x + 6, y: pt.y + 3},
+          ),
+        },
+      }));
+      const nextValues = JSON.parse(JSON.stringify(sample.valuesByCheck));
+      nextValues.chk_glue_top[0].value = 161.25; // exact real value returned by backend
+      const nextWorkpieces = JSON.parse(JSON.stringify(sample.workpieces));
+      nextWorkpieces[0].valuesByCheck.chk_glue_top[0].value = 161.25;
+      return {
+        ok: true,
+        mode: 'live',
+        elapsedMs: 124,
+        samplePatch: {
+          overlays: shiftedOverlays,
+          valuesByCheck: nextValues,
+          workpieces: nextWorkpieces,
+          cycleMs: 124,
+          liveParamKey: computeParamOverridesKey(paramOverrides),
+        },
+      };
+    },
+  });
+  t.after(() => hmi.destroy());
+
+  // Open Level 2 editor for gate_rim (which owns rim.rim_gray_level = Kovar 内缘灰度阈值)
+  const gateHead = mount.querySelector('.fh-check-card[data-check-id="gate_rim"] .fh-check-head');
+  assert.ok(gateHead);
+  gateHead.click();
+  const plusBtn = mount.querySelector('.fh-tunable-ctrl .fh-step-btn:last-child');
+  assert.ok(plusBtn);
+  plusBtn.click(); // 150 -> 152
+
+  // Immediately activates real-pixel threshold mask preview & HUD status
+  assert.equal(hmi.draftConfig.paramOverrides['rim.rim_gray_level'], 152);
+  assert.deepEqual(hmi.canvasSetup.thresholdPreview, {threshold: 152, label: 'Kovar 内缘灰度阈值', enabled: true});
+  assert.equal(mount.querySelector('.fh-preview-hud').hidden, false);
+  assert.match(mount.querySelector('.fh-preview-mask-btn').textContent, /152.*开/);
+
+  // Wait for debounced live recompute (40ms) to complete
+  await new Promise(r => setTimeout(r, 90));
+  assert.equal(previewCalls.length, 1);
+  assert.equal(previewCalls[0]['rim.rim_gray_level'], 152);
+
+  // Canvas receives REAL shifted overlays AND preserves original baseline overlays for yellow ghost diff!
+  const xOf = pt => (Array.isArray(pt) ? pt[0] : pt.x);
+  assert.equal(xOf(hmi.canvasSetup.sample.overlays[0].geometry.points[0]), xOf(originalOverlays[0].geometry.points[0]) + 6);
+  assert.equal(xOf(hmi.canvasSetup.baselineOverlays[0].geometry.points[0]), xOf(originalOverlays[0].geometry.points[0]));
+  assert.match(mount.querySelector('.fh-preview-pill.is-live').textContent, /实算已更新.*124 ms.*轮廓位移 6\.7 px.*数值变动.*黄虚线/);
+
+  // Evaluator uses exact live-recomputed value (161.25) with ZERO double-applied JS heuristic shift!
+  const evAfter = evaluateSample(bundle, hmi.currentSample(), {paramOverrides: hmi.draftConfig.paramOverrides});
+  assert.equal(evAfter.workpieceResults[0].checkResults.find(r => r.checkId === 'chk_glue_top').instances[0].value, 161.25);
+
+  // Clicking "恢复出厂" restores original overlays and clears baseline ghost & HUD
+  const resetBtn = [...mount.querySelectorAll('.fh-setup-footer .fh-foot-btn')].find(b => b.textContent.includes('恢复出厂'));
+  assert.ok(resetBtn);
+  resetBtn.click();
+  assert.equal(xOf(hmi.canvasSetup.sample.overlays[0].geometry.points[0]), xOf(originalOverlays[0].geometry.points[0]));
+  assert.equal(hmi.canvasSetup.baselineOverlays, null);
+  assert.equal(hmi.canvasSetup.thresholdPreview, null);
+  assert.equal(mount.querySelector('.fh-preview-hud').hidden, true);
+});
+
+test('factory bundle and scheme lint prevent cross-node tunable parameter leakage and semantic misclassification', () => {
+  // 1) Compiled PadC bundle strictly isolates node parameters: glue checks MUST NOT leak rim.rim_gray_level
+  const bundle = compileFactoryBundle(padcProjectFixture());
+  assert.equal(bundle.contracts.lintIssues.filter(i => i.code === 'MEASUREMENT_EVIDENCE_INVALID').length, 4);
+  const gateChk = bundle.contracts.output.checks.find(c => c.id === 'gate_rim');
+  const glueTop = bundle.contracts.output.checks.find(c => c.id === 'chk_glue_top');
+  const glueSide = bundle.contracts.output.checks.find(c => c.id === 'chk_glue_side');
+  const glueRad = bundle.contracts.output.checks.find(c => c.id === 'chk_glue_radius');
+  const padcChk = bundle.contracts.output.checks.find(c => c.id === 'chk_padc_normal');
+  assert.deepEqual(gateChk.tunableParamPaths, ['rim.rim_gray_level']);
+  assert.deepEqual(glueTop.tunableParamPaths, []);
+  assert.deepEqual(glueSide.tunableParamPaths, []);
+  assert.deepEqual(glueRad.tunableParamPaths, []);
+  assert.deepEqual(padcChk.tunableParamPaths, ['padc.min_ridge_contrast']);
+
+  // 2) If Agent explicitly decides to expose a gradient param on glue, it binds ONLY to glue checks with gradient semantics (unit gray/px)
+  const projWithGlueGrad = padcProjectFixture();
+  projWithGlueGrad.purposeScheme.operatorGraph.nodes.find(n => n.id === 'glue').parameters = {um_per_px: 2, glue_edge_gradient: 4};
+  const bundleWithGrad = compileFactoryBundle(projWithGlueGrad);
+  assert.deepEqual(bundleWithGrad.contracts.lintIssues.filter(i => i.severity === 'error' && !i.code.startsWith('MEASUREMENT_')), []);
+  const gradParam = bundleWithGrad.contracts.tunableParams.find(t => t.paramPath === 'glue.glue_edge_gradient');
+  assert.ok(gradParam);
+  assert.equal(gradParam.unit, 'gray/px');
+  assert.match(gradParam.label, /梯度/);
+  assert.deepEqual(bundleWithGrad.contracts.output.checks.find(c => c.id === 'chk_glue_top').tunableParamPaths, ['glue.glue_edge_gradient']);
+  assert.deepEqual(bundleWithGrad.contracts.output.checks.find(c => c.id === 'gate_rim').tunableParamPaths, ['rim.rim_gray_level']);
+
+  // 3) lintFactoryBundle catches cross-node leakage, unknown paths, and gradient->gray semantic misclassification
+  const broken = JSON.parse(JSON.stringify(bundleWithGrad));
+  broken.contracts.output.checks.find(c => c.id === 'chk_glue_top').tunableParamPaths.push('rim.rim_gray_level', 'ghost.missing_param');
+  broken.contracts.tunableParams.find(t => t.paramPath === 'glue.glue_edge_gradient').unit = 'gray';
+  const issues = lintFactoryBundle(broken);
+  assert.ok(issues.some(i => i.code === 'TUNABLE_CROSS_NODE_LEAK' && i.severity === 'error'));
+  assert.ok(issues.some(i => i.code === 'TUNABLE_UNKNOWN_PATH' && i.severity === 'error'));
+  assert.ok(issues.some(i => i.code === 'TUNABLE_UNIT_SEMANTIC_MISMATCH' && i.severity === 'error'));
+
+  // 4) Workpiece scheme compiler rejects cross-node fieldTunables declarations
+  const badPlan = {
+    schema: 'agentcv-purpose-scheme-2',
+    id: 'plan-lint-test',
+    execution: {unit: 'workpiece', inputSlots: [{id: 'primary', required: true}]},
+    classificationSpec: {
+      schema: 'agentcv-classification-spec-1',
+      id: 'cls-lint-test',
+      provenance: [{type: 'human-requirement', status: 'confirmed', ref: 'qa'}],
+      categories: [{id: 'OK', label: '合格', quality: 'good'}, {id: 'NG', label: '不良', quality: 'bad'}],
+      metrics: [{id: 'ok', type: 'boolean'}],
+      rules: [
+        {id: 'r_ok', priority: 1, categoryId: 'OK', when: {metric: 'ok', equals: true}},
+        {id: 'r_ng', priority: 2, categoryId: 'NG', when: {metric: 'ok', equals: false}},
+      ],
+      conflicts: {mode: 'priority'},
+      coverage: {policy: 'fallback', fallbackCategoryId: 'NG'},
+      missing: {NOT_FOUND: 'NG', MISSING: 'NG', SKIPPED: 'NG'},
+      aggregation: {mode: 'priority', order: ['NG', 'OK']},
+      fault: {exit: 'FAULT'},
+    },
+    metricBindings: [{metric: 'ok', nodeId: 'glue', path: 'valid'}],
+    operatorGraph: {
+      nodes: [
+        {id: 'rim', title: '定位', code: 'result={"valid":True}', parameters: {rim_gray_level: 150}, expected_outputs: [{id: 'frames', type: 'evidence', role: 'result'}], documentation: '定位节点'},
+        {
+          id: 'glue',
+          title: '胶点',
+          code: 'result={"valid":True}',
+          parameters: {um_per_px: 2},
+          fieldTunables: [{key: 'rim_gray_level', paramPath: 'rim.rim_gray_level', nodeId: 'rim'}],
+          inputs: {frames: {nodeId: 'rim', artifactId: 'frames'}},
+          expected_outputs: [{id: 'dots', type: 'evidence', role: 'result'}],
+          documentation: '胶点节点',
+        },
+      ],
+      edges: [{from: 'rim', to: 'glue'}],
+    },
+  };
+  const planCheck = compileWorkpiecePlan(badPlan);
+  assert.equal(planCheck.ok, false);
+  assert.ok(planCheck.errors.some(e => e.code === 'FIELD_TUNABLE_CROSS_NODE'));
+
+  // 5) Visual observability lint catches unanchored overlays, invisible checks, invisible tunable params, and scheme nodes lacking visual outputs
+  const blindBundle = JSON.parse(JSON.stringify(bundleWithGrad));
+  blindBundle.goldenSamples[0].overlays[0].checkId = null;
+  blindBundle.contracts.output.checks.push({
+    id: 'chk_invisible',
+    kind: 'measurement',
+    nodeId: 'glue',
+    title: '无图检测项',
+    tunableParamPaths: [],
+  });
+  blindBundle.contracts.tunableParams.push({
+    paramPath: 'ghost_node.thresh',
+    nodeId: 'glue',
+    key: 'thresh',
+    label: '悬空参数',
+    unit: 'gray',
+    defaultValue: 100,
+    min: 50,
+    max: 150,
+    step: 2,
+  });
+  const visIssues = lintFactoryBundle(blindBundle);
+  assert.ok(visIssues.some(i => i.code === 'OVERLAY_UNANCHORED_CHECK' && i.severity === 'error'));
+  assert.ok(visIssues.some(i => i.code === 'TUNABLE_UNBOUND_TO_CHECK' && i.severity === 'error'));
+
+  // Check with zero overlays AND zero nodePreviewImages triggers BOTH CHECK_NO_VISUAL_REPRESENTATION & TUNABLE_NO_VISUAL_FEEDBACK
+  const noVisBundle = JSON.parse(JSON.stringify(bundle));
+  noVisBundle.contracts.output.checks.push({
+    id: 'chk_no_vis',
+    kind: 'measurement',
+    nodeId: 'report',
+    title: '缺失可视化项',
+    tunableParamPaths: ['report.edge_thresh'],
+  });
+  noVisBundle.contracts.tunableParams.push({
+    paramPath: 'report.edge_thresh',
+    nodeId: 'report',
+    key: 'edge_thresh',
+    label: '缺失可视化阈值',
+    unit: 'gray',
+    defaultValue: 120,
+    min: 50,
+    max: 200,
+    step: 2,
+  });
+  // Remove any overlay pointing to report so report truly has zero visual evidence
+  for (const ov of noVisBundle.goldenSamples[0].overlays) {
+    if (ov.nodeId === 'report') ov.nodeId = 'glue';
+  }
+  const noVisIssues = lintFactoryBundle(noVisBundle);
+  assert.ok(noVisIssues.some(i => i.code === 'CHECK_NO_VISUAL_REPRESENTATION' && i.path.includes('chk_no_vis')));
+  assert.ok(noVisIssues.some(i => i.code === 'TUNABLE_NO_VISUAL_FEEDBACK' && i.path.includes('report.edge_thresh')));
+
+  // Scheme-level lint warns when a node exposes tunable params with zero save_layers/save_image downstream
+  const blindScheme = JSON.parse(JSON.stringify(badPlan));
+  delete blindScheme.operatorGraph.nodes[1].fieldTunables;
+  const blindCheck = compileWorkpiecePlan(blindScheme);
+  assert.ok(!blindCheck.errors.some(e => e.code === 'FIELD_TUNABLE_CROSS_NODE'));
+  assert.ok(blindCheck.warnings.some(w => w.code === 'TUNABLE_NODE_NO_VISUAL_OUTPUT'));
+
+  // 6) Dynamic instanceId prefix (crystal-01_*) anchors EVERY overlay to its exact checkId (zero null checkIds!)
+  const dynProj = padcProjectFixture();
+  dynProj.algorithmRuns[0].result.measurements = [
+    {instanceId: 'crystal-01', pad: 'padA', side: 'right', radius_px: 38.0, center_to_top_px: 75.0, center_to_side_px: 79.0},
+    {instanceId: 'crystal-01', pad: 'padC', normal_distance_px: 35.0, source: 'estimated_dark_ridge'},
+  ];
+  dynProj.algorithmRuns[0].structuredLayers = [{
+    id: 'overlay',
+    imageId: 'img-1',
+    objects: [
+      {id: 'crystal-01_rim', instanceId: 'crystal-01', type: 'polyline', geometry: {points: [{x: 100, y: 100}, {x: 300, y: 100}, {x: 300, y: 300}]}},
+      {id: 'crystal-01_padA', instanceId: 'crystal-01', type: 'polyline', geometry: {points: [{x: 200, y: 150}, {x: 220, y: 150}, {x: 220, y: 170}]}},
+      {id: 'crystal-01_padA_center_top', instanceId: 'crystal-01', type: 'measurement', geometry: {points: [{x: 210, y: 160}, {x: 210, y: 100}]}},
+      {id: 'crystal-01_padA_center_right', instanceId: 'crystal-01', type: 'measurement', geometry: {points: [{x: 210, y: 160}, {x: 300, y: 160}]}},
+      {id: 'crystal-01_normal', instanceId: 'crystal-01', type: 'measurement', geometry: {points: [{x: 200, y: 265}, {x: 200, y: 300}]}},
+    ],
+  }];
+  const dynBundle = compileFactoryBundle(dynProj);
+  assert.equal(dynBundle.contracts.lintIssues.filter(i => i.code === 'MEASUREMENT_EVIDENCE_INVALID').length, 2);
+  assert.equal(dynBundle.goldenSamples[0].overlays.every(o => Boolean(o.checkId)), true);
+  assert.equal(dynBundle.goldenSamples[0].overlays.find(o => o.id === 'crystal-01_padA').checkId, 'chk_glue_radius');
+  assert.equal(dynBundle.goldenSamples[0].overlays.find(o => o.id === 'crystal-01_padA_center_top').role, 'measurement');
 });

@@ -1,4 +1,5 @@
 import {understandingEntries, understandingState} from '../project-understanding.js';
+import {checkMeasurementEvidence, measurementDefinitionValid, measurementUnit, runMeasurementEvidence} from '../measurement-evidence.js';
 
 export const FACTORY_BUNDLE_SCHEMA = 'agentcv-factory-bundle-1';
 export const FACTORY_OVERRIDES_SCHEMA = 'agentcv-factory-overrides-1';
@@ -228,9 +229,17 @@ const KNOWN_PARAM_META = {
     step: 5000,
     hint: '低于此像素面积视为未检测到完整工件，直接阻断下游计算（BLOCKED_UPSTREAM）。',
   },
+  glue_edge_gradient: {
+    label: '胶点径向边缘梯度阈值',
+    unit: 'gray/px',
+    min: v => Math.max(1, round(v * 0.25, 1)),
+    max: v => round(Math.max(v * 3, 16), 1),
+    step: 0.5,
+    hint: '胶点边界偏糊或有效边不足时适当调低；反光杂点干扰圆拟合时适当调高。',
+  },
 };
 
-const FIELD_TUNABLE_KEY_RE = /^(rim_gray_level|min_ridge_contrast|minRingBrightFrac|minSideBrightFrac|minRingContrastDelta|contrastOffset|pixelTolerancePx|seedLevel|minAreaPx)$|(gray|thresh|level|bright|contrast|ridge|tolerance)/i;
+const FIELD_TUNABLE_KEY_RE = /^(rim_gray_level|glue_edge_gradient|min_ridge_contrast|minRingBrightFrac|minSideBrightFrac|minRingContrastDelta|contrastOffset|pixelTolerancePx|seedLevel|minAreaPx)$|(gray|thresh|level|bright|contrast|ridge|grad|gradient|tolerance)/i;
 const SKIP_PARAM_BRANCH_RE = /^(display|lidPrior|pkgPrior|poseModel|quality|radiusModel|scan|lidWeldRing)$/i;
 
 /**
@@ -253,7 +262,7 @@ function buildTunableParams(nodes, latestRunByNode, ontologyContent) {
     }
 
     const runParams = latestRunByNode.get(node.id)?.parameters || {};
-    const mergedParams = mergeDeepObjects(node.params || node.parameters || {}, runParams);
+    const mergedParams = mergeDeepObjects(mergeDeepObjects(node.params || {}, node.parameters || {}), runParams);
 
     const walk = (obj, prefix = [], depth = 0) => {
       if (!obj || typeof obj !== 'object' || Array.isArray(obj) || depth > 2) return;
@@ -273,23 +282,28 @@ function buildTunableParams(nodes, latestRunByNode, ontologyContent) {
         seenPaths.add(paramPath);
 
         const known = KNOWN_PARAM_META[key];
-        const isGray = /gray|thresh|level|bright/i.test(key);
-        const isContrast = /contrast|ridge|delta/i.test(key);
+        const isGradient = /grad|gradient|slope/i.test(key);
+        const isContrast = !isGradient && /contrast|ridge|delta/i.test(key);
+        const isGray = !isGradient && !isContrast && !/offset|frac|ratio/i.test(key) && /gray|thresh|level|bright/i.test(key);
         const defaultMin = known ? known.min(val)
           : isGray ? Math.max(0, Math.round(val - 50))
-            : isContrast ? Math.max(0.2, round(val * 0.3, 2))
-              : round(val * 0.5, 2);
+            : isGradient ? Math.max(0.5, round(val * 0.25, 2))
+              : isContrast ? Math.max(0.2, round(val * 0.3, 2))
+                : round(val * 0.5, 2);
         const defaultMax = known ? known.max(val)
           : isGray ? Math.min(255, Math.round(val + 70))
-            : isContrast ? round(val * 3, 2)
-              : round(val * 1.5, 2);
+            : isGradient ? round(Math.max(val * 3, 16), 2)
+              : isContrast ? round(val * 3, 2)
+                : round(val * 1.5, 2);
         const step = known ? known.step
           : isGray ? 2
-            : isContrast ? 0.1
-              : round(Math.max(0.1, (defaultMax - defaultMin) / 40), 2);
+            : isGradient ? 0.5
+              : isContrast ? 0.1
+                : round(Math.max(0.1, (defaultMax - defaultMin) / 40), 2);
 
         const linked = entries.find(e =>
           (isGray && /kovar|亮框|灰度|阈值/i.test(`${e.name} ${e.description}`))
+          || (isGradient && /胶点|padA|padB|边界|边缘/i.test(`${e.name} ${e.description}`))
           || (isContrast && /padc|暗脊|对比度/i.test(`${e.name} ${e.description}`)),
         );
         tunables.push({
@@ -297,8 +311,14 @@ function buildTunableParams(nodes, latestRunByNode, ontologyContent) {
           nodeId: node.id,
           key,
           keyPath,
-          label: known?.label || (isGray ? '内缘灰度阈值' : isContrast ? '暗脊最小对比度' : `${node.title || node.id} · ${key}`),
-          unit: known?.unit ?? (isGray || isContrast ? 'gray' : ''),
+          label: known?.label || (isGray
+            ? `${node.title || node.id} · 灰度阈值`
+            : isGradient
+              ? `${node.title || node.id} · 边缘梯度阈值`
+              : isContrast
+                ? `${node.title || node.id} · 对比度阈值`
+                : `${node.title || node.id} · ${key}`),
+          unit: known?.unit ?? (isGradient ? 'gray/px' : (isGray || isContrast) ? 'gray' : ''),
           defaultValue: val,
           min: defaultMin,
           max: defaultMax,
@@ -471,8 +491,8 @@ function resolveImageExecutionMap(data) {
       if (!iid) continue;
       const resolvedRuns = arr(u.runIds).map(rid => runById.get(rid)).filter(Boolean);
       const prev = unitByImageId.get(iid);
-      if (!prev || resolvedRuns.length >= prev.resolvedRuns.length) {
-        unitByImageId.set(iid, {unit: u, resolvedRuns});
+      if (!prev || execs.indexOf(exec) >= prev.executionIndex) {
+        unitByImageId.set(iid, {unit: u, resolvedRuns, executionIndex: execs.indexOf(exec)});
       }
     }
   }
@@ -499,6 +519,7 @@ function resolveImageExecutionMap(data) {
       const rImgId = getRunImageId(r);
       const matchesImg = rImgId === img.id || (singleImageProject && !rImgId);
       if (!matchesImg) continue;
+      if (entry) continue; // A new partial/failed execution must never borrow older node results.
       if (!runsByNode.has(r.schemeNodeId)) {
         runsByNode.set(r.schemeNodeId, r);
       } else if (!entry) {
@@ -559,7 +580,11 @@ function anchorOverlayObjects(rawTaggedObjects, {nodeIds, gateNodeId, objectsNod
     const slot = (obj.slot && typeof obj.slot === 'object' && obj.slot.id) ? clone(obj.slot) : null;
     const instanceCondition = (obj.instanceCondition && typeof obj.instanceCondition === 'object' && typeof obj.instanceCondition.evaluable === 'boolean') ? clone(obj.instanceCondition) : null;
     const pose = (obj.pose && typeof obj.pose === 'object' && num(obj.pose.x) != null && num(obj.pose.y) != null) ? clone(obj.pose) : null;
-    const tail = mPos ? mPos[2] : id;
+    let tail = mPos ? mPos[2] : id;
+    if (!mPos && explicitInstanceId) {
+      if (id.startsWith(`${explicitInstanceId}_`)) tail = id.slice(explicitInstanceId.length + 1);
+      else if (id.startsWith(`${explicitInstanceId}-`)) tail = id.slice(explicitInstanceId.length + 1);
+    }
 
     let checkId = obj.checkId || null;
     let nodeId = sourceNodeId;
@@ -1030,7 +1055,10 @@ export function compileFactoryBundle(projectData, {
   const pipelineNodes = orderedNodes.map((n, idx) => {
     const dependsOn = deps.get(n.id) || [];
     const hasDownstream = edges.some(e => e.from === n.id);
-    const mergedParams = mergeDeepObjects(n.params || n.parameters || {}, latestRunByNode.get(n.id)?.parameters || {});
+    const mergedParams = mergeDeepObjects(
+      mergeDeepObjects(n.params || {}, n.parameters || {}),
+      latestRunByNode.get(n.id)?.parameters || {},
+    );
     return {
       id: n.id,
       title: n.title || n.name || n.id,
@@ -1269,7 +1297,7 @@ export function compileFactoryBundle(projectData, {
         lsl: round(65 * scale, 1),
         usl: round(85 * scale, 1),
         description: qTop?.description || '导电胶点（padA / padB）质心到 Kovar 上内缘拟合直边的垂直距离。',
-        tunableParamPaths: tunableParams.filter(t => t.nodeId === gateNode?.id || t.nodeId === glueNode?.id).map(t => t.paramPath),
+        tunableParamPaths: tunableParams.filter(t => t.nodeId === glueNode?.id).map(t => t.paramPath),
       },
       {
         id: 'chk_glue_side',
@@ -1286,10 +1314,12 @@ export function compileFactoryBundle(projectData, {
         lsl: round(68 * scale, 1),
         usl: round(88 * scale, 1),
         description: qSide?.description || 'padA 至右内缘、padB 至左内缘拟合直边的垂直距离。',
-        tunableParamPaths: tunableParams.filter(t => t.nodeId === gateNode?.id || t.nodeId === glueNode?.id).map(t => t.paramPath),
+        tunableParamPaths: tunableParams.filter(t => t.nodeId === glueNode?.id).map(t => t.paramPath),
       },
       {
         id: 'chk_glue_radius',
+        measurementMetricId: 'equivalent-radius',
+        measurementGeometry: 'area-equivalent-circle',
         kind: 'measurement',
         nodeId: glueNode?.id || 'glue',
         dependsOnNodeIds: gateNode ? [gateNode.id] : [],
@@ -1307,6 +1337,8 @@ export function compileFactoryBundle(projectData, {
       },
       {
         id: 'chk_padc_normal',
+        measurementMetricId: 'normal-distance',
+        measurementGeometry: 'normal-segment',
         kind: 'measurement',
         nodeId: padcNode?.id || 'padc',
         dependsOnNodeIds: gateNode ? [gateNode.id] : [],
@@ -1332,33 +1364,41 @@ export function compileFactoryBundle(projectData, {
     for (const def of arr(checkDefRun?.result?.checkDefs)) {
       if (!def?.id || seenCheckIds.has(def.id)) continue;
       seenCheckIds.add(def.id);
+      const defNodeId = def.nodeId || pipelineNodes.at(-1)?.id || 'report';
       checks.push({
         id: def.id,
         kind: def.kind || 'measurement',
-        nodeId: def.nodeId || pipelineNodes.at(-1)?.id || 'report',
-        dependsOnNodeIds: Array.isArray(def.dependsOnNodeIds) ? def.dependsOnNodeIds : (gateNode && gateNode.id !== (def.nodeId || pipelineNodes.at(-1)?.id) ? [gateNode.id] : []),
+        nodeId: defNodeId,
+        dependsOnNodeIds: Array.isArray(def.dependsOnNodeIds) ? def.dependsOnNodeIds : (gateNode && gateNode.id !== defNodeId ? [gateNode.id] : []),
         title: def.title || def.id,
         quantityId: def.quantityId || def.id,
         aboutOntologyId: def.aboutOntologyId || null,
         displayKind: def.displayKind || 'scalar',
+        ...(def.measurementMetricId !== undefined || def.measurementGeometry !== undefined ? {
+          measurementMetricId: def.measurementMetricId,
+          measurementGeometry: def.measurementGeometry,
+        } : {}),
         unit: def.unit || 'px',
         scaleFactor: num(def.scaleFactor) ?? 1,
         specEnabled: def.specEnabled ?? (num(def.lsl) != null || num(def.usl) != null),
         lsl: num(def.lsl),
         usl: num(def.usl),
         description: def.description || '',
-        tunableParamPaths: arr(def.tunableParamPaths).length ? def.tunableParamPaths : tunableParams.map(t => t.paramPath),
+        tunableParamPaths: arr(def.tunableParamPaths).length
+          ? def.tunableParamPaths
+          : tunableParams.filter(t => t.nodeId === defNodeId).map(t => t.paramPath),
       });
     }
     for (const q of ontQuantities) {
       const cid = `chk_${q.id}`;
       if (seenCheckIds.has(cid)) continue;
       seenCheckIds.add(cid);
+      const qNodeId = pipelineNodes.at(-1)?.id || 'report';
       checks.push({
         id: cid,
         kind: 'measurement',
-        nodeId: pipelineNodes.at(-1)?.id || 'report',
-        dependsOnNodeIds: gateNode && gateNode.id !== (pipelineNodes.at(-1)?.id || 'report') ? [gateNode.id] : [],
+        nodeId: qNodeId,
+        dependsOnNodeIds: gateNode && gateNode.id !== qNodeId ? [gateNode.id] : [],
         title: q.name,
         quantityId: q.id,
         aboutOntologyId: q.id,
@@ -1369,7 +1409,7 @@ export function compileFactoryBundle(projectData, {
         lsl: num(q.lsl),
         usl: num(q.usl),
         description: q.description || '',
-        tunableParamPaths: tunableParams.map(t => t.paramPath),
+        tunableParamPaths: tunableParams.filter(t => t.nodeId === qNodeId).map(t => t.paramPath),
       });
     }
   }
@@ -1403,6 +1443,7 @@ export function compileFactoryBundle(projectData, {
     // Collect ONLY layers belonging to THIS exact imageId across ALL matched node runs!
     const rawTaggedLayers = [];
     for (const [nodeId, run] of runsByNode) {
+      if (['FAILED', 'FAULT', 'TIMEOUT'].includes(run.status) || run.execution?.status === 'FAULT' || run.result?.valid === false) continue;
       for (const layer of arr(run.structuredLayers)) {
         if (layer.imageId && layer.imageId !== img.id) continue;
         for (const obj of arr(layer.objects)) {
@@ -1443,21 +1484,26 @@ export function compileFactoryBundle(projectData, {
             .map(m => m.instanceId || m.slot?.id || m.position)
             .filter(Boolean),
         );
-        const detectedCount = discoveredIds.size;
+        const gateCount = num(gateRun?.result?.count);
+        const detectedCount = gateCount != null && gateCount === 0 ? 0 : discoveredIds.size;
         perCheckValues[`gate_${gateNode.id}`] = [{
           instanceId: 'all',
           label: '视野检出独立工件数',
           value: detectedCount,
           status: detectedCount > 0 ? 'MEASURED' : 'NOT_FOUND',
-          evidence: detectedCount > 0 ? `已动态发现 ${detectedCount} 件独立工件` : '本帧未检出有效工件',
+          evidence: detectedCount > 0
+            ? `已动态发现 ${detectedCount} 件独立工件`
+            : (gateRun?.result?.issue || '本帧未检出有效工件'),
         }];
       } else {
+        const countZero = num(gateRun?.result?.count) === 0;
+        const failed = gateRun?.result?.valid === false || countZero;
         perCheckValues[`gate_${gateNode.id}`] = [{
-          instanceId: 'main',
-          label: '定位状态',
-          value: gateRun?.result?.valid === false ? 0 : 1,
-          status: gateRun?.result?.valid === false ? 'NOT_FOUND' : 'MEASURED',
-          evidence: gateRun?.result?.valid === false ? '前置定位失败' : '定位通过',
+          instanceId: countZero ? 'all' : 'main',
+          label: countZero ? '视野检出独立工件数' : '定位状态',
+          value: failed ? 0 : 1,
+          status: failed ? 'NOT_FOUND' : 'MEASURED',
+          evidence: gateRun?.result?.issue || (failed ? '本帧未检出有效工件（前置定位失败）' : '定位通过'),
         }];
       }
     }
@@ -1655,7 +1701,7 @@ export function compileFactoryBundle(projectData, {
         }
         if (Number.isFinite(m.radius_px)) {
           perCheckValues.chk_glue_radius.push({
-            instanceId: instKey, group: pos, subFeature: sub, label,
+            instanceId: instKey, group: pos, subFeature: sub, objectId: pos, targetId: sub, label,
             value: round(m.radius_px * scale, 2),
             rawPx: m.radius_px,
             status: 'MEASURED',
@@ -1665,7 +1711,7 @@ export function compileFactoryBundle(projectData, {
         }
         if (Number.isFinite(m.normal_distance_px)) {
           perCheckValues.chk_padc_normal.push({
-            instanceId: instKey, group: pos, subFeature: sub, label,
+            instanceId: instKey, group: pos, subFeature: 'padC', objectId: pos, targetId: 'padC', label,
             value: round(m.normal_distance_px * scale, 2),
             rawPx: m.normal_distance_px,
             status: 'MEASURED',
@@ -1674,6 +1720,93 @@ export function compileFactoryBundle(projectData, {
             evidence: m.source === 'estimated_dark_ridge' ? '自动暗脊提取' : '参考线校准',
           });
         }
+      }
+    }
+
+    // Generic producer-defined checks keep their explicit value/geometry identity.
+    for (const check of checks) {
+      const run = runsByNode.get(check.nodeId);
+      const rows = run?.result?.valuesByCheck?.[check.id];
+      if (Array.isArray(rows) && !['FAILED', 'FAULT', 'TIMEOUT'].includes(run.status) && run.execution?.status !== 'FAULT') perCheckValues[check.id] = clone(rows);
+    }
+
+    const stepEvidence = Object.fromEntries([...runsByNode].map(([nodeId, run]) => [nodeId, {
+      runId: run.runId || run.id || null, status: run.status, result: clone(run.result), imageId: img.id,
+    }]));
+    const measurementChecks = checks.filter(measurementDefinitionValid);
+    const measurementNodeIds = new Set(measurementChecks.map(check => check.nodeId));
+    const measurementsByNode = new Map([...measurementNodeIds].map(id => [id, runMeasurementEvidence(img, runsByNode.get(id))]));
+    for (const check of measurementChecks) {
+      const rows = perCheckValues[check.id] ??= [];
+      const hasDeclaredRows = Array.isArray(runsByNode.get(check.nodeId)?.result?.valuesByCheck?.[check.id]);
+      const evidence = measurementsByNode.get(check.nodeId)?.filter(e => e.metricId === check.measurementMetricId
+        && e.kind === check.measurementGeometry && e.unit === measurementUnit(check.unit)) || [];
+      for (const e of evidence) {
+        const matches = rows.filter(row => row.objectId === e.objectId && row.targetId === e.targetId);
+        if (matches.length > 1 || matches[0]?.status === 'NOT_FOUND') continue;
+        if (matches.length) {
+          const row = matches[0];
+          if (hasDeclaredRows && (!Number.isFinite(row.value) || row.value !== e.value
+            || (row.unit && measurementUnit(row.unit) !== e.unit))) continue;
+          // Legacy reducer values may be rounded independently of their source row.
+          // The producer's value is the one paired with the geometry and judged.
+          row.value = e.value;
+          row.unit = e.unit;
+          row.measurementEvidence = e;
+        } else if (!hasDeclaredRows) {
+          rows.push({instanceId: JSON.stringify([e.objectId, e.targetId]), group: e.objectId,
+            subFeature: e.targetId, objectId: e.objectId, targetId: e.targetId, label: e.label || e.targetId,
+            value: e.value, unit: e.unit, status: 'MEASURED', measurementEvidence: e});
+        }
+      }
+    }
+
+    // Reverse-anchoring provides presentation context for legacy checks only.
+    const checkById = new Map(checks.map(c => [c.id, c]));
+    const overlayById = new Map(anchoredOverlays.map(o => [o.id, o]));
+    for (const [cid, instList] of Object.entries(perCheckValues)) {
+      const chk = checkById.get(cid);
+      if (!chk || measurementDefinitionValid(chk)) continue;
+      for (const inst of arr(instList)) {
+        if (inst.overlayId && overlayById.has(inst.overlayId)) {
+          const ov = overlayById.get(inst.overlayId);
+          if (!ov.checkId) ov.checkId = cid;
+          if (!ov.nodeId && chk.nodeId) ov.nodeId = chk.nodeId;
+          if (ov.type === 'measurement') ov.role = 'measurement';
+        }
+        if (inst.datumOverlayId && overlayById.has(inst.datumOverlayId)) {
+          const dov = overlayById.get(inst.datumOverlayId);
+          if (!dov.checkId) dov.checkId = cid;
+          if (dov.role === 'geometry') dov.role = 'datum';
+        }
+      }
+    }
+    const gateCheck = checks.find(c => c.kind === 'gate') || checks[0] || null;
+    for (const ov of anchoredOverlays) {
+      if (ov.checkId || ov.role === 'support') continue;
+      const byNode = checks.find(c => c.nodeId === ov.nodeId && c.kind !== 'gate')
+        || checks.find(c => c.nodeId === ov.nodeId);
+      if (byNode) {
+        ov.checkId = byNode.id;
+      } else if ((ov.type === 'roi' || ov.closed) && gateCheck) {
+        ov.checkId = gateCheck.id;
+      } else if (checks[0]) {
+        ov.checkId = checks[0].id;
+      }
+    }
+
+    // Universal node raster preview extraction (for live operator raster toggle on ANY project)
+    const nodePreviewImages = {};
+    for (const [nid, run] of runsByNode) {
+      const imgArt = arr(run?.artifacts).find(a =>
+        a?.type === 'image' && typeof (a.dataURL || a.dataUrl) === 'string' && /^(?:data:image\/|https?:\/\/|blob:|asset:\/\/)/i.test(a.dataURL || a.dataUrl),
+      );
+      if (imgArt) {
+        nodePreviewImages[nid] = {
+          artifactId: imgArt.id,
+          label: imgArt.label || imgArt.name || imgArt.id,
+          dataURL: imgArt.dataURL || imgArt.dataUrl,
+        };
       }
     }
 
@@ -1697,6 +1830,16 @@ export function compileFactoryBundle(projectData, {
       hasPadMeasurements,
       multiplicityHint: scheme?.execution?.multiplicity || null,
     });
+    for (const wp of workpieces) {
+      if (wp.empty || wp.fault || wp.instanceCondition?.evaluable === false) continue;
+      for (const check of measurementChecks) {
+        const bound = perCheckValues[check.id]?.filter(row => row.objectId === wp.instanceId && row.measurementEvidence);
+        if (!bound?.length) continue;
+        const unbound = arr(wp.valuesByCheck[check.id]).filter(row =>
+          !bound.some(item => row.targetId === item.targetId || row.instanceId === item.instanceId));
+        wp.valuesByCheck[check.id] = [...unbound, ...bound.map(row => ({...row, workpieceId: wp.instanceId, label: row.targetId}))];
+      }
+    }
 
     goldenSamples.push({
       id: img.id,
@@ -1715,6 +1858,8 @@ export function compileFactoryBundle(projectData, {
       valuesByCheck: perCheckValues,
       workpieces,
       overlays: anchoredOverlays,
+      stepEvidence,
+      ...(Object.keys(nodePreviewImages).length ? {nodePreviewImages} : {}),
     });
   }
 
@@ -1782,10 +1927,174 @@ export function compileFactoryBundle(projectData, {
     goldenSamples,
   };
 
+  bundleCore.contracts.lintIssues = lintFactoryBundle(bundleCore);
+
   bundleCore.manifest.bundleFingerprint = stableHash({
     pipeline: bundleCore.pipeline,
     contracts: bundleCore.contracts,
   });
 
   return bundleCore;
+}
+
+/**
+ * Platform-level Factory Bundle Contract Linter.
+ * Prevents cross-node tunable parameter leakage (e.g. showing an upstream gate's
+ * Kovar gray threshold inside a downstream glue check), dangling param paths,
+ * and gradient/ratio parameters being mislabeled as absolute gray thresholds.
+ */
+export function lintFactoryBundle(bundle) {
+  const issues = [];
+  const checks = arr(bundle?.contracts?.output?.checks);
+  const tunables = arr(bundle?.contracts?.tunableParams);
+  const nodes = arr(bundle?.pipeline?.nodes);
+  const samples = arr(bundle?.goldenSamples);
+  const nodeIds = new Set(nodes.map(n => n.id));
+  const tunableByPath = new Map(tunables.map(t => [t.paramPath, t]));
+
+  for (const t of tunables) {
+    if (nodes.length && t.nodeId && !nodeIds.has(t.nodeId)) {
+      issues.push({
+        severity: 'error',
+        code: 'TUNABLE_UNKNOWN_NODE',
+        path: `contracts.tunableParams.${t.paramPath}`,
+        message: `可调参数 ${t.paramPath} 指向不存在的算子节点 ${t.nodeId}。`,
+      });
+    }
+    const k = String(t.key || '');
+    if (/grad|gradient|slope/i.test(k) && (t.unit === 'gray' || /灰度阈值/.test(String(t.label || '')))) {
+      issues.push({
+        severity: 'error',
+        code: 'TUNABLE_UNIT_SEMANTIC_MISMATCH',
+        path: `contracts.tunableParams.${t.paramPath}`,
+        message: `梯度参数 ${t.paramPath} 不得标为绝对灰度阈值或单位 gray（应使用 gray/px 等梯度语义）。`,
+      });
+    }
+  }
+
+  for (const chk of checks) {
+    const declaresMeasurement = chk.measurementMetricId !== undefined || chk.measurementGeometry !== undefined;
+    if (declaresMeasurement && !measurementDefinitionValid(chk)) {
+      issues.push({severity: 'error', code: 'MEASUREMENT_DEFINITION_INVALID', path: `contracts.output.checks.${chk.id}`,
+        message: `检测项 ${chk.title || chk.id} 缺少有效量测指标身份或图形类型。`});
+    } else if (declaresMeasurement) {
+      let validCount = 0;
+      let invalidCount = 0;
+      for (const sample of samples) {
+        for (const instance of arr(sample.valuesByCheck?.[chk.id])) {
+          if (!Number.isFinite(instance.value) || instance.status === 'NOT_FOUND') continue;
+          if (checkMeasurementEvidence(sample, chk, instance)) { validCount++; continue; }
+          invalidCount++;
+          issues.push({severity: 'error', code: 'MEASUREMENT_EVIDENCE_INVALID',
+            path: `goldenSamples.${sample.id}.valuesByCheck.${chk.id}.${instance.instanceId}`,
+            message: `检测项 ${chk.title || chk.id} 的目标 ${instance.label || instance.instanceId} 缺少可核对的同图、同次运行量测几何和计算来源。`});
+        }
+      }
+      if (validCount === 0 && invalidCount === 0) {
+        issues.push({severity: 'error', code: 'MEASUREMENT_EVIDENCE_MISSING', path: `contracts.output.checks.${chk.id}`,
+          message: `检测项 ${chk.title || chk.id} 尚无可核对的实算量测证据。`});
+      }
+    }
+    if (nodes.length && chk.nodeId && !nodeIds.has(chk.nodeId)) {
+      issues.push({
+        severity: 'warning',
+        code: 'CHECK_NODE_MISSING',
+        path: `contracts.output.checks.${chk.id}`,
+        message: `检测项 ${chk.id} 指向未知节点 ${chk.nodeId}。`,
+      });
+    }
+    for (const p of arr(chk.tunableParamPaths)) {
+      const t = tunableByPath.get(p);
+      if (!t) {
+        issues.push({
+          severity: 'error',
+          code: 'TUNABLE_UNKNOWN_PATH',
+          path: `contracts.output.checks.${chk.id}.tunableParamPaths`,
+          message: `检测项 ${chk.id} 引用了未声明的白名单参数 ${p}。`,
+        });
+        continue;
+      }
+      if (chk.nodeId && t.nodeId && t.nodeId !== chk.nodeId) {
+        issues.push({
+          severity: 'error',
+          code: 'TUNABLE_CROSS_NODE_LEAK',
+          path: `contracts.output.checks.${chk.id}.tunableParamPaths`,
+          message: `检测项 ${chk.id}（归属节点 ${chk.nodeId}）越界绑定了其他节点 ${t.nodeId} 的参数 ${p}（${t.label || t.key}）；每个检测项只应展示所属节点自身的真实参数。`,
+        });
+      }
+    }
+  }
+
+  // Visual observability contract across ALL golden samples & ALL projects:
+  // 1) No non-support overlay may be left orphaned with checkId == null.
+  // 2) Every check & every exposed tunable parameter MUST have visual representation
+  //    (anchored vector overlay OR live node raster preview) so tuning ALWAYS reflects on the image!
+  const samplesWithVisuals = samples.filter(s =>
+    arr(s.overlays).length > 0 || Object.keys(s.nodePreviewImages || {}).length > 0,
+  );
+  for (const s of samples) {
+    const unanchored = arr(s.overlays).filter(o => o.role !== 'support' && !o.checkId);
+    if (unanchored.length) {
+      issues.push({
+        severity: 'error',
+        code: 'OVERLAY_UNANCHORED_CHECK',
+        path: `goldenSamples.${s.id}.overlays`,
+        message: `样本 ${s.name || s.id} 存在 ${unanchored.length} 个未绑定 checkId 的视觉叠层（例如 ${unanchored[0].id}）；画布无法按检测项高亮或显示公差带。`,
+      });
+    }
+  }
+
+  const checkHasVisual = chk => {
+    if (measurementDefinitionValid(chk)) return samples.some(sample =>
+      arr(sample.valuesByCheck?.[chk.id]).some(instance => checkMeasurementEvidence(sample, chk, instance)));
+    if (!samplesWithVisuals.length) return true;
+    return samplesWithVisuals.some(s => {
+      const ovs = arr(s.overlays);
+      if (ovs.some(o => o.checkId === chk.id)) return true;
+      const ovIds = new Set(ovs.map(o => o.id));
+      const insts = arr(s.valuesByCheck?.[chk.id]);
+      if (insts.some(i => (i.overlayId && ovIds.has(i.overlayId)) || (i.datumOverlayId && ovIds.has(i.datumOverlayId)))) return true;
+      if (chk.nodeId && s.nodePreviewImages?.[chk.nodeId]?.dataURL) return true;
+      if (chk.nodeId && ovs.some(o => o.nodeId === chk.nodeId && o.role !== 'support')) return true;
+      return false;
+    });
+  };
+
+  if (samplesWithVisuals.length) {
+    for (const chk of checks) {
+      if (chk.kind === 'gate' || measurementDefinitionValid(chk)) continue;
+      if (!checkHasVisual(chk)) {
+        issues.push({
+          severity: 'error',
+          code: 'CHECK_NO_VISUAL_REPRESENTATION',
+          path: `contracts.output.checks.${chk.id}`,
+          message: `检测项 ${chk.title || chk.id} 在基准样本上缺少已锚定的矢量叠层或算子结果图，画布无法直观体现该项检测与调参变化。`,
+        });
+      }
+    }
+    for (const t of tunables) {
+      const ownerChecks = checks.filter(c => arr(c.tunableParamPaths).includes(t.paramPath));
+      if (!ownerChecks.length) {
+        issues.push({
+          severity: 'error',
+          code: 'TUNABLE_UNBOUND_TO_CHECK',
+          path: `contracts.tunableParams.${t.paramPath}`,
+          message: `白名单参数 ${t.paramPath}（${t.label || t.key}）未绑定到任何检测项，无法在模板配置中调节。`,
+        });
+        continue;
+      }
+      const hasAnyVisual = ownerChecks.some(checkHasVisual)
+        || samplesWithVisuals.some(s => Boolean(t.nodeId && (s.nodePreviewImages?.[t.nodeId]?.dataURL || arr(s.overlays).some(o => o.nodeId === t.nodeId && o.role !== 'support'))));
+      if (!hasAnyVisual) {
+        issues.push({
+          severity: 'error',
+          code: 'TUNABLE_NO_VISUAL_FEEDBACK',
+          path: `contracts.tunableParams.${t.paramPath}`,
+          message: `白名单参数 ${t.paramPath}（${t.label || t.key}）所属节点/检测项缺少画布叠层或算子结果图；调节此参数时用户无法在图中看到实际变化。`,
+        });
+      }
+    }
+  }
+
+  return issues;
 }

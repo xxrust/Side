@@ -7,7 +7,8 @@ import {spawnSync} from 'node:child_process';
 import {compileWorkpiecePlan} from '../src/workpiece-plan.js';
 import {normalizeStructuredLayers, structuredLayersContract} from '../src/structured-result-layers.js';
 import {compileFactoryBundle} from '../src/factory/bundle-contract.js';
-import {layoutFlowchart} from '../src/v2/tui-flowchart.js';
+import {layoutFlowchart, mountFlowchart} from '../src/v2/tui-flowchart.js';
+import {createRequire} from 'node:module';
 
 const desktop = path.resolve(import.meta.dirname, '..');
 
@@ -618,4 +619,89 @@ result = batch
   assert.equal(report.result.rows.find(r => r.instanceId === 'wp-02').error.type, 'ZeroDivisionError');
   assert.equal(report.result.rows.find(r => r.instanceId === 'wp-03').value.score, 5);
   assert.equal(report.result.rows.find(r => r.instanceId === 'wp-04').status, 'EXCLUDED');
+});
+
+test('flowchart updateLiveState patches node/wire colors and RUNNING state in-place without rebuilding SVG', t => {
+  const {JSDOM} = createRequire(import.meta.url)('../../qa/node_modules/jsdom');
+  const {window} = new JSDOM('<!doctype html><html><body><div id="flow"></div></body></html>');
+  const prevDoc = globalThis.document;
+  globalThis.document = window.document;
+  t.after(() => { globalThis.document = prevDoc; window.close(); });
+
+  const nodes = [
+    {id: 'scheme::input:image', kind: 'source', title: '待检原图 · a.bmp'},
+    {id: 'scheme::rim', schemeNodeId: 'rim', kind: 'procedure', executionScope: 'frame', title: '动态发现'},
+    {id: 'scheme::glue', schemeNodeId: 'glue', kind: 'procedure', executionScope: 'per-instance', forEach: {fromSlot: 'frames', itemsPath: 'packages'}, title: '逐件胶点'},
+    {id: 'scheme::report', schemeNodeId: 'report', kind: 'procedure', executionScope: 'frame-reduce', title: '汇总'},
+    {id: 'scheme::classification', kind: 'decision', title: '分类判定'},
+  ];
+  const edges = [
+    {from: 'scheme::input:image', to: 'scheme::rim'},
+    {from: 'scheme::rim', to: 'scheme::glue'},
+    {from: 'scheme::glue', to: 'scheme::report'},
+    {from: 'scheme::report', to: 'scheme::classification'},
+  ];
+  const layout = layoutFlowchart(nodes, edges);
+  const rows = layout.items.map(({node}) => ({
+    id: node.schemeNodeId || node.id,
+    title: node.title,
+    label: node.title,
+    glyph: '○',
+    tone: 'muted',
+    duration: '',
+    hit: '',
+    select: () => {},
+    enter: () => {},
+  }));
+  const host = document.getElementById('flow');
+  const ctrl = mountFlowchart(host, layout, rows);
+  const svgBefore = host.querySelector('svg.v2-flow-svg');
+  assert.ok(svgBefore);
+  assert.ok(svgBefore.querySelector('.v2-flow-svg-loop-box'));
+  assert.ok(svgBefore.querySelector('.v2-flow-svg-loop-badge'));
+
+  const rimEl = rows.find(r => r.id === 'rim').element;
+  const glueEl = rows.find(r => r.id === 'glue').element;
+  const decEl = rows.find(r => r.id === 'scheme::classification').element;
+
+  // Step 1: rim starts running
+  ctrl.updateLiveState({
+    phase: 'node-started',
+    currentNodeId: 'rim',
+    nodeStates: [{nodeId: 'rim', status: 'RUNNING'}, {nodeId: 'glue', status: 'PENDING'}, {nodeId: 'report', status: 'PENDING'}],
+  });
+  assert.equal(host.querySelector('svg.v2-flow-svg'), svgBefore); // zero SVG rebuild!
+  assert.equal(rimEl.getAttribute('data-flow'), 'warn');
+  assert.equal(rimEl.classList.contains('is-running'), true);
+  assert.equal(glueEl.getAttribute('data-flow'), 'muted');
+
+  // Step 2: rim completes (24.5ms) & glue starts running
+  ctrl.updateLiveState({
+    phase: 'node-started',
+    currentNodeId: 'glue',
+    nodeStates: [
+      {nodeId: 'rim', status: 'VALID', durationMs: 24.5},
+      {nodeId: 'glue', status: 'RUNNING'},
+      {nodeId: 'report', status: 'PENDING'},
+    ],
+  });
+  assert.equal(rimEl.getAttribute('data-flow'), 'ok');
+  assert.equal(rimEl.classList.contains('is-running'), false);
+  assert.match(rimEl.querySelector('.v2-flow-svg-meta').textContent, /24\.5 ms/);
+  assert.equal(glueEl.getAttribute('data-flow'), 'warn');
+  assert.equal(glueEl.classList.contains('is-running'), true);
+
+  // Step 3: classifying phase lights up decision diamond
+  ctrl.updateLiveState({
+    phase: 'classifying',
+    currentNodeId: null,
+    nodeStates: [
+      {nodeId: 'rim', status: 'VALID', durationMs: 24.5},
+      {nodeId: 'glue', status: 'VALID', durationMs: 61.2},
+      {nodeId: 'report', status: 'VALID', durationMs: 18.0},
+    ],
+  });
+  assert.equal(glueEl.getAttribute('data-flow'), 'ok');
+  assert.equal(decEl.getAttribute('data-flow'), 'warn');
+  assert.equal(decEl.classList.contains('is-running'), true);
 });

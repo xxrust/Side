@@ -231,17 +231,29 @@ export function mountFlowchart(container, layout, rows) {
   const paths = svg('g'), labels = svg('g');
   const paintOrder = [...wires].sort((a, b) => Number(a.executed) - Number(b.executed) || Number(b.fault) - Number(a.fault));
   const gaps = crossingGaps(paintOrder);
+  const wireEls = [];
   for (const [index, wire] of paintOrder.entries()) {
     const tone = wire.fault ? wire.executed ? 'error' : 'fault' : wire.executed ? 'ok' : 'muted';
     for (const gap of gaps[index].values()) paths.append(svg('circle', {class:'v2-flow-svg-crossing', ...gap, r:3.8}));
-    paths.append(svg('path', {class: 'v2-flow-svg-wire', 'data-flow': tone, d: wire.d, 'marker-end': `url(#${id}-${tone})`}));
+    const pathEl = svg('path', {class: 'v2-flow-svg-wire', 'data-flow': tone, d: wire.d, 'marker-end': `url(#${id}-${tone})`});
+    paths.append(pathEl);
+    let labelEl = null;
     if (wire.showLabel) {
       const labelTone = wire.fault && wire.to.incoming.some(link => link.executed) ? 'error' : tone;
-      labels.append(text('label', wire.lx, wire.ly, wire.label, {'text-anchor':'middle', 'data-flow':labelTone}));
+      labelEl = text('label', wire.lx, wire.ly, wire.label, {'text-anchor':'middle', 'data-flow':labelTone});
+      labels.append(labelEl);
     }
+    wireEls.push({
+      pathEl,
+      labelEl,
+      fault: Boolean(wire.fault),
+      fromNode: wire.from.node,
+      toNode: wire.to.node,
+    });
   }
   chart.append(paths, labels);
 
+  const nodeEls = new Map();
   items.forEach((item, index) => {
     const {node, x, y} = item, row = rows[index];
     const group = svg('g', {class: 'v2-flow-svg-node', transform: `translate(${x} ${y})`, role: 'button',
@@ -259,9 +271,11 @@ export function mountFlowchart(container, layout, rows) {
     if (twoLines) group.append(text('title', 0, 9, filename
       ? shorten(filename, Math.max(14, 26 - [...filename].filter(char => /[^\x20-\x7e]/u.test(char)).length))
       : shorten(chars.slice(split).join(''), split)));
-    if (row.hit) group.append(svg('rect', {class: 'v2-flow-svg-hit', x: -43, y: 12, width: 86, height: 15, rx: 7.5}));
+    const hitEl = row.hit ? svg('rect', {class: 'v2-flow-svg-hit', x: -43, y: 12, width: 86, height: 15, rx: 7.5}) : null;
+    if (hitEl) group.append(hitEl);
     const metaY = row.hit ? 23 : item.h <= 60 ? 18 : 26;
-    group.append(text('meta', 0, metaY, row.hit ? `${row.glyph}  ${row.hit}` : [row.glyph, row.duration].filter(Boolean).join('  ')));
+    const metaEl = text('meta', 0, metaY, row.hit ? `${row.glyph}  ${row.hit}` : [row.glyph, row.duration].filter(Boolean).join('  '));
+    group.append(metaEl);
     const ordinal = node.kind === 'source' ? 'INPUT' : item.number;
     if (ordinal) group.append(text('ordinal', 12 - item.w / 2, -22, ordinal));
     if (isPerInstance(node)) {
@@ -276,6 +290,7 @@ export function mountFlowchart(container, layout, rows) {
     });
     chart.append(group);
     row.element = group;
+    nodeEls.set(node.id, {group, metaEl, hitEl, node});
   });
   container.append(chart);
 
@@ -324,6 +339,85 @@ export function mountFlowchart(container, layout, rows) {
     actualSize() {
       const {width: w, height: h} = chart.getBoundingClientRect();
       if (w && h) show({x: box.x + (box.w - w) / 2, y: box.y + (box.h - h) / 2, w, h});
+    },
+    /**
+     * In-place live DOM update during execution (zero SVG rebuild, preserves camera pan/zoom).
+     */
+    updateLiveState(live) {
+      if (!live) return;
+      const phase = live.phase || '';
+      const currentNodeId = live.currentNodeId || null;
+      const bySchemeId = new Map((live.nodeStates || []).map(s => [s.nodeId, s]));
+      const toneById = new Map();
+
+      for (const [nodeId, entry] of nodeEls) {
+        const {group, metaEl, hitEl, node} = entry;
+        let nextTone = 'muted';
+        let nextMeta = '○';
+        let running = false;
+
+        if (node.kind === 'source' || node.kind === 'reference') {
+          nextTone = 'ok';
+          nextMeta = '✓';
+        } else if (node.kind === 'decision') {
+          if (phase === 'classifying') {
+            nextTone = 'warn';
+            nextMeta = '● 分类中…';
+            running = true;
+          } else if (phase === 'nodes-completed') {
+            nextTone = 'muted';
+            nextMeta = '○';
+          }
+        } else if (node.kind === 'category') {
+          if (hitEl) hitEl.setAttribute('opacity', '0');
+          nextTone = 'muted';
+          nextMeta = '○';
+        } else if (node.kind === 'system-exit') {
+          const anyFault = (live.nodeStates || []).some(s => ['FAULT', 'FAILED', 'TIMEOUT'].includes(s.status));
+          nextTone = anyFault ? 'error' : 'fault';
+          nextMeta = anyFault ? '✗  FAULT' : '○';
+        } else if (node.schemeNodeId) {
+          const st = bySchemeId.get(node.schemeNodeId);
+          const status = currentNodeId === node.schemeNodeId ? 'RUNNING' : (st?.status || 'PENDING');
+          const dur = st?.durationMs ?? st?.execution?.durationMs;
+          const durStr = Number.isFinite(dur) ? `${dur.toFixed(1)} ms` : '';
+          if (status === 'RUNNING') {
+            nextTone = 'warn';
+            nextMeta = '● 运行中…';
+            running = true;
+          } else if (['VALID', 'SUCCEEDED', 'NOT_FOUND', 'COMPLETED'].includes(status)) {
+            nextTone = 'ok';
+            nextMeta = durStr ? `✓  ${durStr}` : '✓';
+          } else if (['FAULT', 'FAILED', 'TIMEOUT'].includes(status)) {
+            nextTone = 'error';
+            nextMeta = durStr ? `✗  ${durStr}` : '✗  FAULT';
+          } else {
+            nextTone = 'muted';
+            nextMeta = '○';
+          }
+        }
+
+        group.setAttribute('data-flow', nextTone);
+        group.classList.toggle('is-running', running);
+        metaEl.textContent = nextMeta;
+        toneById.set(nodeId, nextTone);
+      }
+
+      for (const w of wireEls) {
+        const fromTone = toneById.get(w.fromNode.id) || 'muted';
+        const toTone = toneById.get(w.toNode.id) || 'muted';
+        let wireTone = w.fault ? 'fault' : 'muted';
+        if (w.fault) {
+          wireTone = fromTone === 'error' ? 'error' : 'fault';
+        } else if (fromTone === 'ok' && (toTone === 'ok' || toTone === 'warn')) {
+          wireTone = 'ok';
+        } else if (fromTone === 'ok' && toTone === 'error') {
+          wireTone = 'error';
+        }
+        w.pathEl.setAttribute('data-flow', wireTone);
+        w.pathEl.setAttribute('marker-end', `url(#${id}-${wireTone})`);
+        if (w.labelEl) w.labelEl.setAttribute('data-flow', wireTone);
+      }
     },
     move(active, key) {
       if (key === 'j' || key === 'k') return active + (key === 'j' ? 1 : -1);

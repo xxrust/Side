@@ -1,12 +1,10 @@
+import {resultGeometryPoints} from '../result-geometry.js';
 export const contourObjects = run => (run?.structuredLayers || []).flatMap(layer => layer.objects || []);
 const isModel = item => item.id.endsWith('-model') && item.points.length >= 20;
 
 export function structuredOverlay(run) {
   const objects = contourObjects(run).map(({id = '', label = '', geometry}) => ({
-    id, label, points: (geometry?.points || []).map(point => {
-      const [x, y] = Array.isArray(point) ? point : [point?.x, point?.y];
-      return {x, y};
-    }).filter(({x, y}) => Number.isFinite(x) && Number.isFinite(y)),
+    id, label, points: resultGeometryPoints(geometry),
     group: id.startsWith('lid') ? 'lid' : id.startsWith('pkg') ? 'pkg' : 'other',
   })).filter(item => item.points.length);
   const models = new Set(objects.filter(isModel).map(item => item.group));
@@ -36,7 +34,13 @@ export function paintStructuredOverlay(ctx, overlay, toScreen, paintBadge) {
     ctx.save();
     ctx.strokeStyle = ctx.fillStyle = item.color;
     ctx.lineWidth = item.lineWidth;
-    if (item.isSupport || !rest.length) {
+    if (item.type === 'circle' && item.measurementRole) {
+      const center = toScreen(item.geometry.center);
+      const edge = toScreen({x: item.geometry.center.x + item.geometry.radius, y: item.geometry.center.y});
+      ctx.beginPath();
+      ctx.arc(center.x, center.y, Math.hypot(edge.x - center.x, edge.y - center.y), 0, Math.PI * 2);
+      ctx.stroke();
+    } else if (item.isSupport || !rest.length) {
       ctx.globalAlpha = item.isSupport ? 0.35 : 1;
       ctx.beginPath();
       for (const point of points) ctx.rect(point.x - 0.75, point.y - 0.75, 1.5, 1.5);

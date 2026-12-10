@@ -1065,6 +1065,16 @@ button.v2-tui-hint:focus-visible,
 .v2-flow-svg-node[data-flow='fault'] .v2-flow-svg-card { stroke-dasharray: 3 3; }
 .v2-flow-svg-node:hover .v2-flow-svg-card { fill: #182130; }
 .v2-flow-svg-node[aria-current='true'] .v2-flow-svg-card { stroke: #38bdf8; stroke-width: 2; }
+.v2-flow-svg-node.is-running .v2-flow-svg-card {
+  stroke: #fbbf24;
+  stroke-width: 2.2;
+  fill: rgba(251, 191, 36, 0.12);
+  animation: v2-flow-pulse 0.9s ease-in-out infinite alternate;
+}
+@keyframes v2-flow-pulse {
+  from { stroke-opacity: 1; }
+  to { stroke-opacity: 0.45; }
+}
 .v2-flow-svg-title { fill: #e0e7f0; font-size: 13px; }
 .v2-flow-svg-meta { fill: var(--flow-accent, #9ba9bb); font-size: 11px; }
 .v2-flow-svg-node .v2-flow-svg-ordinal { fill: #9ba9bb; font-size: 10px; text-anchor: start; }
