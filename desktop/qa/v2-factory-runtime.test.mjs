@@ -3,7 +3,7 @@ import {createRequire} from 'node:module';
 import fs from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
-import {compileFactoryBundle, lintFactoryBundle, FACTORY_BUNDLE_SCHEMA} from '../src/factory/bundle-contract.js';
+import {compileFactoryBundle, lintFactoryBundle, sanitizeFieldDescription, findStudioJargonInDescription, FACTORY_BUNDLE_SCHEMA} from '../src/factory/bundle-contract.js';
 import {compileWorkpiecePlan} from '../src/workpiece-plan.js';
 import {evaluateSample, runWhatIfReplay, buildTelemetryRows, applyParamOverridesToScheme, computeParamOverridesKey} from '../src/factory/evaluation-engine.js';
 import {computeSpcMetrics, runMsaStudy, evaluateReleaseGate, buildSpcChartSvg} from '../src/factory/quality-engine.js';
@@ -11,6 +11,8 @@ import {FactoryRuntimeHmi} from '../src/factory/runtime-hmi.js';
 import {WysiwygCanvas} from '../src/factory/wysiwyg-canvas.js';
 import {resultGeometryPoints} from '../src/result-geometry.js';
 import {structuredOverlay} from '../src/v2/structured-overlay.js';
+import {buildParameterGuide, resolveParameterGuide} from '../src/factory/parameter-guide.js';
+import {parsePlcPointTableCsv, createDemoIntegratedStationSpec, lintMachineSpec} from '../src/factory/machine-spec.js';
 
 const padcQaProject = process.env.AGENTCV_PADC_QA_PROJECT;
 const padcQaNative = process.env.AGENTCV_PADC_QA_NATIVE;
@@ -70,8 +72,8 @@ test('template canvas wheel zoom and fit restore the same view at 2× pixel dens
   }
 });
 
-test('real padC archive and native rerun show the original contour, equivalent circle, radius line and same-object verdict', {
-  skip: !padcQaProject || !padcQaNative,
+test('real padC archive preserves left evidence and static parameter guides (optional native rerun)', {
+  skip: !padcQaProject,
 }, t => {
   const {JSDOM} = createRequire(import.meta.url)('../../qa/node_modules/jsdom');
   const {window} = new JSDOM('<div id=mount></div>');
@@ -79,13 +81,13 @@ test('real padC archive and native rerun show the original contour, equivalent c
   globalThis.document = window.document;
   t.after(() => { globalThis.document = previous; window.close(); });
   const project = JSON.parse(fs.readFileSync(path.join(padcQaProject, 'manifest.agentcv.json'))).project;
-  const native = JSON.parse(fs.readFileSync(padcQaNative));
+  const native = padcQaNative ? JSON.parse(fs.readFileSync(padcQaNative)) : null;
   const original = project.images[0].dataURL;
   const imageUrl = 'data:' + original.mime + ';base64,' + fs.readFileSync(path.join(padcQaProject, original.$asset)).toString('base64');
   const mount = document.getElementById('mount');
   window.HTMLCanvasElement.prototype.getContext = () => null;
-  assert.ok(native.runs.every(run => run.status === 'SUCCEEDED'));
-  const rerun = {...project, algorithmRuns: native.runs, datasetExecutions: [{
+  if (native) assert.ok(native.runs.every(run => run.status === 'SUCCEEDED'));
+  const rerun = native && {...project, algorithmRuns: native.runs, datasetExecutions: [{
     id: native.executionId, units: [{imageIds: [project.activeId], runIds: native.runs.map(run => run.runId)}],
   }]};
   const click = selector => {
@@ -95,7 +97,7 @@ test('real padC archive and native rerun show the original contour, equivalent c
   };
   const selectCheck = id => click(`[data-check-id=${id}] .fh-check-head`);
   const evidence = () => mount.querySelector('.fh-step-evidence');
-  for (const [data, glueRunId] of [[project, 'py-fe-glue-real'], [rerun, native.runs.find(run => run.schemeNodeId === 'glue').runId]]) {
+  for (const [data, glueRunId] of [[project, 'py-fe-glue-real'], ...(native ? [[rerun, native.runs.find(run => run.schemeNodeId === 'glue').runId]] : [])]) {
     const bundle = compileFactoryBundle(data, {imageResolver: () => imageUrl});
     assert.deepEqual(bundle.contracts.lintIssues.filter(i => i.severity === 'error'), []);
     const sample = bundle.goldenSamples[0];
@@ -109,40 +111,138 @@ test('real padC archive and native rerun show the original contour, equivalent c
       click('.fh-toggle-pill');
       assert.equal(evidence().dataset.imageId, sample.id);
       assert.equal(evidence().dataset.runId, glueRunId);
+      const guide = () => mount.querySelector('.fh-parameter-guide');
+      assert.equal(guide().open, false);
+      guide().querySelector('summary').click();
+      assert.equal(guide().open, true);
+      const illustration = guide().innerHTML;
+      assert.match(illustration, /R = √/);
+      assert.match(illustration, /源轮廓/);
+      assert.equal(evidence().querySelector('svg, image'), null);
+      const overlays = () => hmi.canvasSetup._matchingOverlays(hmi.selectedCheckId, hmi.selectedInstanceId, hmi.selectedWorkpieceId);
       const readCircle = () => {
-        const circle = evidence().querySelector('circle[data-evidence-role=measurement]');
+        const circle = overlays().find(o => o.type === 'circle');
         assert.ok(circle);
-        assert.equal(circle.dataset.objectId, 'crystal-01');
-        assert.equal(circle.dataset.targetId, 'padA');
-        return ['cx', 'cy', 'r'].map(attr => Number(circle.getAttribute(attr)));
+        return [circle.geometry.center.x, circle.geometry.center.y, circle.geometry.radius];
       };
       assert.deepEqual(readCircle(), [638.21, 1045.21, 37.72]);
-      assert.equal(evidence().querySelector('image').getAttribute('href'), imageUrl);
-      const source = evidence().querySelector('polygon[data-evidence-role=source]');
-      assert.ok(source);
       const dots = data.algorithmRuns.find(run => run.runId === glueRunId).artifacts.find(a => a.id === 'dots').data;
       const dot = dots.rows.find(row => row.instanceId === 'crystal-01' && row.pad === 'padA');
-      assert.equal(source.getAttribute('points'), dot.outline_xy.map(point => point.join(',')).join(' '));
-      assert.equal(evidence().querySelector('[data-evidence-role=radius]').getAttribute('points'), '638.21,1045.21 675.9300000000001,1045.21');
-      assert.equal(evidence().querySelectorAll('[data-evidence-role]').length, 3);
+      assert.deepEqual(overlays().find(o => o.role === 'source').geometry.points, dot.outline_xy.map(([x,y]) => ({x,y})));
+      assert.equal(overlays().length, 3);
       assert.match(evidence().textContent, /75\.44 μm.*92.*PASS/);
+      // Visible shop-floor summary uses plain Chinese and hides internal runId / raw filenames / geometry jargon inside collapsed details
+      const visibleSummary = evidence().querySelector('.fh-evidence-summary').textContent;
+      assert.match(visibleSummary, /padA.*75\.44 μm.*合格/);
+      assert.doesNotMatch(visibleSummary, /py-fe-glue-real|步骤\s+glue|基准拟合直边|法向量测线|PASS/);
+      assert.equal(evidence().querySelector('.fh-diag-details').open, false);
       click('.fh-stepper:last-child .fh-stepper-val-btn');
       for (const key of ['7', '5', '确认']) click(`.fh-kp-key[data-key="${key}"]`);
       assert.match(evidence().textContent, /75\.44 μm.*75.*NG/);
       assert.deepEqual(readCircle(), [638.21, 1045.21, 37.72]);
+      assert.equal(guide().innerHTML, illustration);
+      assert.equal(guide().open, true);
       click('.fh-stepper:last-child .fh-stepper-val-btn');
       for (const key of ['9', '2', '确认']) click(`.fh-kp-key[data-key="${key}"]`);
       assert.match(evidence().textContent, /75\.44 μm.*92.*PASS/);
       click('[data-instance-id=crystal-01_padb]');
-      assert.equal(evidence().querySelector('circle').dataset.targetId, 'padB');
+      assert.notDeepEqual(readCircle(), [638.21, 1045.21, 37.72]);
+      assert.equal(guide().innerHTML, illustration);
+      assert.equal(guide().open, true);
       assert.match(evidence().textContent, /80\.27 μm/);
       click('.fh-detail-back');
       selectCheck('chk_padc_normal');
       assert.match(evidence().textContent, /79\.3 μm.*法向量测线/);
-      assert.equal(evidence().querySelector('circle'), null);
-      assert.equal(evidence().querySelector('[data-evidence-role=measurement]').getAttribute('points'), '570.4,1428.9 575.31,1468.24');
+      assert.equal(guide().open, false);
+      assert.match(guide().innerHTML, /基准直边/);
+      assert.doesNotMatch(guide().innerHTML, /R = √/);
+      assert.deepEqual(overlays().find(o => o.role === 'measurement').geometry.points, [{x: 570.4, y: 1428.9}, {x: 575.31, y: 1468.24}]);
+      click('.fh-detail-back');
+      selectCheck('chk_glue_radius');
+      assert.equal(guide().open, true);
+      guide().querySelector('summary').dispatchEvent(new window.KeyboardEvent('keydown', {key: ' ', bubbles: true, cancelable: true}));
+      assert.equal(guide().open, false);
+      guide().querySelector('summary').dispatchEvent(new window.KeyboardEvent('keydown', {key: 'Enter', bubbles: true, cancelable: true}));
+      assert.equal(guide().open, true);
+      const workpiece = mount.querySelector('.fh-tpl-select');
+      const another = [...workpiece.options].find(option => option.value !== workpiece.value);
+      assert.ok(another);
+      workpiece.value = another.value;
+      workpiece.dispatchEvent(new window.Event('change'));
+      assert.equal(guide().innerHTML, illustration);
+      assert.equal(guide().open, true);
+      assert.notDeepEqual(readCircle(), [638.21, 1045.21, 37.72]);
+      // The existing replay pool explicitly marks derived images; their identities
+      // must still fail evidence binding while the definition guide stays fixed.
+      hmi.sampleIdx = 1;
+      hmi.render();
+      assert.equal(guide().innerHTML, illustration);
+      assert.equal(guide().open, true);
+      assert.equal(overlays().length, 0);
+      assert.match(evidence().textContent, /缺少当前目标的可校验量测证据/);
+
     } finally { hmi.destroy(); }
   }
+});
+
+test('guide exports fixed L1 figures and authored group content; unknown legacy definitions have no invented diagram', t => {
+  const {JSDOM} = createRequire(import.meta.url)('../../qa/node_modules/jsdom');
+  const {window} = new JSDOM('<main></main>');
+  t.after(() => window.close());
+  const sha = 'a'.repeat(64);
+  const documentation = `定位只筛选灰度亮框，非模板相关性。\n\n![固定定义图](agentcv-figure:${sha})\n\n` + '```svg\n<svg xmlns="http://www.w3.org/2000/svg"><text>定位阈值 T</text></svg>\n```';
+  const bundle = compileFactoryBundle({images: [{id: 'i'}], resourceAssets: [{sha256: sha, dataURL: 'data:image/png;base64,AA=='}],
+    purposeScheme: {operatorGraph: {nodes: [{id: 'locate', documentation, params: {rim_gray_level: 150}}], edges: []}},
+  });
+  const restored = JSON.parse(JSON.stringify(bundle));
+  const check = {id: 'gate', nodeId: 'locate', tunableParamPaths: ['locate.rim_gray_level']};
+  const states = new Map();
+  const guide = buildParameterGuide(restored, check, states, window.document);
+  window.document.querySelector('main').append(guide);
+  assert.equal(guide.open, false);
+  assert.match(guide.textContent, /灰度亮框/);
+  assert.doesNotMatch(guide.textContent, /ZNCC/);
+  assert.equal(guide.querySelector('img').src, 'data:image/png;base64,AA==');
+  assert.match(guide.querySelector('iframe').srcdoc, /定位阈值 T/);
+  assert.equal(guide.querySelector('iframe').getAttribute('sandbox'), '');
+  guide.querySelector('summary').click();
+  assert.equal(buildParameterGuide(restored, check, states, window.document).open, true);
+  assert.equal(resolveParameterGuide({contracts: {}}, {id: 'unknown', nodeId: 'unknown'}), null);
+  assert.equal(buildParameterGuide({contracts: {}}, {id: 'unknown'}, states, window.document), null);
+  const known = resolveParameterGuide({contracts: {}}, {id: 'radius', measurementGeometry: 'area-equivalent-circle'});
+  assert.match(known.drawing, /R = √/);
+});
+
+test('malformed optional guides cannot prevent template opening or leak parameters from another node', t => {
+  const {JSDOM} = createRequire(import.meta.url)('../../qa/node_modules/jsdom');
+  const {window} = new JSDOM('<main></main>');
+  const previous = globalThis.document;
+  globalThis.document = window.document;
+  window.HTMLCanvasElement.prototype.getContext = () => null;
+  t.after(() => { globalThis.document = previous; window.close(); });
+  for (const invalid of [null, 7, false, [], {}, {documentation: 7}, {documentation: {}}, {documentation: []}]) {
+    const bundle = compileFactoryBundle({images: [{id: 'i'}], resourceAssets: [{sha256: 'a'.repeat(64), dataURL: 'data:image/png;base64,AA=='}],
+      purposeScheme: {operatorGraph: {nodes: [{id: 'n', documentation: 42, parameterGuide: invalid}], edges: []}},
+      algorithmRuns: [{runId: 'r', schemeNodeId: 'n', imageId: 'i', status: 'SUCCEEDED', result: {
+        checkDefs: [{id: 'unknown', nodeId: 'n', parameterGuide: invalid}], valuesByCheck: {unknown: [{instanceId: 'a', value: 2}]},
+      }}],
+    });
+    const hmi = new FactoryRuntimeHmi(document.querySelector('main'), {bundle, initialTab: 'setup'});
+    try {
+      document.querySelector('[data-check-id=unknown] .fh-check-head').click();
+      assert.ok(document.querySelector('.fh-check-body'));
+      assert.equal(document.querySelector('.fh-parameter-guide'), null);
+    } finally { hmi.destroy(); }
+    const legacy = {pipeline: {nodes: [{id: 'n', documentation: invalid, parameterGuide: invalid}]}, contracts: {tunableParams: []}};
+    assert.equal(resolveParameterGuide(legacy, {id: 'c', nodeId: 'n', measurementGeometry: 'constructor', parameterGuide: invalid}), null);
+  }
+  const good = {nodeId: 'n', paramPath: 'shared.threshold', label: '本组'};
+  const bundle = {pipeline: {nodes: [{id: 'n', parameterGuide: {documentation: '本组定位定义'}}]}, contracts: {
+    tunableParams: [good, {...good, nodeId: 'other', label: '其他组'}],
+  }};
+  const guide = resolveParameterGuide(bundle, {id: 'c', nodeId: 'n', parameterGuide: {documentation: 42}, tunableParamPaths: ['shared.threshold']});
+  assert.equal(guide.documentation, '本组定位定义');
+  assert.deepEqual(guide.parameters, [good]);
 });
 
 test('generic result geometry supports rectangles, measured segments and positive circles', () => {
@@ -355,43 +455,69 @@ test('FactoryRuntimeHmi renders WYSIWYG touchscreen config, blocked-upstream jum
   const hmi = new FactoryRuntimeHmi(mount, {bundle});
   t.after(() => hmi.destroy());
 
-  // Starts on clean 3-meter walk-by Main Monitor: beacon + 4 KPIs (incl. defect rate) + NG Pareto, zero flowchart/param clutter
+  // Global topbar stays pure navigation + passive state badge: zero operational buttons duplicated across tabs
+  const topbar = mount.querySelector('.fh-topbar');
+  assert.equal(topbar.querySelector('.fh-role-pill'), null);
+  assert.equal(topbar.querySelector('.fh-reset-alarm-btn'), null);
+  assert.equal(topbar.querySelector('.fh-lot-pill'), null);
+  assert.equal(topbar.querySelector('.fh-save-pill'), null);
+  assert.ok(topbar.querySelector('.fh-state-badge'));
+
+  // Starts on clean 3-meter walk-by Main Monitor: beacon + 4 KPIs + NG Pareto + single-owner LOT/State/Fault Reset
   const monPane = mount.querySelector('.fh-pane-monitor');
   assert.equal(monPane.hidden, false);
   assert.ok(monPane.querySelector('.fh-beacon-big'));
   assert.equal(monPane.querySelectorAll('.fh-kpi-card').length, 4);
   assert.match(monPane.textContent, /不良率/);
   assert.ok(monPane.querySelector('.fh-ng-pareto'));
+  assert.ok(monPane.querySelector('.fh-lot-pill'));
+  assert.ok(monPane.querySelector('.fh-state-pill'));
+  assert.ok(monPane.querySelector('.fh-reset-alarm-btn'));
   assert.equal(monPane.querySelector('.fh-flow-diagram'), null);
   assert.equal(monPane.querySelector('.fh-check-card'), null);
 
-  // Switch to WYSIWYG Setup tab with dependency cards
+  // Switch to WYSIWYG Setup tab: top area stays strictly clean (no fault simulation bar, no flowchart strip, no production controls)
   mount.querySelector('.fh-tab[data-tab="setup"]').click();
   assert.equal(mount.querySelector('.fh-pane-setup').hidden, false);
+  assert.equal(mount.querySelector('.fh-sim-bar').hidden, true);
+  assert.equal(mount.querySelector('.fh-flow-strip').hidden, true);
+  assert.equal(mount.querySelector('.fh-pane-setup .fh-flow-diagram'), null);
   assert.ok(mount.querySelector('.fh-check-card[data-check-id="chk_glue_top"]'));
 
-  // Trigger upstream gate failure simulation -> downstream cards show BLOCKED_UPSTREAM + root-cause jump
-  const simBtn = [...mount.querySelectorAll('.fh-sim-pill')].find(b => b.textContent.includes('BLOCKED'));
+  // Trigger upstream gate failure simulation from 验机 & 运维 (Manual), then verify BLOCKED_UPSTREAM in Setup
+  mount.querySelector('.fh-tab[data-tab="manual"]').click();
+  const simBtn = [...mount.querySelectorAll('.fh-pane-manual .fh-sim-pill')].find(b => b.textContent.includes('BLOCKED'));
   assert.ok(simBtn);
   simBtn.click();
+  mount.querySelector('.fh-tab[data-tab="setup"]').click();
+  assert.equal(mount.querySelector('.fh-sim-bar').hidden, false);
   assert.match(mount.querySelector('.fh-mini-verdict').textContent, /FAULT/);
   assert.ok(mount.querySelector('.fh-check-card.is-blocked'));
   assert.match(mount.querySelector('.fh-blocked-bar').textContent, /绝不填 0/);
 
-  // Clicking active alarm bar jumps straight to Living Manual & focuses the matching alarm card
+  // Clicking active alarm bar jumps straight to Living Manual's Option B Master-Detail Alarm screen (5 items/page left rail + single-fault right panel)
   mount.querySelector('.fh-alarm-strip').click();
   assert.equal(mount.querySelector('.fh-pane-manual').hidden, false);
   assert.ok(mount.querySelector('.fh-alarm-card.is-focused'));
+  assert.equal(mount.querySelectorAll('.fh-pane-manual .fh-fault-item').length, 5);
+  assert.ok(mount.querySelector('.fh-pane-manual .fh-fault-detail .fh-step-card'));
+  const nextAlarmPage = [...mount.querySelectorAll('.fh-pane-manual .fh-page-btn')].find(b => b.textContent.includes('下一页'));
+  assert.ok(nextAlarmPage && !nextAlarmPage.disabled);
+  nextAlarmPage.click();
+  assert.match(mount.querySelector('.fh-pane-manual .fh-page-info').textContent, /2 \/ 2/);
 
-  // Scientific MSA qualification runs and outputs AIAG grade + %P/T + NDC table
+  // Switch to Verify sub-tab -> Scientific MSA qualification runs and outputs AIAG grade + %P/T + NDC table
+  mount.querySelector('.fh-pane-manual .fh-sub-tab[data-subtab="verify"]').click();
   const msaBtn = [...mount.querySelectorAll('.fh-touch-btn')].find(b => b.textContent.includes('MSA 科学验机'));
   assert.ok(msaBtn);
   msaBtn.click();
   assert.match(mount.querySelector('.fh-golden-banner').textContent, /MSA 综合结论/);
   assert.ok(mount.querySelector('.fh-msa-table'));
 
-  // Operator Fault Reset button clears simulated FAULT latch
-  mount.querySelector('.fh-reset-alarm-btn').click();
+  // Fault Reset lives exclusively on Main Monitor (not duplicated in topbar or fault manual)
+  assert.equal(mount.querySelector('.fh-pane-manual .fh-reset-alarm-btn'), null);
+  mount.querySelector('.fh-tab[data-tab="monitor"]').click();
+  mount.querySelector('.fh-pane-monitor .fh-reset-alarm-btn').click();
   assert.equal(hmi.faultSimulation, null);
 
   // Switch to Replay & SPC tab -> Release Gate + SPC SVG charts + NG Wall all render cleanly
@@ -544,6 +670,9 @@ test('multi-image classification bundle enforces strict imageId overlay alignmen
   assert.match(mount.querySelector('.fh-pane-monitor').textContent, /不良率.*50\.0%/);
   assert.match(mount.querySelector('.fh-pane-monitor .fh-ng-pareto').textContent, /未焊.*1 件 · 100%/);
   mount.querySelector('.fh-tab[data-tab="setup"]').click();
+  // Classification flow is hidden by default in Setup to keep top canvas uncluttered, and opens on explicit toggle
+  assert.equal(mount.querySelector('.fh-pane-setup .fh-flow-diagram'), null);
+  mount.querySelector('.fh-flow-toggle-btn').click();
   assert.ok(mount.querySelector('.fh-pane-setup .fh-flow-diagram'));
   assert.equal(mount.querySelectorAll('.fh-pane-setup .fh-flow-node').length >= 5, true);
   // Jump to UNWELDED sample -> NG reason box appears with real measured vs limit numbers
@@ -578,9 +707,15 @@ test('multi-image classification bundle enforces strict imageId overlay alignmen
   assert.equal(mount.querySelectorAll('.fh-check-card').length >= 3, true);
   assert.equal(mount.querySelectorAll('.fh-pane-setup .fh-stepper-val-btn').length, 0);
 
-  // Save mode toggle & LOT switch work cleanly
-  mount.querySelector('.fh-save-pill').click();
+  // Save mode toggle lives exclusively in 验机 & 运维 -> 存图与设备 IO; recipe import lives in 设置 -> 本机配方库
+  mount.querySelector('.fh-tab[data-tab="manual"]').click();
+  mount.querySelector('.fh-pane-manual .fh-sub-tab[data-subtab="ops"]').click();
+  mount.querySelector('.fh-pane-manual .fh-save-pill').click();
   assert.equal(hmi.imageSaveMode, 'all');
+
+  mount.querySelector('.fh-tab[data-tab="settings"]').click();
+  mount.querySelector('.fh-pane-settings .fh-sub-tab[data-subtab="recipes"]').click();
+  assert.ok(mount.querySelector('.fh-pane-settings .fh-import-recipe-btn'));
 });
 
 test('quality-engine computes SPC Cpk/Ppk/Nelson drift rules, MSA %P/T & NDC, and release gate blocking', () => {
@@ -1113,4 +1248,580 @@ test('factory bundle and scheme lint prevent cross-node tunable parameter leakag
   assert.equal(dynBundle.goldenSamples[0].overlays.every(o => Boolean(o.checkId)), true);
   assert.equal(dynBundle.goldenSamples[0].overlays.find(o => o.id === 'crystal-01_padA').checkId, 'chk_glue_radius');
   assert.equal(dynBundle.goldenSamples[0].overlays.find(o => o.id === 'crystal-01_padA_center_top').role, 'measurement');
+});
+
+test('wysiwyg canvas preserves context overlays and badges alongside verified measurementEvidence, and binds center_to_rim + segment guide', async t => {
+  const {resolveParameterGuide} = await import('../src/factory/parameter-guide.js');
+  const {WysiwygCanvas} = await import('../src/factory/wysiwyg-canvas.js');
+  const {JSDOM} = createRequire(import.meta.url)('../../qa/node_modules/jsdom');
+  const {window} = new JSDOM('<!doctype html><html><body><div id="mount"></div></body></html>');
+  const prevDoc = globalThis.document;
+  const prevWin = globalThis.window;
+  globalThis.document = window.document;
+  globalThis.window = window;
+  t.after(() => { globalThis.document = prevDoc; globalThis.window = prevWin; window.close(); });
+
+  // 1) segment parameter guide resolves a built-in SVG diagram
+  const segGuide = resolveParameterGuide({pipeline: {nodes: []}, contracts: {tunableParams: []}}, {
+    id: 'chk_seg', nodeId: 'n1', measurementMetricId: 'span', measurementGeometry: 'segment',
+  });
+  assert.ok(segGuide && segGuide.drawing.includes('<svg'));
+
+  // 2) dots.rows with center_to_rim binds chk_glue_top & chk_glue_side with normal-segment + sourceGeometry
+  const proj = padcProjectFixture();
+  proj.algorithmRuns.push({
+    runId: 'run-glue-1',
+    schemeNodeId: 'glue',
+    imageId: 'img-1',
+    status: 'SUCCEEDED',
+    sourceBinding: {images: [{imageId: 'img-1'}]},
+    artifacts: [{
+      id: 'dots',
+      type: 'json',
+      data: {
+        unit: 'μm',
+        rows: [
+          {
+            instanceId: 'left',
+            pad: 'padA',
+            measured: true,
+            center_xy: [210, 160],
+            equivalent_radius_px: 38.0,
+            equivalent_radius_um: 76.0,
+            outline_xy: Array.from({length: 36}, (_, i) => {
+              const polyR = 38.0 / Math.sqrt((36 * Math.sin((2 * Math.PI) / 36)) / (2 * Math.PI));
+              const a = (i / 36) * Math.PI * 2;
+              return [Number((210 + polyR * Math.cos(a)).toFixed(2)), Number((160 + polyR * Math.sin(a)).toFixed(2))];
+            }),
+            center_to_rim: {
+              top: {distance_um: 144.0, endpoints_xy: [[210, 160], [210, 88]], fitted_line_xy: [[140, 88], [280, 88]]},
+              right: {distance_um: 156.0, endpoints_xy: [[210, 160], [288, 160]], fitted_line_xy: [[288, 90], [288, 230]]},
+            },
+          },
+        ],
+      },
+    }],
+  });
+  const bundle = compileFactoryBundle(proj);
+  const topChk = bundle.contracts.output.checks.find(c => c.id === 'chk_glue_top');
+  const sideChk = bundle.contracts.output.checks.find(c => c.id === 'chk_glue_side');
+  assert.equal(topChk.measurementMetricId, 'center-to-top');
+  assert.equal(sideChk.measurementMetricId, 'center-to-side');
+  const sample = bundle.goldenSamples[0];
+  const topRow = sample.valuesByCheck.chk_glue_top.find(r => r.objectId === 'left' && r.targetId === 'padA');
+  assert.equal(topRow.measurementEvidence?.kind, 'normal-segment');
+  assert.equal(topRow.measurementEvidence?.sourceGeometry?.points?.length, 2);
+
+  // 3) _paintFrame paints BOTH verified measurementEvidence AND context overlays + value badges (no early return wipe!)
+  const ops = [];
+  const fakeCtx = new Proxy({
+    save() {}, restore() {}, setTransform() {}, clearRect() {},
+    beginPath() { ops.push('beginPath'); },
+    moveTo() {}, lineTo() {}, closePath() {},
+    arc() { ops.push('arc'); },
+    stroke() { ops.push('stroke'); },
+    fill() { ops.push('fill'); },
+    fillRect() {}, strokeRect() {}, rect() {}, drawImage() {}, setLineDash() {}, roundRect() {},
+    fillText(txt) { ops.push(`text:${txt}`); },
+    measureText: txt => ({width: String(txt).length * 7}),
+  }, {
+    set(target, key, val) { target[key] = val; return true; },
+  });
+
+  window.HTMLCanvasElement.prototype.getContext = () => fakeCtx;
+  const mount = document.getElementById('mount');
+  const canvas = new WysiwygCanvas(mount, {mode: 'setup', onSelectCheck: () => {}});
+  canvas.canvas.width = 800;
+  canvas.canvas.height = 600;
+  canvas.imgWidth = 2448;
+  canvas.imgHeight = 2048;
+  canvas.sample = sample;
+  canvas.evaluation = evaluateSample(bundle, sample);
+  canvas.selectedCheckId = 'chk_glue_radius';
+  canvas.focusWorkpieceId = 'left';
+  canvas._paintFrame(fakeCtx, 800, 600);
+
+  // Circle rendered (`arc`), radius label `R` rendered, AND sibling/context overlays kept (NOT wiped by early return!)
+  assert.ok(ops.includes('arc'));
+  assert.ok(ops.some(op => op === 'text:R'));
+  assert.ok(ops.some(op => op.startsWith('text:') && op.includes('76')));
+  assert.ok(ops.filter(op => op === 'stroke').length >= 6);
+});
+
+test('lintFactoryBundle flags raw technical jargon in field-facing titles, parameter labels, and category names', () => {
+  const cleanBundle = compileFactoryBundle(padcProjectFixture());
+  assert.equal(cleanBundle.contracts.lintIssues.filter(i => i.code === 'FIELD_LABEL_TECHNICAL_LEAK').length, 0);
+
+  const leaky = JSON.parse(JSON.stringify(cleanBundle));
+  leaky.contracts.output.checks[0].title = 'chk_glue_top · py-fe-glue-real';
+  leaky.contracts.tunableParams[0].label = 'rim.rim_gray_level';
+  leaky.contracts.classification = {categories: [{id: 'ng1', label: 'BLOCKED_UPSTREAM'}]};
+  const issues = lintFactoryBundle(leaky).filter(i => i.code === 'FIELD_LABEL_TECHNICAL_LEAK');
+  assert.equal(issues.length, 3);
+  assert.ok(issues.some(i => i.path.includes('.title')));
+  assert.ok(issues.some(i => i.path.includes('.label') && i.path.includes('tunableParams')));
+  assert.ok(issues.some(i => i.path.includes('categories')));
+
+  // Alarm catalog stays concise and never dumps raw Studio algorithm prose or BLOCKED_UPSTREAM into operator cards
+  const verboseProj = padcProjectFixture();
+  verboseProj.understanding.current.content.nuisanceFactors = [{
+    id: 'n1',
+    name: 'padB 下方电极凸片与「非胶点」窄暗带（#10）',
+    description: '位于 padB 胶点正下方的亮色电极凸片，通过 separate_electrode_tab 检测谷值，x∈(0.12,0.88)，rim_gray_level=150',
+    state: 'known',
+    sourceIds: ['s1'],
+  }];
+  const verboseBundle = compileFactoryBundle(verboseProj);
+  const v003 = verboseBundle.contracts.alarmCatalog.find(a => a.code === 'V-STOP-003');
+  assert.ok(v003);
+  assert.doesNotMatch(v003.description, /BLOCKED_UPSTREAM/);
+  assert.ok(v003.probableCauses.every(c => c.length <= 24 && !/separate_electrode_tab|rim_gray_level/.test(c)));
+  assert.ok(v003.operatorSteps.every(s => !/黄金集自检/.test(s)));
+});
+
+test('field description sanitizer + FIELD_DESC_STUDIO_LEAK lint block Studio canvas/math/code prose across all projects', () => {
+  const studioEssay = '物理单位：μm（已确认像素当量 2 μm/px；当前代码暂输出 px）。由修正后胶点轮廓的面积矩质心向 Kovar 上内缘直边 Huber 拟合线（局部 x ∈ (0.12, 0.88)、y < 0.10，对应画布 #11、#12）作正交投影的欧氏距离。参考图实测 72.08–77.16 px（144.16–154.32 μm；中间 padA 72.08 px / 144.16 μm，画布 #12 约 71.67 px / 143.34 μm）。当前暂无公差要求。';
+
+  // 1) Generic distillation without any domain fallback works on arbitrary future projects
+  assert.ok(findStudioJargonInDescription(studioEssay));
+  const distilled = sanitizeFieldDescription(studioEssay);
+  assert.ok(distilled.length > 8 && distilled.length <= 65, `unexpected distilled: ${distilled}`);
+  assert.equal(findStudioJargonInDescription(distilled), null);
+  assert.doesNotMatch(distilled, /画布|#|Huber|x\s*∈|当前代码|参考图实测|当前暂无公差/);
+
+  // 2) Generic non-padC project compiling ontology quantities auto-sanitizes & preserves studioDescription
+  const genericProj = {
+    name: 'generic-connector',
+    activeId: 'img1',
+    images: [{id: 'img1', name: 'connector.bmp', width: 640, height: 480}],
+    understanding: {
+      revision: 1,
+      current: {
+        content: {
+          goal: '检测连接器插针间距',
+          quantities: [{
+            id: 'qty_pin_pitch',
+            name: '插针中心距',
+            unit: 'μm',
+            description: studioEssay,
+            state: 'known',
+            sourceIds: ['s1'],
+          }],
+        },
+      },
+    },
+    schemes: [{
+      id: 's1',
+      name: 'default',
+      nodes: [{id: 'measure', title: '插针量测', params: {}}],
+      edges: [],
+    }],
+    algorithmRuns: [],
+  };
+  const genericBundle = compileFactoryBundle(genericProj);
+  const pinChk = genericBundle.contracts.output.checks.find(c => c.id === 'chk_qty_pin_pitch');
+  assert.ok(pinChk);
+  assert.equal(findStudioJargonInDescription(pinChk.description), null);
+  assert.equal(pinChk.studioDescription, studioEssay);
+  assert.equal(genericBundle.contracts.lintIssues.filter(i => i.code === 'FIELD_DESC_STUDIO_LEAK').length, 0);
+
+  // 3) PadC project (synthetic + real archive when provided) compiles clean descriptions with zero studio leaks
+  const padcProj = padcProjectFixture();
+  padcProj.understanding.current.content.quantities = [{
+    id: 'qty_glue_center_to_top',
+    name: '胶点质心至上内缘垂距',
+    description: studioEssay,
+    state: 'known',
+    sourceIds: ['s1'],
+  }];
+  const padcBundle = compileFactoryBundle(padcProj);
+  const topChk = padcBundle.contracts.output.checks.find(c => c.id === 'chk_glue_top');
+  assert.ok(topChk);
+  assert.equal(topChk.description, '测量导电胶点质心到上内缘直边的垂直距离。');
+  assert.equal(topChk.studioDescription, studioEssay);
+  assert.equal(padcBundle.contracts.lintIssues.filter(i => i.code === 'FIELD_DESC_STUDIO_LEAK').length, 0);
+
+  if (padcQaProject && fs.existsSync(path.join(padcQaProject, 'manifest.agentcv.json'))) {
+    const manifest = JSON.parse(fs.readFileSync(path.join(padcQaProject, 'manifest.agentcv.json'), 'utf8'));
+    const realBundle = compileFactoryBundle(manifest.project);
+    for (const chk of realBundle.contracts.output.checks) {
+      assert.equal(findStudioJargonInDescription(chk.description), null, `leaky check ${chk.id}: ${chk.description}`);
+      assert.doesNotMatch(chk.description, /画布\s*#|Huber|x\s*∈|当前代码|参考图实测|0\.\.N|BLOCKED_UPSTREAM/);
+    }
+    assert.equal(realBundle.contracts.lintIssues.filter(i => i.code === 'FIELD_DESC_STUDIO_LEAK').length, 0);
+  }
+
+  // 4) lintFactoryBundle flags raw un-sanitized Studio essays in both check.description and tunable.tuningHint
+  const leaky = JSON.parse(JSON.stringify(padcBundle));
+  leaky.contracts.output.checks[0].description = studioEssay;
+  leaky.contracts.tunableParams[0].tuningHint = '对应画布 #14，局部 x ∈ (0.12, 0.88)，当前代码暂输出 px';
+  const descLeaks = lintFactoryBundle(leaky).filter(i => i.code === 'FIELD_DESC_STUDIO_LEAK');
+  assert.equal(descLeaks.length, 2);
+  assert.ok(descLeaks.some(i => i.path.endsWith('.description')));
+  assert.ok(descLeaks.some(i => i.path.endsWith('.tuningHint')));
+
+  // 5) Runtime HMI defense-in-depth sanitizes legacy saved bundles & tucks raw Studio prose inside collapsed diagnostics
+  const require = createRequire(import.meta.url);
+  const {JSDOM} = require('../../qa/node_modules/jsdom');
+  const dom = new JSDOM('<!doctype html><html><body><div id="host"></div></body></html>');
+  const prevWindow = globalThis.window;
+  const prevDocument = globalThis.document;
+  const prevNode = globalThis.Node;
+  const prevResizeObserver = globalThis.ResizeObserver;
+  globalThis.window = dom.window;
+  globalThis.document = dom.window.document;
+  globalThis.Node = dom.window.Node;
+  globalThis.ResizeObserver = class { observe() {} disconnect() {} };
+  try {
+    const legacyBundle = JSON.parse(JSON.stringify(padcBundle));
+    const legacyTop = legacyBundle.contracts.output.checks.find(c => c.id === 'chk_glue_top');
+    legacyTop.description = studioEssay;
+    delete legacyTop.studioDescription;
+    const hmi = new FactoryRuntimeHmi(dom.window.document.getElementById('host'), {
+      bundle: legacyBundle,
+      initialTab: 'setup',
+      previewMode: true,
+    });
+    hmi.selectedCheckId = 'chk_glue_top';
+    hmi.setupDetailOpen = true;
+    hmi.renderSetupRight();
+    const visibleSpec = dom.window.document.querySelector('.fh-check-desc')?.textContent || '';
+    assert.ok(visibleSpec.startsWith('规格说明：'));
+    assert.doesNotMatch(visibleSpec, /画布|#|Huber|x\s*∈|当前代码|参考图实测/);
+    const diagText = dom.window.document.querySelector('.fh-diag-details')?.textContent || '';
+    assert.match(diagText, /研发规格原文/);
+    assert.match(diagText, /画布 #11/);
+    hmi.destroy();
+  } finally {
+    globalThis.window = prevWindow;
+    globalThis.document = prevDocument;
+    globalThis.Node = prevNode;
+    globalThis.ResizeObserver = prevResizeObserver;
+    dom.window.close();
+  }
+});
+
+test('WysiwygCanvas auto-maximizes when revealed from hidden 0x0 viewport without overriding manual zoom', t => {
+  const {JSDOM} = createRequire(import.meta.url)('../../qa/node_modules/jsdom');
+  const {window} = new JSDOM('<!doctype html><html><body></body></html>');
+  const prevDocument = globalThis.document;
+  globalThis.document = window.document;
+  t.after(() => {
+    window.close();
+    globalThis.document = prevDocument;
+  });
+
+  const view = new WysiwygCanvas({mode: 'setup'});
+  t.after(() => view.destroy());
+
+  // 1) Initial setData while Setup pane is hidden (0x0 rect): must defer real fit via _pendingViewportSync
+  let rect = {width: 0, height: 0};
+  view.root.getBoundingClientRect = () => rect;
+  view.setData({sample: {id: 's1', width: 1280, height: 1024, imageUrl: null, overlays: []}, evaluation: null});
+  assert.equal(view._pendingViewportSync, true);
+
+  // 2) Pane becomes visible at 1100x800: render() immediately refits to fill real viewport centered
+  rect = {width: 1100, height: 800};
+  view.render();
+  assert.equal(view._pendingViewportSync, false);
+  const expectedScale = Math.min((1100 - 40) / 1280, (800 - 40) / 1024);
+  assert.ok(Math.abs(view.camera.scale - expectedScale) < 1e-4, `expected scale ${expectedScale}, got ${view.camera.scale}`);
+  const expectedTx = (1100 - 1280 * expectedScale) / 2;
+  const expectedTy = (800 - 1024 * expectedScale) / 2;
+  assert.ok(Math.abs(view.camera.tx - expectedTx) < 0.5);
+  assert.ok(Math.abs(view.camera.ty - expectedTy) < 0.5);
+
+  // 3) Window resize while in fit mode keeps image maximized
+  rect = {width: 1400, height: 960};
+  view.render();
+  const largerScale = Math.min((1400 - 40) / 1280, (960 - 40) / 1024);
+  assert.ok(Math.abs(view.camera.scale - largerScale) < 1e-4);
+
+  // 4) Manual zoom switches to manual mode so later resize does not override user zoom
+  view.zoomBy(1.5);
+  const manualScale = view.camera.scale;
+  rect = {width: 1200, height: 860};
+  view.render();
+  assert.equal(view.camera.scale, manualScale);
+});
+
+test('Main Monitor NG Pareto handles 12 defect classes via 100% stacked bar, Top-3 + rest rollup, long-tail pin, and paginated modal', t => {
+  const {JSDOM} = createRequire(import.meta.url)('../../qa/node_modules/jsdom');
+  const dom = new JSDOM('<!doctype html><html><body><div id="host"></div></body></html>');
+  const prevWindow = globalThis.window;
+  const prevDocument = globalThis.document;
+  const prevNode = globalThis.Node;
+  const prevResizeObserver = globalThis.ResizeObserver;
+  globalThis.window = dom.window;
+  globalThis.document = dom.window.document;
+  globalThis.Node = dom.window.Node;
+  globalThis.ResizeObserver = class { observe() {} disconnect() {} };
+  t.after(() => {
+    globalThis.window = prevWindow;
+    globalThis.document = prevDocument;
+    globalThis.Node = prevNode;
+    globalThis.ResizeObserver = prevResizeObserver;
+    dom.window.close();
+  });
+
+  const bundle = compileFactoryBundle(padcProjectFixture());
+  const host = dom.window.document.getElementById('host');
+  const hmi = new FactoryRuntimeHmi(host, {bundle, initialTab: 'monitor', previewMode: true});
+  t.after(() => hmi.destroy());
+
+  // Seed 12 defect classes with total 50 NG items
+  const counts = [16, 10, 6, 4, 3, 3, 2, 2, 1, 1, 1, 1];
+  hmi.shiftStats.ng = 50;
+  hmi.shiftStats.ngByReason = new Map(counts.map((c, idx) => [
+    `def_${idx + 1}`,
+    {id: `def_${idx + 1}`, label: `瑕疵类型${idx + 1}`, count: c, sampleIdx: 0},
+  ]));
+  // Simulate current workpiece hitting rank #10 long-tail defect
+  hmi._primaryDefectTag = () => ({id: 'def_10', label: '瑕疵类型10'});
+  hmi.renderMonitor();
+
+  // Stacked distribution bar renders 4 segments (3 visible + 1 other)
+  assert.equal(host.querySelectorAll('.fh-pane-monitor .fh-pareto-seg').length, 4);
+  // Fixed 4 rows in monitor panel: pinned current long-tail + Top-2 + "其余 9 类瑕疵"
+  const rows = [...host.querySelectorAll('.fh-pane-monitor .fh-pareto-row')];
+  assert.equal(rows.length, 4);
+  assert.match(rows[0].textContent, /瑕疵类型10/);
+  assert.match(rows[0].textContent, /当前·长尾/);
+  assert.match(rows[1].textContent, /瑕疵类型1/);
+  assert.match(rows[2].textContent, /瑕疵类型2/);
+  const otherBtn = host.querySelector('.fh-pane-monitor .fh-pareto-other-row');
+  assert.ok(otherBtn);
+  assert.match(otherBtn.textContent, /其余 9 类瑕疵/);
+
+  // Clicking "其余 9 类瑕疵" opens full-screen paginated Pareto modal (6 classes/page across 2 pages)
+  otherBtn.click();
+  const modal = host.querySelector('.fh-pareto-modal');
+  assert.ok(modal);
+  assert.match(modal.textContent, /共 12 类 · 50 件/);
+  assert.equal(modal.querySelectorAll('.fh-pareto-modal-row').length, 6);
+  assert.match(modal.querySelector('.fh-pareto-modal-cum').textContent, /累计 32%/);
+
+  // Page 2 shows ranks #7..#12 with cumulative reaching 100%
+  const nextBtn = [...modal.querySelectorAll('.fh-page-btn')].find(b => b.textContent.includes('下一页'));
+  assert.ok(nextBtn && !nextBtn.disabled);
+  nextBtn.click();
+  const page2Rows = [...modal.querySelectorAll('.fh-pareto-modal-row')];
+  assert.equal(page2Rows.length, 6);
+  assert.match(page2Rows.at(-1).textContent, /#12/);
+  assert.match(page2Rows.at(-1).textContent, /累计 100%/);
+});
+
+test('Release Gate renders N×N confusion matrix (including 10×10) with interactive cell filtering and fullscreen modal', t => {
+  const {JSDOM} = createRequire(import.meta.url)('../../qa/node_modules/jsdom');
+  const dom = new JSDOM('<!doctype html><html><body><div id="host"></div></body></html>');
+  const prevWindow = globalThis.window;
+  const prevDocument = globalThis.document;
+  const prevNode = globalThis.Node;
+  const prevResizeObserver = globalThis.ResizeObserver;
+  globalThis.window = dom.window;
+  globalThis.document = dom.window.document;
+  globalThis.Node = dom.window.Node;
+  globalThis.ResizeObserver = class { observe() {} disconnect() {} };
+  t.after(() => {
+    globalThis.window = prevWindow;
+    globalThis.document = prevDocument;
+    globalThis.Node = prevNode;
+    globalThis.ResizeObserver = prevResizeObserver;
+    dom.window.close();
+  });
+
+  const bundle = compileFactoryBundle(padcProjectFixture());
+  // Inject 10 distinct declared classification categories
+  bundle.contracts.classification = {
+    mode: 'classification',
+    categories: Array.from({length: 10}, (_, i) => ({
+      id: `CLS_${i + 1}`,
+      label: i === 0 ? '正常' : `缺陷${i}`,
+      quality: i === 0 ? 'good' : 'bad',
+    })),
+  };
+  const host = dom.window.document.getElementById('host');
+  const hmi = new FactoryRuntimeHmi(host, {bundle, initialTab: 'replay', previewMode: true});
+  t.after(() => hmi.destroy());
+
+  // 3 synthetic replay samples: #0 stays CLS_1, #1 shifts CLS_2 -> CLS_5, #2 escapes CLS_3 -> CLS_1
+  hmi.replayPool = [
+    {id: 's0', name: 'sample-ok.bmp'},
+    {id: 's1', name: 'sample-shift.bmp'},
+    {id: 's2', name: 'sample-escape.bmp'},
+  ];
+  hmi._evaluate = (sample, cfg) => {
+    const isDraft = cfg === hmi.draftConfig;
+    const map = {
+      s0: isDraft ? {id: 'CLS_1', label: '正常', quality: 'good'} : {id: 'CLS_1', label: '正常', quality: 'good'},
+      s1: isDraft ? {id: 'CLS_5', label: '缺陷4', quality: 'bad'} : {id: 'CLS_2', label: '缺陷1', quality: 'bad'},
+      s2: isDraft ? {id: 'CLS_1', label: '正常', quality: 'good'} : {id: 'CLS_3', label: '缺陷2', quality: 'bad'},
+    };
+    const cat = map[sample.id];
+    return {
+      outcome: cat.quality === 'good' ? 'OK' : 'NG',
+      classification: {mode: 'classification'},
+      category: cat,
+      ngReasons: [],
+      checkResults: [],
+      alarms: [],
+    };
+  };
+  hmi.replaySubTab = 'gate';
+  hmi.renderReplay();
+
+  // Inline 10x10 matrix renders 100 cells in dense mode
+  assert.match(host.querySelector('.fh-cm-box-title').textContent, /10×10/);
+  assert.equal(host.querySelectorAll('.fh-cm-box .fh-cm-cell').length, 100);
+  assert.ok(host.querySelector('.fh-cm-box .fh-cm-grid.is-dense'));
+
+  // Off-diagonal shift cell (CLS_2 -> CLS_5) has count 1 and tone is-shift
+  const shiftCell = host.querySelector('.fh-cm-cell[data-from-class="CLS_2"][data-to-class="CLS_5"]');
+  assert.ok(shiftCell);
+  assert.equal(shiftCell.textContent, '1');
+  assert.ok(shiftCell.classList.contains('is-shift'));
+
+  // Off-diagonal escape cell (CLS_3 -> CLS_1) has count 1 and tone is-escape
+  const escCell = host.querySelector('.fh-cm-cell[data-from-class="CLS_3"][data-to-class="CLS_1"]');
+  assert.ok(escCell);
+  assert.equal(escCell.textContent, '1');
+  assert.ok(escCell.classList.contains('is-escape'));
+
+  // Clicking shift cell filters right table to ONLY sample-shift.bmp
+  shiftCell.click();
+  assert.equal(host.querySelectorAll('.fh-gate-table .fh-replay-row').length, 1);
+  assert.match(host.querySelector('.fh-gate-table .fh-replay-row').textContent, /sample-shift\.bmp/);
+  assert.ok(host.querySelector('.fh-cm-active-chip'));
+
+  // Fullscreen modal renders 100 full cells with legend
+  host.querySelector('.fh-cm-expand-btn').click();
+  assert.equal(host.querySelectorAll('.fh-cm-modal .fh-cm-cell').length, 100);
+  host.querySelector('.fh-cm-modal button').click();
+
+  // Multi-view modes (列表 / 大图 default 6 per page configurable / 超大图 1 per page) + contain CSS check
+  const cssSrc = fs.readFileSync(new URL('../src/factory/runtime-hmi.css', import.meta.url), 'utf8');
+  assert.match(cssSrc, /\.fh-ng-thumb-img\s*\{[^}]*object-fit:\s*contain/);
+  assert.match(cssSrc, /\.fh-light-surface\s+\.fh-cm-active-chip\s*\{[^}]*background:\s*#e0f2fe/);
+
+  hmi.replayMatrixCell = null;
+  hmi.replayPool = Array.from({length: 10}, (_, i) => ({id: `s${i}`, name: `sample-${i + 1}.bmp`, imageUrl: 'data:image/png;base64,AA=='}));
+  hmi._evaluate = () => ({outcome: 'OK', classification: {mode: 'classification'}, category: {id: 'CLS_1', label: '正常', quality: 'good'}, ngReasons: [], checkResults: [], alarms: []});
+  hmi.renderReplay();
+
+  // Default list mode: 7 rows/page
+  assert.equal(host.querySelectorAll('.fh-gate-table .fh-replay-row').length, 7);
+
+  // Switch to 大图 mode: default 6 cards/page + configurable page size button
+  host.querySelector('[data-view-mode="grid"]').click();
+  assert.equal(host.querySelectorAll('.fh-gate-photo-card').length, 6);
+  assert.match(host.querySelector('.fh-gate-size-btn').textContent, /每页 6 颗/);
+
+  // Reconfigure 大图 page size to 4 cards/page
+  hmi.replayGridPageSize = 4;
+  hmi.renderReplay();
+  assert.equal(host.querySelectorAll('.fh-gate-photo-card').length, 4);
+
+  // Switch to 超大图 mode: strictly 1 XL card/page across 10 pages
+  host.querySelector('[data-view-mode="single"]').click();
+  assert.equal(host.querySelectorAll('.fh-gate-xl-card').length, 1);
+  assert.match(host.querySelector('.fh-gate-table-panel .fh-page-info').textContent, /第 1 \/ 10 页/);
+});
+
+test('machineSpec contract, PLC point-table CSV import, feedback-driven colors, and safety interlocks', t => {
+  // 1) Parse standard PLC point-table CSV into normalized machineSpec
+  const csv = [
+    '类型,ID,名称,控制地址1,控制地址2,反馈地址1,反馈地址2,扩展配置',
+    'PLC,plc_main,主控PLC,modbus_tcp,192.168.1.10:502,M100,X10,estopFb=X00',
+    '相机,cam_top,顶视相机,MV-CS050,GigE,192.168.1.101,hardware,6500',
+    '光源,light_1,环形光,CH1,COM3,180,strobe,',
+    '气缸,cyl_clamp,定位夹紧气缸,Y12,Y13,X22,X23,',
+    '电磁阀,cyl_blow,NG吹气电磁阀,Y16,,X26,,',
+    '电缸,axis_x,X轴载台电缸,M201,D200,D210,M211,range=0..260;unit=mm;上料位:0;拍照位:125.5;下料位:240',
+  ].join('\n');
+  const parsed = parsePlcPointTableCsv(csv);
+  assert.equal(parsed.ok, true);
+  assert.equal(parsed.machineSpec.cameras.length, 1);
+  assert.equal(parsed.machineSpec.lights.length, 1);
+  assert.equal(parsed.machineSpec.cylinders.length, 2);
+  assert.equal(parsed.machineSpec.axes.length, 1);
+  assert.equal(parsed.machineSpec.axes[0].positions.length, 3);
+  assert.equal(parsed.machineSpec.axes[0].positions[1].value, 125.5);
+
+  // 2) Linter catches out-of-range axis positions & dangling interlock references
+  const badSpec = createDemoIntegratedStationSpec();
+  badSpec.axes[0].positions.push({id: 'bad_p', name: '超限位', value: 999});
+  badSpec.cylinders[0].interlockRule = {description: 'bad ref', requiresCylinderId: 'no_such_cyl', requiresState: 'extended'};
+  const issues = lintMachineSpec(badSpec);
+  assert.ok(issues.some(i => i.code === 'MACHINE_AXIS_POS_OUT_OF_RANGE'));
+  assert.ok(issues.some(i => i.code === 'MACHINE_INTERLOCK_DANGLING'));
+
+  // 3) Pure-vision station has zero hardware clutter in topbar / Monitor
+  const {JSDOM} = createRequire(import.meta.url)('../../qa/node_modules/jsdom');
+  const dom = new JSDOM('<!doctype html><html><body><div id="host"></div></body></html>');
+  const prevWindow = globalThis.window;
+  const prevDocument = globalThis.document;
+  const prevNode = globalThis.Node;
+  const prevResizeObserver = globalThis.ResizeObserver;
+  globalThis.window = dom.window;
+  globalThis.document = dom.window.document;
+  globalThis.Node = dom.window.Node;
+  globalThis.ResizeObserver = class { observe() {} disconnect() {} };
+  t.after(() => {
+    globalThis.window = prevWindow;
+    globalThis.document = prevDocument;
+    globalThis.Node = prevNode;
+    globalThis.ResizeObserver = prevResizeObserver;
+    dom.window.close();
+  });
+
+  const bundle = compileFactoryBundle(padcProjectFixture());
+  const host = dom.window.document.getElementById('host');
+  const hmi = new FactoryRuntimeHmi(host, {bundle, initialTab: 'monitor', previewMode: true});
+  t.after(() => hmi.destroy());
+
+  assert.equal(host.querySelector('.fh-hw-led').hidden, true);
+  assert.equal(host.querySelector('.fh-init-home-btn'), null);
+
+  // 4) Load integrated station demo hardware (with synchronous feedback latency = 0 for deterministic testing)
+  hmi.machine.simulatedLatencyMs = 0;
+  hmi._applyMachineSpec(createDemoIntegratedStationSpec('一体机QA'), 'loaded');
+  assert.equal(host.querySelector('.fh-hw-led').hidden, false);
+  assert.ok(host.querySelector('.fh-init-home-btn'));
+  assert.match(host.querySelector('.fh-mon-safety-strip').textContent, /未初始化回原点/);
+
+  // Auto run is blocked until machine initializes / homes
+  const autoBtn = host.querySelector('.fh-mon-actions .is-primary');
+  autoBtn.click();
+  assert.equal(hmi.machineState, 'READY');
+
+  // Execute whole-machine init/home -> homed feedback turns true
+  host.querySelector('.fh-init-home-btn').click();
+  assert.equal(hmi.machine.plc.homed, true);
+  assert.match(host.querySelector('.fh-init-home-btn').textContent, /已初始化/);
+
+  // Switch to 验机 & 运维 -> 设备与机构手动
+  host.querySelector('.fh-tab[data-tab="manual"]').click();
+  host.querySelector('.fh-pane-manual .fh-sub-tab[data-subtab="hardware"]').click();
+
+  // Interlock check: cyl_press (requires cyl_clamp extended) is disabled initially
+  const pressExtBefore = host.querySelector('[data-cyl-id="cyl_press"] [data-action="extend"]');
+  assert.equal(pressExtBefore.disabled, true);
+
+  // Extend cyl_clamp -> PLC feedback sets fbExtended=true -> button turns green (is-fb-on) & unlocks cyl_press!
+  host.querySelector('[data-cyl-id="cyl_clamp"] [data-action="extend"]').click();
+  assert.equal(hmi.machine.cylinders.get('cyl_clamp').fbExtended, true);
+  assert.ok(host.querySelector('[data-cyl-id="cyl_clamp"] [data-action="extend"]').classList.contains('is-fb-on'));
+  assert.equal(host.querySelector('[data-cyl-id="cyl_press"] [data-action="extend"]').disabled, false);
+
+  // Electric cylinder preset move to 拍照位 (125.5 mm) updates position & highlights at-position
+  host.querySelector('[data-hw-tab="axes"]').click();
+  host.querySelector('[data-pos-id="pos_cam"]').click();
+  assert.equal(hmi.machine.axes.get('axis_x').position, 125.5);
+  assert.ok(host.querySelector('[data-pos-id="pos_cam"]').classList.contains('is-at-pos'));
+
+  // AUTO_RUN hard-locks ALL manual hardware controls
+  hmi.machineState = 'AUTO_RUN';
+  hmi.renderManual();
+  assert.equal(host.querySelector('[data-pos-id="pos_cam"]').disabled, true);
+  assert.match(host.querySelector('.fh-hw-topbar').textContent, /自动运行态锁定全部手动机构/);
 });

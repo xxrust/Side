@@ -376,6 +376,7 @@ async function boot() {
       document.body.append(factoryOverlay);
       factoryHmi = new FactoryRuntimeHmi(factoryOverlay, {
         bundle,
+        previewMode: true,
         onBackToStudio: closeFactoryOverlay,
         onPreviewParams: ({sample, paramOverrides, signal}) =>
           store.previewFactoryParams({sampleId: sample?.baseSampleId || sample?.id, paramOverrides, signal}),

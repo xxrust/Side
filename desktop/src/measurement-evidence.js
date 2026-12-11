@@ -38,7 +38,9 @@ export function measurementEvidenceValid(e, binding) {
       && Object.keys(e.sourceGeometry).every(key => key === 'points')
       && (e.kind !== 'area-equivalent-circle' || supportsEquivalentRadius(e.sourceGeometry.points, g));
   }
-  return g?.points?.length === 2 && path(g.points, 2);
+  const sourceOk = e.sourceGeometry === undefined
+    || (path(e.sourceGeometry?.points, 2) && Object.keys(e.sourceGeometry).every(key => key === 'points'));
+  return g?.points?.length === 2 && path(g.points, 2) && sourceOk;
 }
 
 // Legacy SDK artifacts encode the metric, measurement geometry and object identity
@@ -56,6 +58,34 @@ function legacyMeasurements(run) {
       geometry: {center: point(row.center_xy), radius: row.equivalent_radius_px},
       sourceGeometry: {points: items(row.outline_xy).map(point)},
     })),
+    ...items(dots?.rows).flatMap(row => {
+      if (row?.measured !== true || !nonempty(row.instanceId) || !nonempty(row.pad) || !row.center_to_rim) return [];
+      const out = [];
+      const top = row.center_to_rim.top;
+      if (top && Number.isFinite(top.distance_um) && items(top.endpoints_xy).length === 2 && items(top.endpoints_xy).every(Array.isArray)) {
+        const fitted = items(top.fitted_line_xy).filter(Array.isArray).map(point);
+        out.push({
+          objectId: row.instanceId, targetId: row.pad, metricId: 'center-to-top',
+          label: `${row.instanceId} · ${row.pad}`, kind: 'normal-segment',
+          value: top.distance_um, unit: unit(dots),
+          geometry: {points: items(top.endpoints_xy).map(point)},
+          ...(fitted.length >= 2 ? {sourceGeometry: {points: fitted}} : {}),
+        });
+      }
+      const sideKey = row.side || (row.pad === 'padA' ? 'right' : 'left');
+      const side = row.center_to_rim[sideKey];
+      if (side && Number.isFinite(side.distance_um) && items(side.endpoints_xy).length === 2 && items(side.endpoints_xy).every(Array.isArray)) {
+        const fitted = items(side.fitted_line_xy).filter(Array.isArray).map(point);
+        out.push({
+          objectId: row.instanceId, targetId: row.pad, metricId: 'center-to-side',
+          label: `${row.instanceId} · ${row.pad}`, kind: 'normal-segment',
+          value: side.distance_um, unit: unit(dots),
+          geometry: {points: items(side.endpoints_xy).map(point)},
+          ...(fitted.length >= 2 ? {sourceGeometry: {points: fitted}} : {}),
+        });
+      }
+      return out;
+    }),
     ...items(seats?.rows).filter(row => row?.measured === true && nonempty(row.instanceId) && items(row.gap_endpoints_xy).every(Array.isArray)).map(row => ({
       objectId: row.instanceId, targetId: 'padC', metricId: 'normal-distance',
       label: `${row.instanceId} · padC`, kind: 'normal-segment',
@@ -109,7 +139,12 @@ export function measurementOverlays(e) {
   const overlay = (role, label, type, geometry, closed = false) => ({
     id: `${key}:${role}`, role, type, label, geometry, points: resultGeometryPoints(geometry), closed,
   });
-  if (!circle) return [overlay('measurement', kinds[e.kind], 'line', e.geometry)];
+  if (!circle) {
+    return [
+      ...(path(e.sourceGeometry?.points, 2) ? [overlay('source', '基准拟合直边', 'line', e.sourceGeometry)] : []),
+      overlay('measurement', kinds[e.kind], 'line', e.geometry),
+    ];
+  }
   const {center, radius} = e.geometry;
   return [
     overlay('source', e.kind === 'area-equivalent-circle' ? '面积计算轮廓' : '拟合依据轮廓', 'polyline', e.sourceGeometry, true),

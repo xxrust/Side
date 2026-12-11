@@ -377,6 +377,11 @@ fn pi_send(command: Value, state: tauri::State<Session>) -> Result<(), String> {
     process.stdin.flush().map_err(|_| "Pi 写入失败".to_string())
 }
 fn main() {
+    let factory_args:Vec<String>=std::env::args().skip(1).collect();
+    if factory_args.first().is_some_and(|a|["--factory-station-init","--factory-register-recipe","--factory-migrate-overrides"].contains(&a.as_str())) {
+        #[cfg(windows)] { unsafe extern "system" {fn AttachConsole(pid:u32)->i32;} unsafe{AttachConsole(u32::MAX)}; }
+        if let Err(error)=factory_runtime::station_admin_cli(&factory_args){eprintln!("{error}");std::process::exit(1);}return;
+    }
     if std::env::args().nth(1).as_deref() == Some("--write-vm43") {
         if let Err(error) = vm_export::write_headless() { eprintln!("{error}"); std::process::exit(1); }
         return;
@@ -537,7 +542,13 @@ fn main() {
             session_bridge::session_bridge_respond,
             factory_runtime::factory_get_status,
             factory_runtime::factory_set_state,
+            factory_runtime::factory_initialize_admin,
             factory_runtime::factory_login,
+            factory_runtime::factory_people,
+            factory_runtime::factory_register_recipe_file,
+            factory_runtime::factory_manage_person,
+            factory_runtime::factory_submit_change,
+            factory_runtime::factory_review_change,
             factory_runtime::factory_logout,
             factory_runtime::factory_set_user_pin,
             factory_runtime::factory_set_lot,

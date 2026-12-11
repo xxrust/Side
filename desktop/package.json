@@ -5,7 +5,7 @@
   "type": "module",
   "scripts": {
     "dev": "vite --host 127.0.0.1",
-    "build": "node scripts/build-native-json.mjs && node scripts/generate-agent-contract.mjs && node -e \"require('node:fs').copyFileSync('node_modules/ghostty-web/ghostty-vt.wasm', 'public/ghostty-vt.wasm')\" && vite build",
+    "build": "node scripts/build-factory-validator.mjs && node scripts/build-native-json.mjs && node scripts/generate-agent-contract.mjs && node -e \"require('node:fs').copyFileSync('node_modules/ghostty-web/ghostty-vt.wasm', 'public/ghostty-vt.wasm')\" && vite build",
     "desktop": "tauri dev",
     "package": "node scripts/package-local.mjs",
     "test": "node --test qa/*.test.mjs",
@@ -21,6 +21,7 @@
   "devDependencies": {
     "@tauri-apps/cli": "^2.0.0",
     "ajv": "^8.20.0",
+    "esbuild": "0.28.2",
     "vite": "^7.0.0"
   }
 }

@@ -15,6 +15,34 @@ function svg(tag, attributes = {}, text) {
 
 const isPerInstance = node => Boolean(node && (node.executionScope === 'per-instance' || node.forEach));
 
+function summarizeDataTransferLabel(rawLabel) {
+  const s = String(rawLabel || '').trim();
+  if (!s) return '';
+  if (/^当\s+/.test(s)) {
+    const status = s.replace(/^当\s+/, '').trim();
+    const map = {VALID: '当通过', NOT_FOUND: '当未检出', FAULT: '当故障', COMPLETED: '当完成'};
+    return map[status] || shorten(s, 10);
+  }
+  const parts = s.split(/[、,，]+/).map(p => p.trim()).filter(Boolean);
+  const tags = [];
+  const push = tag => { if (tag && !tags.includes(tag)) tags.push(tag); };
+  for (const part of parts) {
+    const lower = part.toLowerCase();
+    if (/gray|grey/.test(lower)) push('灰度图');
+    else if (/mask|binary/.test(lower)) push('掩膜');
+    else if (/(?:^|[_-])(img|image|crop|roi_img)(?:$|[_-\s←])/.test(lower)) push('图像');
+    else if (/lid_?geo|lid_?surface|lid_?contour/.test(lower)) push('盖板几何');
+    else if (/pkg_?geo|pkg_?contour/.test(lower)) push('底座几何');
+    else if (/geo|geometry|contour|outline|polygon|rim|edge|boundary|line/.test(lower)) push('几何轮廓');
+    else if (/shared_?data|locat|bbox|pose|frame|instance|workpiece/.test(lower)) push('定位数据');
+    else if (/dot|glue|pad|ridge|weld|feature|measure|metric/.test(lower)) push('特征数据');
+    else if (/^[\p{Script=Han}、·\s]{1,10}$/u.test(part)) push(part);
+  }
+  if (!tags.length) return '';
+  if (tags.includes('灰度图') && tags.includes('定位数据') && tags.length === 2) return '灰度图·定位';
+  return shorten(tags.slice(0, 2).join('·'), 12);
+}
+
 function edgeLabel(edge, from, to) {
   if (to.kind === 'system-exit') return '故障';
   if (from.kind === 'source') return '原图';
@@ -33,8 +61,9 @@ function edgeLabel(edge, from, to) {
   }
   if (!isPerInstance(from) && isPerInstance(to)) return '逐件扇出';
   if (isPerInstance(from) && !isPerInstance(to)) return '逐件汇总';
-  if (/共用|共享/.test(from.title) || /shared_/i.test(edge.label || '')) return '共享定位';
   if (edge.kind === 'contains') return '子步骤';
+  const semantic = summarizeDataTransferLabel(edge.label);
+  if (semantic) return semantic;
   return /^[\p{Script=Han}、·\s]{1,12}$/u.test(edge.label || '') ? edge.label : '前提';
 }
 

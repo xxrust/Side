@@ -1,4 +1,4 @@
-import {STATE_META, WORKPIECE_OUTCOME_META, CONDITION_REASON_LABELS, TELEMETRY_TABLES_SCHEMA, lintFactoryBundle} from './bundle-contract.js';
+import {STATE_META, WORKPIECE_OUTCOME_META, CONDITION_REASON_LABELS, TELEMETRY_TABLES_SCHEMA, lintFactoryBundle, sanitizeFieldDescription} from './bundle-contract.js';
 import {evaluateSample, formatLimitSpec, runWhatIfReplay, buildTelemetryRows, computeParamOverridesKey} from './evaluation-engine.js';
 import {computeSpcMetrics, runMsaStudy, evaluateReleaseGate, buildSpcChartSvg} from './quality-engine.js';
 import {TouchKeypadSheet} from './touch-keypad.js';
@@ -6,6 +6,13 @@ import {WysiwygCanvas} from './wysiwyg-canvas.js';
 import {nativeFactoryBridge} from './native-bridge.js';
 import {resultGeometryPoints} from '../result-geometry.js';
 import {checkMeasurementEvidence, measurementDefinitionValid, measurementOverlays} from '../measurement-evidence.js';
+import {buildParameterGuide} from './parameter-guide.js';
+import {
+  MachineController,
+  normalizeMachineSpec,
+  parsePlcPointTableCsv,
+  createDemoIntegratedStationSpec,
+} from './machine-spec.js';
 
 const MACHINE_STATE_META = {
   INIT: {label: '初始化', tone: 'neutral'},
@@ -21,6 +28,8 @@ const ROLE_LABELS = {
   operator: '操作员',
   engineer: '工艺工程师',
   admin: '管理员',
+  quality: '质量工程师',
+  maintenance: '设备维护',
 };
 
 const el = (tag, cls = '', text = '') => {
@@ -161,9 +170,10 @@ function computeSampleVisualDiff(baseline, live) {
 }
 
 export class FactoryRuntimeHmi {
-  constructor(mountEl, {bundle, station = {}, initialTab = 'monitor', onBackToStudio = null, onPreviewParams = null} = {}) {
+  constructor(mountEl, {bundle, station = {}, initialTab = 'monitor', previewMode = false, onBackToStudio = null, onPreviewParams = null} = {}) {
     this.mountEl = mountEl;
     this.bundle = bundle;
+    this.previewMode = Boolean(previewMode);
     this.station = {
       plantId: station.plantId || 'PLANT-01',
       lineId: station.lineId || 'LINE-A',
@@ -171,6 +181,7 @@ export class FactoryRuntimeHmi {
     };
     this.onBackToStudio = onBackToStudio;
     this.onPreviewParams = onPreviewParams;
+    this._lastNativeStatusSig = null;
     this.activeTunableParam = null;
     this.thresholdMaskEnabled = true;
     this.showOperatorRaster = false;
@@ -181,8 +192,31 @@ export class FactoryRuntimeHmi {
 
     this.activeTab = initialTab;
     this.replaySubTab = 'gate'; // 'gate' | 'spc' | 'ngwall'
+    this.manualSubTab = 'verify'; // 'verify' | 'ops' | 'hardware' | 'alarms'
+    this.hardwareSubTab = 'cylinders'; // 'cylinders' | 'axes' | 'vision'
+    this.hardwareCylPage = 0;
+    this.hardwareAxisId = null;
+    this.hardwareSimOpen = false;
+    this.settingsSubTab = null; // null (auto) | 'access' | 'approvals' | 'recipes'
+    this.setupListPage = 0;
+    this.replayListPage = 0;
+    this.replayGateFilter = 'all'; // 'all' | 'changed' | 'ng'
+    this.replayViewMode = 'list'; // 'list' | 'grid' | 'single'
+    this.replayGridPageSize = 6; // default 6 per page in 大图 mode, user-configurable
+    this.replayMatrixCell = null; // {fromId, toId, fromLabel, toLabel} | null
+    this.ngWallFilter = 'all'; // 'all' | 'unreviewed' | 'confirmed' | 'false_rej'
+    this.msaPage = 0;
+    this.alarmPage = 0;
+    this.alarmFilter = 'all'; // 'all' | 'stop' | 'warn'
+    this.selectedAlarmCode = null;
+    this.approvalPage = 0;
+    this.recipePage = 0;
+    this.auditPage = 0;
+    this.showAuditLog = false;
     this.spcChartType = 'control'; // 'control' | 'histogram' | 'boxplot'
     this.spcLimitMode = 'draft'; // 'draft' | 'baseline'
+    this.spcCheckPage = 0;
+    this.spcAlertIdx = 0;
     this.spcCheckId = bundle.contracts.output.checks.find(c => c.kind !== 'gate')?.id || null;
     this.spcAlertPolicy = {maxOosCount: 3, minCpk: 1.33, maxCa: 0.25, enableNelson: true};
 
@@ -194,6 +228,8 @@ export class FactoryRuntimeHmi {
     this.selectedCheckId = bundle.contracts.output.checks[1]?.id || bundle.contracts.output.checks[0]?.id || null;
     this.selectedInstanceId = null;
     this.setupDetailOpen = false; // Master-Detail Setup view: false = spacious check list, true = dedicated single-check touch editor
+    this.setupFlowOpen = false; // Decision flow strip hidden by default in Setup so canvas stays uncluttered
+    this.parameterGuideOpen = new Map();
     this.checkFilter = 'all'; // 'all' | 'focus' | 'abnormal' | 'blocked'
     this.focusCheckIds = new Set(bundle.contracts.output.checks.filter(c => c.kind !== 'gate' && c.specEnabled).slice(0, 3).map(c => c.id));
     this.faultSimulation = null;
@@ -244,6 +280,17 @@ export class FactoryRuntimeHmi {
     this.committedConfig = {tolerances: {}, paramOverrides: {}};
     this.draftConfig = {tolerances: {}, paramOverrides: {}};
 
+    this.machine = new MachineController(bundle?.contracts?.machineSpec || null, {
+      onChange: () => {
+        if (this.activeTab === 'manual' && this.manualSubTab === 'hardware') {
+          this.renderManual();
+          this._syncTopbarHardwareLeds();
+        } else {
+          this.render();
+        }
+      },
+    });
+
     this.shiftStats = {
       frames: 0,
       total: 0,
@@ -290,7 +337,39 @@ export class FactoryRuntimeHmi {
     this.render();
     if (this.nativeAvailable) {
       void this._syncNativeStatus();
+      this.authTimer = setInterval(() => { void this._syncNativeStatus({fromPoll: true}); }, 5000);
     }
+  }
+
+  _nativeStatusSignature(status) {
+    if (!status) return '';
+    const recipeId = this.bundle?.manifest?.bundleId || '';
+    const recipe = status.recipes?.recipes?.[recipeId];
+    const changes = (status.recipes?.changes || [])
+      .filter(c => c.recipeId === recipeId)
+      .map(c => `${c.id}:${c.status}:${c.decidedAt || ''}`);
+    return JSON.stringify({
+      machineState: status.machineState,
+      username: status.auth?.username,
+      roles: status.auth?.roles,
+      permissions: status.auth?.permissions,
+      needsBootstrap: Boolean(status.access?.needsBootstrap),
+      lotId: status.station?.lotId,
+      saveMode: status.station?.imageSaveMode,
+      webvisu: Boolean(status.webvisuRunning),
+      alarmCodes: (status.activeAlarms || []).map(a => a.code),
+      recipeRev: recipe?.revision || 0,
+      recipeFp: recipe?.fingerprint || '',
+      registryKeys: Object.keys(status.recipes?.registry || {}).sort(),
+      changes,
+    });
+  }
+
+  _isEditingFormInput() {
+    const active = document?.activeElement;
+    if (!active || !this.shell?.contains?.(active)) return false;
+    const tag = String(active.tagName || '').toUpperCase();
+    return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT';
   }
 
   _applyNativeStatus(status) {
@@ -298,6 +377,15 @@ export class FactoryRuntimeHmi {
     this.nativeStatus = status;
     this.machineState = status.machineState || this.machineState;
     if (status.auth) this.authSession = status.auth;
+    const recipe = status.recipes?.recipes?.[this.bundle.manifest.bundleId];
+    const revision = recipe?.revision || 0;
+    if (this._recipeIdentity !== this.bundle.manifest.bundleId || this._recipeRevision !== revision) {
+      this._recipeIdentity = this.bundle.manifest.bundleId;
+      this._recipeRevision = revision;
+      this.committedConfig = structuredClone(recipe?.snapshot || {tolerances: {}, paramOverrides: {}});
+      this.draftConfig = structuredClone(this.committedConfig);
+      this.paramPreviewState = null;
+    }
     if (status.station?.lotId) this.currentLotId = status.station.lotId;
     if (status.station?.imageSaveMode) this.imageSaveMode = status.station.imageSaveMode;
     if (status.station?.storagePolicy) {
@@ -316,13 +404,25 @@ export class FactoryRuntimeHmi {
     this.autoRunning = this.machineState === 'AUTO_RUN';
   }
 
-  async _syncNativeStatus() {
+  async _syncNativeStatus({fromPoll = false} = {}) {
     try {
       const status = await nativeFactoryBridge.getStatus();
+      const nextSig = this._nativeStatusSignature(status);
+      const prevAuth = this.authSession?.username;
+      const prevPerms = JSON.stringify(this.authSession?.permissions || []);
+      const changed = nextSig !== this._lastNativeStatusSig;
+      this._lastNativeStatusSig = nextSig;
       this._applyNativeStatus(status);
+      if (fromPoll) {
+        if (!changed) return;
+        const authChanged = prevAuth !== this.authSession?.username
+          || prevPerms !== JSON.stringify(this.authSession?.permissions || []);
+        // Never wipe active textareas/sliders during background polls unless auth actually changed
+        if (!authChanged && this._isEditingFormInput()) return;
+      }
       this.render();
     } catch (err) {
-      this._toast(`连接原生终端内核失败：${err?.message || err}`, 'error');
+      if (!fromPoll) this._toast(`连接原生终端内核失败：${err?.message || err}`, 'error');
     }
   }
 
@@ -341,6 +441,7 @@ export class FactoryRuntimeHmi {
     try {
       const cfg = config || (productionTrigger ? this.committedConfig : this.draftConfig);
       const payload = await nativeFactoryBridge.inspectLidPkgNative({
+        recipeId: this.bundle.manifest.bundleId,
         imagePath: imgPath,
         imageName: sample.name || null,
         paramOverrides: cfg?.paramOverrides || {},
@@ -384,6 +485,7 @@ export class FactoryRuntimeHmi {
       const prod = this.machineState === 'AUTO_RUN';
       const cfg = prod ? this.committedConfig : this.draftConfig;
       const picked = await nativeFactoryBridge.pickAndInspectLidPkg({
+        recipeId: this.bundle.manifest.bundleId,
         paramOverrides: cfg?.paramOverrides || {},
         productionTrigger: prod,
       });
@@ -430,6 +532,119 @@ export class FactoryRuntimeHmi {
     }
   }
 
+  _openNgParetoModal(ngRows, denom, curDefect) {
+    const dlg = el('div', 'fh-modal-backdrop fh-pareto-modal-backdrop');
+    const card = el('div', 'fh-modal-card fh-pareto-modal');
+    const PARETO_COLORS = ['#ef4444', '#f59e0b', '#38bdf8', '#a78bfa', '#34d399'];
+    const OTHER_COLOR = '#64748b';
+    const pageSize = 6;
+    let page = 0;
+
+    // Precompute cumulative percentages for true Pareto analysis
+    let running = 0;
+    const enriched = ngRows.map((item, idx) => {
+      running += item.count;
+      return {
+        ...item,
+        rank: idx + 1,
+        pct: (item.count / denom) * 100,
+        cumPct: (running / denom) * 100,
+        color: idx < PARETO_COLORS.length ? PARETO_COLORS[idx] : OTHER_COLOR,
+      };
+    });
+
+    const renderPage = () => {
+      card.replaceChildren();
+      const head = el('div', 'fh-pareto-modal-head');
+      const titleBox = el('div', 'fh-panel-title-wrap');
+      titleBox.append(
+        el('h3', '', `全部 NG 分类帕累托分布（共 ${enriched.length} 类 · ${denom} 件）`),
+        el('span', 'fh-muted', '按件数降序排列，含累计占比；点击任意瑕疵类直接查看对应样本'),
+      );
+      const closeX = el('button', 'fh-foot-btn', '关闭');
+      closeX.type = 'button';
+      closeX.onclick = () => dlg.remove();
+      head.append(titleBox, closeX);
+      card.append(head);
+
+      // Full-width 100% stacked bar (Top-5 + rest)
+      const stack = el('div', 'fh-pareto-stack is-lg');
+      const top5 = enriched.slice(0, 5);
+      const tail = enriched.slice(5);
+      for (const item of top5) {
+        const seg = el('span', 'fh-pareto-seg');
+        seg.style.width = `${Math.max(1.2, item.pct)}%`;
+        seg.style.backgroundColor = item.color;
+        seg.title = `#${item.rank} ${item.label}：${item.count} 件 (${item.pct.toFixed(1)}%)`;
+        stack.append(seg);
+      }
+      if (tail.length) {
+        const tailPct = tail.reduce((s, r) => s + r.pct, 0);
+        const seg = el('span', 'fh-pareto-seg is-other');
+        seg.style.width = `${Math.max(1.2, tailPct)}%`;
+        seg.style.backgroundColor = OTHER_COLOR;
+        seg.title = `其余 ${tail.length} 类：${tailPct.toFixed(1)}%`;
+        stack.append(seg);
+      }
+      card.append(stack);
+
+      const totalPages = Math.max(1, Math.ceil(enriched.length / pageSize));
+      if (page >= totalPages) page = totalPages - 1;
+      const slice = enriched.slice(page * pageSize, (page + 1) * pageSize);
+
+      const table = el('div', 'fh-pareto-modal-list');
+      for (const item of slice) {
+        const isCurrent = curDefect?.id === item.id;
+        const row = el('button', `fh-pareto-modal-row${isCurrent ? ' is-current' : ''}`);
+        row.type = 'button';
+        const rankEl = el('span', 'fh-pareto-rank', `#${item.rank}`);
+        const nameCol = el('div', 'fh-pareto-modal-name');
+        const swatch = el('span', 'fh-pareto-swatch');
+        swatch.style.backgroundColor = item.color;
+        nameCol.append(
+          swatch,
+          el('span', 'fh-pareto-name', item.label),
+          ...(isCurrent ? [el('span', 'fh-pareto-cur-tag', '当前')] : []),
+        );
+        const barCol = el('div', 'fh-pareto-track is-modal');
+        const fill = el('div', 'fh-pareto-fill');
+        fill.style.width = `${Math.max(3, item.pct)}%`;
+        fill.style.backgroundColor = item.color;
+        barCol.append(fill);
+        const statCol = el('span', 'fh-pareto-modal-stat', `${item.count} 件 · ${item.pct.toFixed(1)}%`);
+        const cumCol = el('span', 'fh-pareto-modal-cum', `累计 ${item.cumPct.toFixed(0)}%`);
+        row.append(rankEl, nameCol, barCol, statCol, cumCol);
+        row.onclick = () => {
+          dlg.remove();
+          this.sampleIdx = item.sampleIdx;
+          this.activeTab = 'setup';
+          this.render();
+        };
+        table.append(row);
+      }
+      card.append(table);
+
+      const foot = el('div', 'fh-pareto-modal-foot');
+      if (totalPages > 1) {
+        foot.append(this._buildTouchPager(page, totalPages, p => { page = p; renderPage(); }, {label: '页', totalItems: enriched.length}));
+      }
+      const wallJump = el('button', 'fh-foot-btn is-primary', '前往 NG 图墙 →');
+      wallJump.type = 'button';
+      wallJump.onclick = () => {
+        dlg.remove();
+        this.activeTab = 'replay';
+        this.replaySubTab = 'ngwall';
+        this.render();
+      };
+      foot.append(wallJump);
+      card.append(foot);
+    };
+
+    renderPage();
+    dlg.append(card);
+    this.shell.append(dlg);
+  }
+
   _openStateMenu() {
     const dlg = el('div', 'fh-modal-backdrop');
     const card = el('div', 'fh-modal-card');
@@ -442,10 +657,11 @@ export class FactoryRuntimeHmi {
       ['READY', '就绪待机（可切配方、不可自动发 IO）'],
       ['AUTO_RUN', '自动运行（发 IO、写 LOT CSV、锁定改参）'],
       ['OFFLINE_TEST', '离线回测/验机（严禁发 IO 与污染正式报表）'],
-      ['MAINTENANCE', '维护态（需工艺工程师以上，允许 IO 点动）'],
+      ['MAINTENANCE', '维护态（需设备维护职别，允许 IO 点动）'],
     ]) {
       const b = el('button', `fh-touch-btn${this.machineState === st ? ' is-primary' : ''}`);
       b.type = 'button';
+      if (this.nativeAvailable) b.disabled = !this._can(st === 'MAINTENANCE' || ['FAULT', 'MAINTENANCE'].includes(this.machineState) ? 'maintenance.perform' : st === 'OFFLINE_TEST' ? 'recipe.edit' : 'production.operate');
       b.append(el('strong', '', MACHINE_STATE_META[st].label), el('span', 'fh-modal-sub', desc));
       b.onclick = async () => {
         const ok = await this._setMachineState(st);
@@ -461,23 +677,456 @@ export class FactoryRuntimeHmi {
     this.shell.append(dlg);
   }
 
+  _can(permission) {
+    // Browser preview and Studio /factory sandbox allow local draft tuning & visual preview,
+    // while never faking real station authentication, submission, approval, or production IO.
+    if ((!this.nativeAvailable || this.previewMode) && permission === 'recipe.edit') return true;
+    return this.nativeAvailable && Boolean(this.authSession?.permissions?.includes(permission));
+  }
+
+  _renderApprovalValidationSummary(container, validation, replaySummary) {
+    const val = validation && typeof validation === 'object' ? validation : null;
+    const summaryBox = el('div', 'fh-approval-grid');
+    const addKv = (label, value, cls = '') => {
+      const cell = el('div', `fh-approval-kv${cls ? ` ${cls}` : ''}`);
+      cell.append(el('span', 'fh-approval-k', label), el('strong', 'fh-approval-v', String(value)));
+      summaryBox.append(cell);
+    };
+
+    if (val) {
+      const passed = val.passed === true;
+      const capSupported = val.productionCapability?.supported;
+      addKv('后端验收结论', passed ? '通过 (可正式放行)' : '未通过 (需驳回或例外)', passed ? 'is-ok' : 'is-ng');
+      if (Number.isFinite(val.sampleCount)) addKv('固定验证样本', `${val.sampleCount} 帧`);
+      if (capSupported === false) {
+        addKv('生产执行能力', val.productionCapability?.reason || '当前不支持原生生产执行', 'is-ng');
+      } else if (capSupported === true) {
+        addKv('生产执行能力', '已验证原生生产能力', 'is-ok');
+      }
+      const m = val.matrix || {};
+      if (Object.keys(m).length) {
+        addKv('OK→OK / NG→NG', `${m.okToOk ?? 0} / ${m.ngToNg ?? 0}`);
+        addKv('漏检风险 (NG→OK)', `${m.ngToOk ?? 0} 件`, (m.ngToOk ?? 0) > 0 ? 'is-ng' : 'is-ok');
+        addKv('新增误剔 (OK→NG)', `${m.okToNg ?? 0} 件`, (m.okToNg ?? 0) > 0 ? 'is-warn' : '');
+        if ((m.categoryChanged ?? 0) > 0 || (m.toFault ?? 0) > 0) {
+          addKv('分类变动 / FAULT', `${m.categoryChanged ?? 0} / ${m.toFault ?? 0}`, 'is-ng');
+        }
+      }
+      container.append(summaryBox);
+      if (val.summary) container.append(el('p', 'fh-muted', val.summary));
+      if (Array.isArray(val.hardErrors) && val.hardErrors.length) {
+        const errBox = el('div', 'fh-approval-errors');
+        errBox.append(el('strong', '', `硬性拦截项 (${val.hardErrors.length})：`));
+        for (const err of val.hardErrors) {
+          errBox.append(el('div', '', `• ${typeof err === 'string' ? err : (err.message || err.code || JSON.stringify(err))}`));
+        }
+        container.append(errBox);
+      }
+    }
+
+    const rep = replaySummary && typeof replaySummary === 'object' ? replaySummary : null;
+    if (rep && (rep.summary || rep.matrix || Number.isFinite(rep.total))) {
+      const rm = rep.matrix || {};
+      const parts = [];
+      if (Number.isFinite(rep.total)) parts.push(`样本 ${rep.total} 帧`);
+      if (Object.keys(rm).length) {
+        parts.push(`OK→OK ${rm.okToOk ?? 0}`);
+        parts.push(`NG→OK ${rm.ngToOk ?? 0}`);
+        parts.push(`OK→NG ${rm.okToNg ?? 0}`);
+      }
+      if (rep.summary) parts.push(rep.summary);
+      container.append(el('p', 'fh-muted', `客户端回测参考：${parts.join(' · ')}`));
+    }
+
+    if (val || rep) {
+      const raw = el('details', 'fh-approval-json');
+      raw.append(el('summary', '', '查看原始校验明细 (JSON)'));
+      if (val) raw.append(el('pre', 'fh-muted', JSON.stringify(val, null, 2)));
+      if (rep) raw.append(el('pre', 'fh-muted', JSON.stringify(rep, null, 2)));
+      container.append(raw);
+    }
+  }
+
+  _buildTouchPager(page, totalPages, onChange, {label = '页', totalItems = null} = {}) {
+    const pager = el('div', 'fh-pager');
+    const prev = el('button', 'fh-foot-btn fh-page-btn', '‹ 上一页');
+    const next = el('button', 'fh-foot-btn fh-page-btn', '下一页 ›');
+    prev.type = next.type = 'button';
+    prev.disabled = page <= 0;
+    next.disabled = page >= totalPages - 1;
+    prev.onclick = () => onChange(Math.max(0, page - 1));
+    next.onclick = () => onChange(Math.min(totalPages - 1, page + 1));
+    const countText = totalItems != null ? `第 ${page + 1} / ${totalPages} ${label}（共 ${totalItems} 条）` : `第 ${page + 1} / ${totalPages} ${label}`;
+    pager.append(prev, el('span', 'fh-page-info', countText), next);
+    return pager;
+  }
+
+  renderPeopleSettings() {
+    const wrap = el('div', 'fh-paged-doc fh-ops-layout');
+    const metadata = this.nativeStatus?.access;
+    const allChanges = this.nativeStatus?.recipes?.changes?.filter(c => c.recipeId === this.bundle.manifest.bundleId).slice().reverse() || [];
+    const pendingCount = allChanges.filter(c => c.status === 'pending').length;
+    const registeredList = Object.values(this.nativeStatus?.recipes?.registry || {});
+    const activeSub = this.settingsSubTab || (this._can('recipe.review') && pendingCount > 0 ? 'approvals' : 'access');
+
+    if (this.nativeAvailable && metadata?.needsBootstrap) {
+      const boot = el('section', 'fh-card-panel fh-bootstrap-banner');
+      const bootHead = el('div', 'fh-panel-head');
+      const bootTitle = el('div', 'fh-panel-title-wrap');
+      bootTitle.append(
+        el('h3', '', '首次启用：初始化本机设备管理员'),
+        el('span', 'fh-panel-sub', '当前工位未建立个人账号，需先创建首位管理员'),
+      );
+      const bootBtn = el('button', 'fh-touch-btn is-primary', '首次初始化设备管理员');
+      bootBtn.type = 'button';
+      bootBtn.onclick = () => this._openBootstrapAdminModal();
+      bootHead.append(bootTitle, bootBtn);
+      boot.append(bootHead);
+      wrap.append(boot);
+    }
+
+    const subNav = el('div', 'fh-sub-tabs');
+    for (const [id, label] of [
+      ['access', '人员与权限'],
+      ['approvals', pendingCount ? `配方审批 (${pendingCount} 待审)` : `配方审批 (${allChanges.length})`],
+      ['recipes', `本机配方库 (${registeredList.length})`],
+    ]) {
+      const b = el('button', 'fh-sub-tab', label);
+      b.type = 'button';
+      b.dataset.subtab = id;
+      b.setAttribute('aria-selected', String(activeSub === id));
+      b.onclick = () => { this.settingsSubTab = id; this.renderPeopleSettings(); };
+      subNav.append(b);
+    }
+    wrap.append(subNav);
+
+    if (activeSub === 'access') {
+      const split = el('div', 'fh-settings-grid');
+
+      // Left column: Current session + My Permissions
+      const idCard = el('section', 'fh-card-panel');
+      const idHead = el('div', 'fh-panel-head');
+      const userMeta = el('div', 'fh-panel-title-wrap');
+      const rolesText = (this.authSession.roles || [this.authSession.role]).filter(Boolean).map(r => ROLE_LABELS[r] || r).join(' / ');
+      userMeta.append(
+        el('h3', '', `${this.authSession.displayName || '操作员'} (${this.authSession.username || 'operator'})`),
+        el('span', 'fh-panel-sub', `当前职别：${rolesText || '操作员'}`),
+      );
+      const idActions = el('div', 'fh-doc-actions');
+      const switchBtn = el('button', 'fh-foot-btn', '切换账号');
+      switchBtn.type = 'button';
+      switchBtn.onclick = () => this._openAuthModal();
+      idActions.append(switchBtn);
+      if (this._can('accounts.manage')) {
+        const manage = el('button', 'fh-foot-btn is-primary', '人员管理');
+        manage.type = 'button';
+        manage.onclick = () => this._openPeopleManager();
+        idActions.append(manage);
+      }
+      idHead.append(userMeta, idActions);
+      idCard.append(idHead);
+
+      if (!metadata) {
+        idCard.append(el('div', 'fh-status-line', '未连接原生账号服务（预览模式），职别与权限在工位端生效。'));
+      } else {
+        const permTable = el('div', 'fh-ind-table');
+        const pHead = el('div', 'fh-ind-row is-head');
+        pHead.append(el('span', '', '权限项'), el('span', 'fh-ind-col-st', '状态'));
+        permTable.append(pHead);
+        for (const p of metadata.permissions || []) {
+          const granted = this._can(p.id);
+          const row = el('div', `fh-ind-row${granted ? ' is-granted' : ''}`);
+          row.append(
+            el('span', '', p.label),
+            el('span', `fh-ind-state ${granted ? 'is-on' : 'is-off'}`, granted ? '已授权' : '未授权'),
+          );
+          permTable.append(row);
+        }
+        idCard.append(permTable);
+      }
+      split.append(idCard);
+
+      // Right column: Role Capability Table (crisp industrial 2-col table)
+      if (metadata?.roles?.length) {
+        const roleSec = el('section', 'fh-card-panel');
+        roleSec.append(el('div', 'fh-panel-head', ''), );
+        roleSec.lastChild.append(el('h3', '', '工位职别分工'));
+        const roleTable = el('div', 'fh-ind-table');
+        const rHead = el('div', 'fh-ind-row is-head is-role-row');
+        rHead.append(el('span', '', '职别'), el('span', '', '职责范围'));
+        roleTable.append(rHead);
+        for (const r of metadata.roles) {
+          const labels = (r.permissions || []).map(id => metadata.permissions?.find(p => p.id === id)?.label || id);
+          const row = el('div', 'fh-ind-row is-role-row');
+          row.append(el('strong', '', r.label), el('span', '', labels.join('；')));
+          roleTable.append(row);
+        }
+        roleSec.append(roleTable);
+        split.append(roleSec);
+      }
+      wrap.append(split);
+    } else if (activeSub === 'approvals') {
+      const appSec = el('section', 'fh-card-panel fh-paged-panel');
+      const appHead = el('div', 'fh-panel-head');
+      appHead.append(
+        el('h3', '', `配方审批 · ${this.bundle.manifest.name}`),
+        el('span', 'fh-panel-sub', pendingCount ? `待审 ${pendingCount} 项` : `共 ${allChanges.length} 条记录`),
+      );
+      appSec.append(appHead);
+
+      const statusLabels = {pending: '待审', approved: '已放行', exception: '例外放行', rejected: '已驳回'};
+      if (!allChanges.length) {
+        appSec.append(el('div', 'fh-status-line', '暂无配方审批记录'));
+      } else {
+        const totalPages = allChanges.length;
+        if (this.approvalPage >= totalPages) this.approvalPage = totalPages - 1;
+        const c = allChanges[this.approvalPage];
+        const card = el('article', 'fh-approval-card');
+        const head = el('div', 'fh-approval-head');
+        head.append(
+          el('strong', '', `${c.id}  |  提交人：${c.submitter}  |  基线 v${c.baselineRevision}`),
+          el('span', `fh-approval-pill is-${c.status || 'pending'}`, statusLabels[c.status] || c.status),
+        );
+        card.append(head);
+        if (c.changedFields?.length) {
+          const diffTable = el('div', 'fh-ind-table');
+          for (const f of c.changedFields) {
+            const row = el('div', 'fh-ind-row is-diff-row');
+            row.append(el('span', '', f.name), el('strong', '', `${f.oldValue} → ${f.newValue}`));
+            diffTable.append(row);
+          }
+          card.append(diffTable);
+        }
+        this._renderApprovalValidationSummary(card, c.validation, c.replaySummary);
+        if (c.reviewer) {
+          card.append(el('div', 'fh-panel-sub', `审核：${c.reviewer} · ${c.decidedAt || ''}${c.reason ? ` · ${c.reason}` : ''}`));
+        }
+        if (c.status === 'pending' && this._can('recipe.review')) {
+          const reason = el('textarea', 'fh-auth-input');
+          reason.placeholder = '普通批准可不填；例外放行或驳回必须填写原因';
+          card.append(reason);
+          const btnRow = el('div', 'fh-modal-actions');
+          for (const [decision, label] of [['approve', '正式放行'], ['exception', '例外放行'], ['reject', '驳回']]) {
+            const button = el('button', `fh-foot-btn${decision === 'approve' ? ' is-primary' : ''}`, label);
+            button.type = 'button';
+            button.disabled = c.submitter === this.authSession.username || (decision !== 'reject' && (c.validation?.productionCapability?.supported === false || c.validation?.hardErrors?.length > 0 || this.machineState === 'AUTO_RUN')) || (decision === 'approve' && !c.validation?.passed);
+            button.onclick = async () => {
+              button.disabled = true;
+              try {
+                await nativeFactoryBridge.reviewChange(c.id, decision, reason.value);
+                await this._syncNativeStatus();
+                this.render();
+              } catch (err) { this._toast(String(err?.message || err), 'error'); button.disabled = false; }
+            };
+            btnRow.append(button);
+          }
+          card.append(btnRow);
+          if (c.submitter === this.authSession.username) {
+            card.append(el('div', 'fh-panel-sub', '同一账号不能审核本人提交，请切换质量账号'));
+          }
+        }
+        appSec.append(card);
+        if (totalPages > 1) {
+          appSec.append(this._buildTouchPager(this.approvalPage, totalPages, p => { this.approvalPage = p; this.renderPeopleSettings(); }, {label: '条', totalItems: totalPages}));
+        }
+      }
+      wrap.append(appSec);
+    } else {
+      const recSec = el('section', 'fh-card-panel fh-paged-panel');
+      const recHead = el('div', 'fh-panel-head');
+      recHead.append(
+        el('h3', '', `本机配方库 · 当前：${this.bundle.manifest.name} v${this.bundle.manifest.version}`),
+      );
+      const recActs = el('div', 'fh-doc-actions');
+      const importRecipeBtn = el('button', 'fh-foot-btn fh-import-recipe-btn', '导入配方');
+      importRecipeBtn.type = 'button';
+      importRecipeBtn.onclick = () => this.importInput?.click();
+      recActs.append(importRecipeBtn);
+      if (this._can('station.manage')) {
+        const register = el('button', 'fh-foot-btn', '登记本机配方');
+        register.type = 'button';
+        register.onclick = async () => {
+          try { const registered = await nativeFactoryBridge.registerRecipeFile(); await this._syncNativeStatus(); this.loadBundle(registered.bundle); }
+          catch (err) { this._toast(String(err?.message || err), 'error'); }
+        };
+        recActs.append(register);
+        const nativeRegister = el('button', 'fh-foot-btn', '登记 Lid-Pkg 原生配方');
+        nativeRegister.type = 'button';
+        nativeRegister.onclick = async () => {
+          try { const registered = await nativeFactoryBridge.registerRecipeFile(true); await this._syncNativeStatus(); this.loadBundle(registered.bundle); }
+          catch (err) { this._toast(String(err?.message || err), 'error'); }
+        };
+        recActs.append(nativeRegister);
+      }
+      recHead.append(recActs);
+      recSec.append(recHead);
+
+      if (!registeredList.length) {
+        recSec.append(el('div', 'fh-status-line', '暂无已登记配方'));
+      } else {
+        const pageSize = 6;
+        const totalPages = Math.max(1, Math.ceil(registeredList.length / pageSize));
+        if (this.recipePage >= totalPages) this.recipePage = totalPages - 1;
+        const slice = registeredList.slice(this.recipePage * pageSize, (this.recipePage + 1) * pageSize);
+        const recGrid = el('div', 'fh-recipe-grid');
+        for (const registered of slice) {
+          const m = registered.bundle.manifest;
+          const isCurrent = m.bundleId === this.bundle.manifest.bundleId;
+          const card = el('div', `fh-recipe-card${isCurrent ? ' is-active' : ''}`);
+          const info = el('div', 'fh-panel-title-wrap');
+          info.append(
+            el('strong', '', m.name || m.bundleId),
+            el('span', 'fh-panel-sub', `v${m.version || '1.0'}${registered.nativeVerified ? ' · 原生已验' : ''}`),
+          );
+          const load = el('button', `fh-foot-btn${isCurrent ? '' : ' is-primary'}`, isCurrent ? '当前使用' : '载入');
+          load.type = 'button';
+          load.disabled = isCurrent;
+          load.onclick = () => this.loadBundle(structuredClone(registered.bundle));
+          card.append(info, load);
+          recGrid.append(card);
+        }
+        recSec.append(recGrid);
+        if (totalPages > 1) {
+          recSec.append(this._buildTouchPager(this.recipePage, totalPages, p => { this.recipePage = p; this.renderPeopleSettings(); }, {totalItems: registeredList.length}));
+        }
+      }
+      wrap.append(recSec);
+    }
+
+    this.paneSettings.replaceChildren(wrap);
+  }
+
+  _openBootstrapAdminModal() {
+    const dlg = el('div', 'fh-modal-backdrop');
+    const card = el('div', 'fh-modal-card');
+    card.append(
+      el('h3', '', '首次初始化设备管理员'),
+      el('p', 'fh-muted', '仅在全新空白工位允许执行一次：创建首位「设备管理员」个人账号并自动登录。口令至少 8 位。'),
+    );
+    const form = el('div', 'fh-auth-form');
+    const username = el('input', 'fh-auth-input');
+    username.placeholder = '管理员用户名（字母/数字/_-.，例如 admin_zhang）';
+    username.autocomplete = 'username';
+    const displayName = el('input', 'fh-auth-input');
+    displayName.placeholder = '管理员姓名（例如 张工）';
+    const password = el('input', 'fh-auth-input');
+    password.type = 'password';
+    password.autocomplete = 'new-password';
+    password.placeholder = '设置初始口令（至少 8 位）';
+    const confirm = el('input', 'fh-auth-input');
+    confirm.type = 'password';
+    confirm.autocomplete = 'new-password';
+    confirm.placeholder = '再次确认口令';
+    form.append(username, displayName, password, confirm);
+
+    const row = el('div', 'fh-modal-actions');
+    const submit = el('button', 'fh-touch-btn is-primary', '创建管理员并登录');
+    submit.type = 'button';
+    submit.onclick = async () => {
+      try {
+        if (!username.value.trim() || !displayName.value.trim()) {
+          throw new Error('请填写管理员用户名与姓名');
+        }
+        if (password.value.length < 8) {
+          throw new Error('初始口令至少需要 8 位字符');
+        }
+        if (password.value !== confirm.value) {
+          throw new Error('两次输入的口令不一致');
+        }
+        const status = await nativeFactoryBridge.initializeAdmin(username.value.trim(), displayName.value.trim(), password.value);
+        password.value = '';
+        confirm.value = '';
+        this._applyNativeStatus(status);
+        dlg.remove();
+        this.render();
+        this._toast(`设备管理员已初始化并登录：${this.authSession.displayName}`, 'ok');
+      } catch (err) {
+        password.value = '';
+        confirm.value = '';
+        this._toast(`初始化失败：${err?.message || err}`, 'error');
+      }
+    };
+    const cancel = el('button', 'fh-foot-btn', '取消');
+    cancel.type = 'button';
+    cancel.onclick = () => { password.value = ''; confirm.value = ''; dlg.remove(); };
+    row.append(submit, cancel);
+    card.append(form, row);
+    dlg.append(card);
+    this.shell.append(dlg);
+    username.focus();
+  }
+
+  async _openPeopleManager() {
+    try {
+      const people = await nativeFactoryBridge.people();
+      const dlg = el('div', 'fh-modal-backdrop');
+      const card = el('div', 'fh-modal-card');
+      card.append(el('h3', '', '人员账号管理'));
+      const select = el('select', 'fh-auth-input');
+      const fresh = el('option', '', '创建新账号'); fresh.value = ''; select.append(fresh);
+      for (const p of people) { const opt = el('option', '', `${p.displayName} (${p.username}) ${p.enabled ? '' : '已停用'}`); opt.value = p.username; select.append(opt); }
+      const username = el('input', 'fh-auth-input'); username.placeholder = '用户名';
+      const displayName = el('input', 'fh-auth-input'); displayName.placeholder = '姓名';
+      const enabled = el('input'); enabled.type = 'checkbox'; enabled.checked = true;
+      const enabledLabel = el('label', 'fh-check-inline', '账号启用'); enabledLabel.prepend(enabled);
+      const roleBox = el('div', 'fh-role-grid');
+      const roleInputs = (this.nativeStatus.access.roles || []).map(r => {
+        const input = el('input'); input.type = 'checkbox';
+        const label = el('label', 'fh-role-chip', r.label); label.prepend(input); roleBox.append(label);
+        return {input, id: r.id};
+      });
+      const password = el('input', 'fh-auth-input'); password.type = 'password'; password.autocomplete = 'new-password'; password.placeholder = '创建初始口令 / 重置口令（至少 8 位）';
+      select.onchange = () => {
+        const p = people.find(p => p.username === select.value);
+        username.value = p?.username || ''; username.disabled = Boolean(p);
+        displayName.value = p?.displayName || ''; enabled.checked = p?.enabled ?? true; password.value = '';
+        for (const r of roleInputs) r.input.checked = p?.roles.includes(r.id) || false;
+      };
+      const save = el('button', 'fh-foot-btn is-primary', '保存账号与职别'); save.type = 'button';
+      save.onclick = async () => {
+        try {
+          await nativeFactoryBridge.managePerson({username: username.value, displayName: displayName.value, enabled: enabled.checked, roles: roleInputs.filter(r => r.input.checked).map(r => r.id), password: select.value ? null : password.value});
+          password.value = ''; dlg.remove(); await this._syncNativeStatus(); this.render();
+        } catch (err) { password.value = ''; this._toast(String(err?.message || err), 'error'); }
+      };
+      const reset = el('button', 'fh-foot-btn', '重置选中账号口令'); reset.type = 'button';
+      reset.onclick = async () => {
+        try {
+          if (!select.value) throw new Error('请选择已有账号');
+          const result = await nativeFactoryBridge.setUserPin(select.value, password.value);
+          password.value = ''; this._applyNativeStatus(result); dlg.remove(); this.render();
+        } catch (err) { password.value = ''; this._toast(String(err?.message || err), 'error'); }
+      };
+      const close = el('button', 'fh-foot-btn', '关闭'); close.type = 'button'; close.onclick = () => { password.value = ''; dlg.remove(); };
+      const actions = el('div', 'fh-modal-actions'); actions.append(save, reset, close);
+      card.append(select, username, displayName, enabledLabel, roleBox, password, actions); dlg.append(card); this.shell.append(dlg);
+    } catch (err) { this._toast(String(err?.message || err), 'error'); }
+  }
+
   _openAuthModal() {
     const dlg = el('div', 'fh-modal-backdrop');
     const card = el('div', 'fh-modal-card');
     const curRole = ROLE_LABELS[this.authSession?.role] || '操作员';
     card.append(
       el('h3', '', `权限认证 (当前：${curRole})`),
-      el('p', 'fh-muted', '口令采用加盐迭代 SHA-256 存储，默认 10 分钟无操作自动回落为操作员。测试账号：engineer / 2026，admin / 8888。'),
+      el('p', 'fh-muted', '口令采用加盐迭代 SHA-256 存储，默认 10 分钟无操作自动回落为操作员。请使用已分配职别的个人账号。'),
     );
-    const form = el('div', 'fh-auth-form');
-    const userSel = el('select', 'fh-auth-input');
-    for (const [u, l] of [['engineer', 'engineer（工艺工程师）'], ['admin', 'admin（设备管理员）']]) {
-      const opt = el('option', '', l);
-      opt.value = u;
-      userSel.append(opt);
+    if (this.nativeAvailable && this.nativeStatus?.access?.needsBootstrap) {
+      const bootRow = el('div', 'fh-bootstrap-banner');
+      bootRow.append(el('p', '', '本机尚未初始化任何个人账号，请先创建首位「设备管理员」。'));
+      const bootBtn = el('button', 'fh-touch-btn is-primary', '首次初始化设备管理员');
+      bootBtn.type = 'button';
+      bootBtn.onclick = () => { dlg.remove(); this._openBootstrapAdminModal(); };
+      bootRow.append(bootBtn);
+      card.append(bootRow);
     }
+    const form = el('div', 'fh-auth-form');
+    const userSel = el('input', 'fh-auth-input');
+    userSel.placeholder = '个人用户名';
+    userSel.autocomplete = 'username';
     const passIn = el('input', 'fh-auth-input');
     passIn.type = 'password';
+    passIn.autocomplete = 'current-password';
     passIn.placeholder = '输入口令 (PIN)';
     form.append(userSel, passIn);
 
@@ -488,14 +1137,16 @@ export class FactoryRuntimeHmi {
       try {
         if (this.nativeAvailable) {
           const status = await nativeFactoryBridge.login(userSel.value, passIn.value);
+          passIn.value = '';
           this._applyNativeStatus(status);
         } else {
-          this.authSession = {username: userSel.value, displayName: userSel.value === 'admin' ? '设备管理员' : '工艺工程师', role: userSel.value};
+          throw new Error('浏览器预览无法认证真实个人账号，请在原生终端登录');
         }
         dlg.remove();
         this.render();
         this._toast(`已登录：${ROLE_LABELS[this.authSession.role] || this.authSession.role}`, 'ok');
       } catch (err) {
+        passIn.value = '';
         this._toast(`登录失败：${err?.message || err}`, 'error');
       }
     };
@@ -519,7 +1170,7 @@ export class FactoryRuntimeHmi {
     card.append(form, row);
     dlg.append(card);
     this.shell.append(dlg);
-    passIn.focus();
+    userSel.focus();
   }
 
   _seedInitialEvent() {
@@ -655,21 +1306,19 @@ export class FactoryRuntimeHmi {
     this.mountEl.replaceChildren();
     this.shell = el('div', 'fh-shell');
 
-    // ── Top Industrial Touch Header ──
+    // ── Top Industrial Touch Header (Pure Identity + Read-Only Machine State + Navigation) ──
     this.topbar = el('header', 'fh-topbar');
     const brand = el('div', 'fh-brand');
     brand.append(
       el('span', 'fh-brand-tag', this.nativeAvailable ? 'NATIVE 2D HMI' : 'FACTORY HMI'),
       el('strong', 'fh-recipe-name', `${this.bundle.manifest.name} · v${this.bundle.manifest.version}`),
     );
-    this.statePillBtn = el('button', 'fh-state-pill', 'READY');
-    this.statePillBtn.type = 'button';
-    this.statePillBtn.title = '切换 PackML 机器运行状态';
-    this.statePillBtn.onclick = () => this._openStateMenu();
-    this.lotBtn = el('button', 'fh-lot-pill', `LOT: ${this.currentLotId}`);
-    this.lotBtn.type = 'button';
-    this.lotBtn.onclick = () => this._openLotKeypad();
-    brand.append(this.statePillBtn, this.lotBtn);
+    this.stateBadgeEl = el('span', 'fh-state-badge is-ready', '就绪 READY');
+    this.hwPlcLedEl = el('span', 'fh-hw-led', 'PLC ●');
+    this.hwPlcLedEl.hidden = true;
+    this.hwCamLedEl = el('span', 'fh-hw-led', '相机 ●');
+    this.hwCamLedEl.hidden = true;
+    brand.append(this.stateBadgeEl, this.hwPlcLedEl, this.hwCamLedEl);
 
     this.nav = el('nav', 'fh-nav');
     this.nav.setAttribute('role', 'tablist');
@@ -679,6 +1328,7 @@ export class FactoryRuntimeHmi {
       ['setup', '模板配置'],
       ['replay', '回测 & SPC'],
       ['manual', '验机 & 运维'],
+      ['settings', '设置'],
     ]) {
       const btn = el('button', 'fh-tab', label);
       btn.type = 'button';
@@ -687,59 +1337,18 @@ export class FactoryRuntimeHmi {
         if (id === 'setup') this.setupDetailOpen = false;
         this.activeTab = id;
         this.render();
-        if (id === 'setup' && this.selectedWorkpieceId) {
-          this.canvasSetup.focusSelection();
+        if (id === 'setup') {
+          if (this.selectedWorkpieceId) this.canvasSetup.focusSelection();
+          else this.canvasSetup.fit();
+        } else if (id === 'monitor') {
+          this.canvasMonitor.fit();
         }
       };
       this.tabBtns.set(id, btn);
       this.nav.append(btn);
     }
 
-    const rightControls = el('div', 'fh-topbar-right');
-    this.roleBtn = el('button', 'fh-top-btn fh-role-pill', '👤 操作员');
-    this.roleBtn.type = 'button';
-    this.roleBtn.onclick = () => this._openAuthModal();
-    this.saveModeBtn = el('button', 'fh-top-btn fh-save-pill', '存图: 仅存 NG');
-    this.saveModeBtn.type = 'button';
-    this.saveModeBtn.onclick = async () => {
-      const next = this.imageSaveMode === 'ng_only' ? 'all' : 'ng_only';
-      if (this.nativeAvailable) {
-        try {
-          const status = await nativeFactoryBridge.setSaveMode(next);
-          this._applyNativeStatus(status);
-        } catch (err) {
-          this._toast(`切换存图策略失败：${err?.message || err}`, 'error');
-          return;
-        }
-      } else {
-        this.imageSaveMode = next;
-      }
-      this._logAudit('SAVE_MODE_CHANGED', `存图模式切换为 ${this.imageSaveMode === 'all' ? '全量存图' : '仅存 NG'}`, ROLE_LABELS[this.authSession?.role] || '操作员');
-      this.render();
-      this._toast(`已切换存图策略：${this.imageSaveMode === 'all' ? '全量存图（OK+NG）' : '仅存 NG / FAULT'}`, 'info');
-    };
-
-    this.resetAlarmBtn = el('button', 'fh-top-btn fh-reset-alarm-btn', '错误复位');
-    this.resetAlarmBtn.type = 'button';
-    this.resetAlarmBtn.onclick = async () => {
-      const hadFault = Boolean(this.faultSimulation) || this.machineState === 'FAULT' || Boolean(this.nativeStatus?.activeAlarms?.length);
-      this.faultSimulation = null;
-      this.focusedAlarmCode = null;
-      if (this.nativeAvailable) {
-        try {
-          const status = await nativeFactoryBridge.resetAlarms();
-          this._applyNativeStatus(status);
-        } catch (err) {
-          this._toast(`复位失败：${err?.message || err}`, 'error');
-        }
-      } else if (this.machineState === 'FAULT') {
-        this.machineState = 'READY';
-      }
-      this._logAudit('ALARM_RESET', hadFault ? '操作员执行故障/联锁复位' : '操作员执行状态复位', ROLE_LABELS[this.authSession?.role] || '操作员');
-      this.render();
-      this._toast(hadFault ? '已解除故障联锁、复位 IO 并写入审计日志' : '当前无锁存故障，状态已复位', 'ok');
-    };
-
+    // Hidden recipe file picker owned by Settings -> 本机配方库
     this.importInput = el('input', '');
     this.importInput.type = 'file';
     this.importInput.accept = '.json,.agentcv-bundle';
@@ -756,11 +1365,39 @@ export class FactoryRuntimeHmi {
       }
       this.importInput.value = '';
     };
-    const importBtn = el('button', 'fh-top-btn', '导入配方');
-    importBtn.type = 'button';
-    importBtn.onclick = () => this.importInput.click();
 
-    rightControls.append(this.roleBtn, this.saveModeBtn, this.resetAlarmBtn, this.importInput, importBtn);
+    // Hidden PLC point-table CSV / machineSpec JSON picker owned by 验机 & 运维 -> 设备与机构手动
+    this.machineSpecInput = el('input', '');
+    this.machineSpecInput.type = 'file';
+    this.machineSpecInput.accept = '.csv,.tsv,.json,.txt';
+    this.machineSpecInput.hidden = true;
+    this.machineSpecInput.onchange = async () => {
+      const file = this.machineSpecInput.files?.[0];
+      if (!file) return;
+      try {
+        const text = await file.text();
+        let nextSpec = null;
+        let summary = '';
+        if (file.name.toLowerCase().endsWith('.json') || text.trim().startsWith('{')) {
+          const parsed = JSON.parse(text);
+          nextSpec = normalizeMachineSpec(parsed.machineSpec || parsed.contracts?.machineSpec || parsed);
+          if (!nextSpec) throw new Error('JSON 中未找到有效的 machineSpec 硬件配置');
+          summary = `已载入：${nextSpec.cameras.length} 相机 · ${nextSpec.lights.length} 光源 · ${nextSpec.cylinders.length} 气缸 · ${nextSpec.axes.length} 电缸`;
+        } else {
+          const res = parsePlcPointTableCsv(text);
+          if (!res.ok) throw new Error(res.error || '点表解析失败');
+          nextSpec = res.machineSpec;
+          summary = res.summary;
+        }
+        this._applyMachineSpec(nextSpec, summary);
+      } catch (err) {
+        this._toast(`导入硬件配置失败：${err.message}`, 'error');
+      }
+      this.machineSpecInput.value = '';
+    };
+
+    const rightControls = el('div', 'fh-topbar-right');
+    rightControls.append(this.importInput, this.machineSpecInput);
     if (this.onBackToStudio) {
       const backBtn = el('button', 'fh-top-btn', '返回 Studio');
       backBtn.type = 'button';
@@ -776,6 +1413,10 @@ export class FactoryRuntimeHmi {
     this.alarmStrip.hidden = true;
     this.alarmStrip.onclick = () => {
       if (!this.focusedAlarmCode) return;
+      this.manualSubTab = 'alarms';
+      this.alarmFilter = 'all';
+      this.alarmPage = 0;
+      this.selectedAlarmCode = this.focusedAlarmCode;
       this.activeTab = 'manual';
       this.render();
     };
@@ -784,9 +1425,10 @@ export class FactoryRuntimeHmi {
     this.stage = el('main', 'fh-stage');
     this.paneMonitor = el('section', 'fh-pane fh-pane-monitor');
     this.paneSetup = el('section', 'fh-pane fh-pane-setup');
-    this.paneReplay = el('section', 'fh-pane fh-pane-replay');
-    this.paneManual = el('section', 'fh-pane fh-pane-manual');
-    this.stage.append(this.paneMonitor, this.paneSetup, this.paneReplay, this.paneManual);
+    this.paneReplay = el('section', 'fh-pane fh-pane-replay fh-light-surface');
+    this.paneManual = el('section', 'fh-pane fh-pane-manual fh-light-surface');
+    this.paneSettings = el('section', 'fh-pane fh-pane-settings fh-pane-manual fh-light-surface');
+    this.stage.append(this.paneMonitor, this.paneSetup, this.paneReplay, this.paneManual, this.paneSettings);
 
     // Setup Split Structure
     const setupSplit = el('div', 'fh-setup-split');
@@ -834,6 +1476,87 @@ export class FactoryRuntimeHmi {
     this.mountEl.append(this.shell);
   }
 
+  async _toggleSaveMode() {
+    const next = this.imageSaveMode === 'ng_only' ? 'all' : 'ng_only';
+    if (this.nativeAvailable) {
+      try {
+        const status = await nativeFactoryBridge.setSaveMode(next);
+        this._applyNativeStatus(status);
+      } catch (err) {
+        this._toast(`切换存图策略失败：${err?.message || err}`, 'error');
+        return;
+      }
+    } else {
+      this.imageSaveMode = next;
+    }
+    this._logAudit('SAVE_MODE_CHANGED', `存图模式切换为 ${this.imageSaveMode === 'all' ? '全量存图' : '仅存 NG'}`, ROLE_LABELS[this.authSession?.role] || '操作员');
+    this.render();
+    this._toast(`已切换存图策略：${this.imageSaveMode === 'all' ? '全量存图（OK+NG）' : '仅存 NG / FAULT'}`, 'info');
+  }
+
+  _applyMachineSpec(spec, toastText = '已更新设备硬件配置') {
+    const normalized = normalizeMachineSpec(spec);
+    this.bundle.contracts.machineSpec = normalized || undefined;
+    this.machine.resetFromSpec(normalized);
+    this.hardwareCylPage = 0;
+    this.hardwareAxisId = normalized?.axes?.[0]?.id || null;
+    this.hardwareSubTab = normalized?.cylinders?.length
+      ? 'cylinders'
+      : normalized?.axes?.length
+        ? 'axes'
+        : 'vision';
+    this.render();
+    this._toast(toastText, 'ok');
+  }
+
+  _syncTopbarHardwareLeds() {
+    if (!this.hwPlcLedEl || !this.hwCamLedEl) return;
+    const hasHw = this.machine?.hasHardware();
+    if (!hasHw) {
+      this.hwPlcLedEl.hidden = true;
+      this.hwCamLedEl.hidden = true;
+      return;
+    }
+    const spec = this.machine.spec;
+    if (spec.plc?.enabled) {
+      this.hwPlcLedEl.hidden = false;
+      const ok = this.machine.plc.connected && !this.machine.plc.estop && !this.machine.plc.doorOpen;
+      this.hwPlcLedEl.className = `fh-hw-led is-${!this.machine.plc.connected || this.machine.plc.estop ? 'err' : ok ? 'ok' : 'warn'}`;
+      this.hwPlcLedEl.textContent = this.machine.plc.estop ? '急停 ●' : this.machine.plc.connected ? 'PLC ●' : 'PLC 断线';
+    } else {
+      this.hwPlcLedEl.hidden = true;
+    }
+    if (spec.cameras?.length) {
+      this.hwCamLedEl.hidden = false;
+      const total = spec.cameras.length;
+      const online = spec.cameras.filter(c => this.machine.cameras.get(c.id)?.connected).length;
+      this.hwCamLedEl.className = `fh-hw-led is-${online === total ? 'ok' : online === 0 ? 'err' : 'warn'}`;
+      this.hwCamLedEl.textContent = online === total ? `相机 ${online}/${total} ●` : `相机 ${online}/${total}`;
+    } else {
+      this.hwCamLedEl.hidden = true;
+    }
+  }
+
+  async _resetAlarms() {
+    const hadFault = Boolean(this.faultSimulation) || this.machineState === 'FAULT' || Boolean(this.nativeStatus?.activeAlarms?.length);
+    this.faultSimulation = null;
+    this.focusedAlarmCode = null;
+    this.machine?.resetHardwareFaults();
+    if (this.nativeAvailable) {
+      try {
+        const status = await nativeFactoryBridge.resetAlarms();
+        this._applyNativeStatus(status);
+      } catch (err) {
+        this._toast(`复位失败：${err?.message || err}`, 'error');
+      }
+    } else if (this.machineState === 'FAULT') {
+      this.machineState = 'READY';
+    }
+    this._logAudit('ALARM_RESET', hadFault ? '操作员执行故障/联锁复位' : '操作员执行状态复位', ROLE_LABELS[this.authSession?.role] || '操作员');
+    this.render();
+    this._toast(hadFault ? '已解除故障联锁、复位 IO 并写入审计日志' : '当前无锁存故障，状态已复位', 'ok');
+  }
+
   _openLotKeypad() {
     const today = new Date().toISOString().slice(0, 10).replace(/-/g, '');
     this.keypad.open({
@@ -868,6 +1591,8 @@ export class FactoryRuntimeHmi {
 
   loadBundle(nextBundle) {
     this.bundle = nextBundle;
+    this._recipeIdentity = null;
+    this.parameterGuideOpen.clear();
     this.replayPool = buildReplayPool(nextBundle);
     this.sampleIdx = 0;
     this.committedConfig = {tolerances: {}, paramOverrides: {}};
@@ -877,6 +1602,7 @@ export class FactoryRuntimeHmi {
     this.workpieceFilter = 'all';
     this.selectedCheckId = nextBundle.contracts.output.checks[1]?.id || nextBundle.contracts.output.checks[0]?.id || null;
     this.setupDetailOpen = false;
+    this.setupFlowOpen = false;
     this.activeTunableParam = null;
     this.showOperatorRaster = false;
     this.paramPreviewState = null;
@@ -887,9 +1613,13 @@ export class FactoryRuntimeHmi {
     this.faultSimulation = null;
     this.msaReport = null;
     this.humanReviews.clear();
+    this.machine.resetFromSpec(nextBundle?.contracts?.machineSpec || null);
+    this.hardwareCylPage = 0;
+    this.hardwareAxisId = nextBundle?.contracts?.machineSpec?.axes?.[0]?.id || null;
     this._resetShiftStats();
     this._seedInitialEvent();
     this._buildShell();
+    if (this.nativeStatus) this._applyNativeStatus(this.nativeStatus);
     this.render();
     this._toast(`已载入配方：${nextBundle.manifest.name} v${nextBundle.manifest.version}`, 'info');
   }
@@ -1189,39 +1919,27 @@ export class FactoryRuntimeHmi {
     this.paneSetup.hidden = this.activeTab !== 'setup';
     this.paneReplay.hidden = this.activeTab !== 'replay';
     this.paneManual.hidden = this.activeTab !== 'manual';
+    this.paneSettings.hidden = this.activeTab !== 'settings';
 
     const sample = this.currentSample();
     const evaluation = this._evaluate(sample, this.draftConfig);
 
-    // Sync top bar operational pills
-    if (this.statePillBtn) {
+    // Sync passive global status indicator & conditional active alarm strip
+    if (this.stateBadgeEl) {
       const sm = MACHINE_STATE_META[this.machineState] || MACHINE_STATE_META.READY;
-      this.statePillBtn.textContent = sm.label;
-      this.statePillBtn.className = `fh-state-pill is-${sm.tone}`;
+      this.stateBadgeEl.textContent = sm.label;
+      this.stateBadgeEl.className = `fh-state-badge is-${sm.tone}`;
     }
-    if (this.roleBtn) {
-      const r = this.authSession?.role || 'operator';
-      this.roleBtn.textContent = `👤 ${ROLE_LABELS[r] || r}`;
-      this.roleBtn.classList.toggle('is-privileged', r !== 'operator');
-    }
-    if (this.lotBtn) this.lotBtn.textContent = `LOT: ${this.currentLotId}`;
-    if (this.saveModeBtn) {
-      this.saveModeBtn.textContent = this.imageSaveMode === 'all' ? '存图: 全量' : '存图: 仅NG';
-      this.saveModeBtn.classList.toggle('is-save-all', this.imageSaveMode === 'all');
-    }
+    this._syncTopbarHardwareLeds();
     const nativeAlarms = this.nativeStatus?.activeAlarms || [];
     const mergedAlarms = [...nativeAlarms, ...evaluation.alarms];
-    const isFaulted = this.machineState === 'FAULT' || evaluation.outcome === 'FAULT' || mergedAlarms.some(a => a.stopLine);
-    if (this.resetAlarmBtn) {
-      this.resetAlarmBtn.classList.toggle('is-alert', isFaulted);
-    }
 
     if (mergedAlarms.length) {
       const top = mergedAlarms[0];
       this.focusedAlarmCode = top.code;
       this.alarmStrip.hidden = false;
       this.alarmStrip.className = `fh-alarm-strip is-${(top.severity || 'WARN').toLowerCase()}`;
-      this.alarmStrip.textContent = `⚠ [${top.code}] ${top.title}${top.detail ? ` (${top.detail})` : ''}  —  共 ${mergedAlarms.length} 条活动报警 · 点击排障 →`;
+      this.alarmStrip.textContent = `[报警] ${top.code} ${top.title}${top.detail ? ` (${top.detail})` : ''}  |  共 ${mergedAlarms.length} 条  [查看排障]`;
     } else {
       this.alarmStrip.hidden = true;
     }
@@ -1235,6 +1953,7 @@ export class FactoryRuntimeHmi {
       this.renderSetupFooter();
     } else if (this.activeTab === 'replay') this.renderReplay();
     else if (this.activeTab === 'manual') this.renderManual();
+    else if (this.activeTab === 'settings') this.renderPeopleSettings();
   }
 
   // ── Visual Classification Decision Flow Diagram (分类判定图) ───────────────
@@ -1331,6 +2050,8 @@ export class FactoryRuntimeHmi {
 
   renderSetupFlowBar() {
     this.setupFlowBar.replaceChildren();
+    this.setupFlowBar.hidden = !this.setupFlowOpen;
+    if (!this.setupFlowOpen) return;
     const sample = this.currentSample();
     if (!sample) return;
     const ev = this._evaluate(sample, this.draftConfig);
@@ -1560,10 +2281,12 @@ export class FactoryRuntimeHmi {
     const wpMap = this._buildWorkpieceNavigator(ev, {surface: 'monitor'});
     if (wpMap) this.monRight.append(wpMap);
 
-    // 3. Clean NG Breakdown Pareto Bars + 1-tap jump to NG Wall
+    // 3. Clean NG Breakdown Pareto: 100% Stacked Bar + Top-3 (with current-defect pin) + "其余 N 类" Modal
     const pareto = el('div', 'fh-ng-pareto');
     const paretoHead = el('div', 'fh-pareto-head');
-    paretoHead.append(el('span', 'fh-pareto-title', `各 NG 占比（共 ${this.shiftStats.ng} 件）`));
+    const ngRows = [...this.shiftStats.ngByReason.values()].sort((a, b) => b.count - a.count);
+    const titleSuffix = ngRows.length > 4 ? ` · ${ngRows.length} 类` : '';
+    paretoHead.append(el('span', 'fh-pareto-title', `各 NG 占比（共 ${this.shiftStats.ng} 件${titleSuffix}）`));
     const paretoActs = el('div', 'fh-pareto-acts');
     const wallBtn = el('button', 'fh-pareto-clear', 'NG 图墙 →');
     wallBtn.type = 'button';
@@ -1582,25 +2305,75 @@ export class FactoryRuntimeHmi {
     paretoHead.append(paretoActs);
     pareto.append(paretoHead);
 
-    const ngRows = [...this.shiftStats.ngByReason.values()].sort((a, b) => b.count - a.count);
     if (!ngRows.length) {
       pareto.append(el('div', 'fh-pareto-empty', '✓ 本班次暂无不良记录'));
     } else {
       const denom = Math.max(1, this.shiftStats.ng);
+      const PARETO_COLORS = ['#ef4444', '#f59e0b', '#38bdf8', '#a78bfa'];
+      const OTHER_COLOR = '#64748b';
+
+      let visibleRows = ngRows;
+      let restRows = [];
+      let currentPinned = false;
+      if (ngRows.length > 4) {
+        const curIdx = curDefect ? ngRows.findIndex(r => r.id === curDefect.id) : -1;
+        if (curIdx >= 3) {
+          // Pin the active long-tail defect to row #1 so the operator immediately sees why this piece failed
+          visibleRows = [ngRows[curIdx], ngRows[0], ngRows[1]];
+          restRows = ngRows.filter((_, i) => i !== curIdx && i !== 0 && i !== 1);
+          currentPinned = true;
+        } else {
+          visibleRows = ngRows.slice(0, 3);
+          restRows = ngRows.slice(3);
+        }
+      }
+
+      // 100% Stacked Distribution Strip (visual concentration of all classes at a glance)
+      const stackBar = el('div', 'fh-pareto-stack');
+      stackBar.setAttribute('aria-label', '全部 NG 分类占比分布条');
+      visibleRows.forEach((item, idx) => {
+        const seg = el('span', 'fh-pareto-seg');
+        const pct = (item.count / denom) * 100;
+        seg.style.width = `${Math.max(1.5, pct)}%`;
+        seg.style.backgroundColor = PARETO_COLORS[idx % PARETO_COLORS.length];
+        seg.title = `${item.label}：${item.count} 件 (${pct.toFixed(1)}%)`;
+        stackBar.append(seg);
+      });
+      if (restRows.length) {
+        const restCount = restRows.reduce((s, r) => s + r.count, 0);
+        const restPct = (restCount / denom) * 100;
+        const seg = el('span', 'fh-pareto-seg is-other');
+        seg.style.width = `${Math.max(1.5, restPct)}%`;
+        seg.style.backgroundColor = OTHER_COLOR;
+        seg.title = `其余 ${restRows.length} 类：${restCount} 件 (${restPct.toFixed(1)}%)`;
+        stackBar.append(seg);
+      }
+      pareto.append(stackBar);
+
       const list = el('div', 'fh-pareto-list');
-      for (const item of ngRows.slice(0, 4)) {
+      visibleRows.forEach((item, idx) => {
         const pct = (item.count / denom) * 100;
         const isCurrent = curDefect?.id === item.id;
+        const color = PARETO_COLORS[idx % PARETO_COLORS.length];
         const row = el('button', `fh-pareto-row${isCurrent ? ' is-current' : ''}`);
         row.type = 'button';
         const top = el('div', 'fh-pareto-row-top');
+        const nameWrap = el('span', 'fh-pareto-name-wrap');
+        const swatch = el('span', 'fh-pareto-swatch');
+        swatch.style.backgroundColor = color;
+        nameWrap.append(
+          swatch,
+          el('span', 'fh-pareto-name', item.label),
+          ...(isCurrent ? [el('span', 'fh-pareto-cur-tag', currentPinned ? '当前·长尾' : '当前')] : []),
+        );
         top.append(
-          el('span', 'fh-pareto-name', `${isCurrent ? '● ' : ''}${item.label}`),
+          nameWrap,
           el('span', 'fh-pareto-stat', `${item.count} 件 · ${pct.toFixed(0)}%`),
         );
         const track = el('div', 'fh-pareto-track');
         const fill = el('div', `fh-pareto-fill${isCurrent ? ' is-current' : ''}`);
         fill.style.width = `${Math.max(4, pct)}%`;
+        fill.style.backgroundColor = color;
         track.append(fill);
         row.append(top, track);
         row.onclick = () => {
@@ -1609,24 +2382,61 @@ export class FactoryRuntimeHmi {
           this.render();
         };
         list.append(row);
+      });
+
+      if (restRows.length) {
+        const restTotal = restRows.reduce((s, r) => s + r.count, 0);
+        const restPct = (restTotal / denom) * 100;
+        const otherRow = el('button', 'fh-pareto-row fh-pareto-other-row');
+        otherRow.type = 'button';
+        const top = el('div', 'fh-pareto-row-top');
+        const nameWrap = el('span', 'fh-pareto-name-wrap');
+        const swatch = el('span', 'fh-pareto-swatch');
+        swatch.style.backgroundColor = OTHER_COLOR;
+        nameWrap.append(swatch, el('span', 'fh-pareto-name', `其余 ${restRows.length} 类瑕疵`));
+        top.append(nameWrap, el('span', 'fh-pareto-stat is-other', `${restTotal} 件 · ${restPct.toFixed(0)}%  展开 ›`));
+        const track = el('div', 'fh-pareto-track');
+        const fill = el('div', 'fh-pareto-fill');
+        fill.style.width = `${Math.max(4, restPct)}%`;
+        fill.style.backgroundColor = OTHER_COLOR;
+        track.append(fill);
+        otherRow.append(top, track);
+        otherRow.onclick = () => this._openNgParetoModal(ngRows, denom, curDefect);
+        list.append(otherRow);
       }
       pareto.append(list);
     }
     this.monRight.append(pareto);
 
-    // 4. Minimal current workpiece + detail link
-    const metaRow = el('div', 'fh-mon-meta');
-    metaRow.append(el('span', 'fh-mon-sn', `当前件：${sample?.workpieceSn || '—'}`));
+    // 4. Production Line Context Strip (Single owner of LOT & PackML Machine State on Main Monitor)
+    const sm = MACHINE_STATE_META[this.machineState] || MACHINE_STATE_META.READY;
+    const opsStrip = el('div', 'fh-mon-ops-bar');
+    const lotBtn = el('button', 'fh-lot-pill', `LOT: ${this.currentLotId}`);
+    lotBtn.type = 'button';
+    lotBtn.title = '切换生产批次号 (LOT)';
+    lotBtn.onclick = () => this._openLotKeypad();
+    const stateBtn = el('button', `fh-state-pill is-${sm.tone}`, sm.label);
+    stateBtn.type = 'button';
+    stateBtn.title = '切换运行状态 (PackML)';
+    stateBtn.onclick = () => this._openStateMenu();
     const detailBtn = el('button', 'fh-mon-link', '判定详情 →');
     detailBtn.type = 'button';
     detailBtn.onclick = () => {
       this.activeTab = 'setup';
       this.render();
     };
-    metaRow.append(detailBtn);
-    this.monRight.append(metaRow);
+    opsStrip.append(lotBtn, stateBtn, detailBtn);
+    this.monRight.append(opsStrip);
 
-    // 5. Large Gloved-Touch Controls (PackML + Pure-Rust Live Execution)
+    // 5. Large Gloved-Touch Controls (PackML + Whole-Machine Init/Home when hardware declared + Single-Owner Fault Reset)
+    const hasHw = this.machine?.hasHardware();
+    const safety = hasHw ? this.machine.safetySummary(this.machineState) : {autoAllowed: true, autoBlockers: [], blockers: []};
+    if (hasHw && safety.autoBlockers.length) {
+      const safetyNote = el('div', `fh-mon-safety-strip is-${safety.blockers.length ? 'err' : 'warn'}`, `⚠ ${safety.autoBlockers.join(' · ')}`);
+      this.monRight.append(safetyNote);
+    }
+
+    const actionsWrap = el('div', 'fh-mon-actions-wrap');
     const actions = el('div', 'fh-mon-actions');
     const autoBtn = el('button', `fh-touch-btn ${this.autoRunning ? 'is-danger' : 'is-primary'}`, this.autoRunning ? '停止运行' : '启动自动运行');
     autoBtn.type = 'button';
@@ -1635,6 +2445,10 @@ export class FactoryRuntimeHmi {
         clearInterval(this.autoTimer);
         this.autoRunning = false;
         await this._setMachineState('READY');
+        return;
+      }
+      if (hasHw && !safety.autoAllowed) {
+        this._toast(`无法启动自动运行：${safety.autoBlockers[0]}`, 'error');
         return;
       }
       const ok = await this._setMachineState('AUTO_RUN');
@@ -1672,7 +2486,37 @@ export class FactoryRuntimeHmi {
       }
     };
     actions.append(autoBtn, trigBtn);
-    this.monRight.append(actions);
+
+    const nativeAlarms = this.nativeStatus?.activeAlarms || [];
+    const mergedAlarms = [...nativeAlarms, ...ev.alarms];
+    const isFaulted = this.machineState === 'FAULT' || ev.outcome === 'FAULT' || mergedAlarms.some(a => a.stopLine);
+    const resetBtn = el('button', `fh-touch-btn fh-reset-alarm-btn${isFaulted ? ' is-alert' : ''}`, isFaulted ? '错误复位（解除停线联锁）' : '错误复位');
+    resetBtn.type = 'button';
+    resetBtn.disabled = this.nativeAvailable && !this._can('maintenance.perform');
+    resetBtn.onclick = () => this._resetAlarms();
+
+    if (hasHw && this.machine.requiresHoming()) {
+      const bottomRow = el('div', 'fh-mon-bottom-pair');
+      const homed = this.machine.plc.homed;
+      const homing = this.machine.plc.homing;
+      const initBtn = el(
+        'button',
+        `fh-touch-btn fh-init-home-btn${homing ? ' is-moving' : homed ? ' is-homed' : ''}`,
+        homing ? '正在回原点…' : homed ? '✓ 已初始化' : '整机初始化 / 回原点',
+      );
+      initBtn.type = 'button';
+      initBtn.disabled = homing || this.autoRunning;
+      initBtn.onclick = () => {
+        const res = this.machine.commandInitializeMachine(this.machineState);
+        if (!res.ok) this._toast(res.reason, 'error');
+        else this._toast('已向 PLC 下发整机初始化 / 回原点指令', 'info');
+      };
+      bottomRow.append(initBtn, resetBtn);
+      actionsWrap.append(actions, bottomRow);
+    } else {
+      actionsWrap.append(actions, resetBtn);
+    }
+    this.monRight.append(actionsWrap);
 
     if (this.nativeAvailable) {
       const nativeRow = el('div', 'fh-mon-actions');
@@ -1689,49 +2533,21 @@ export class FactoryRuntimeHmi {
   // ── Screen 2: WYSIWYG Recipe Setup ─────────────────────────────────────────
   renderSetupSimBar() {
     this.setupSimBar.replaceChildren();
-    this.setupSimBar.append(el('span', 'fh-sim-lbl', '6 态验证场景'));
-    const hasPadc = this.bundle.contracts.output.checks.some(c => c.id === 'chk_padc_normal');
-    for (const [id, label] of [
-      [null, '正常实算'],
-      ['upstream_gate_fail', '模拟前置定位失败 (BLOCKED)'],
-      ['padc_not_found', hasPadc ? '模拟 padC 未检出 (NOT_FOUND)' : '模拟特征未收敛 (NOT_FOUND)'],
-      ['compute_timeout', '模拟算子超时 (FAULT)'],
-    ]) {
-      const b = el('button', 'fh-sim-pill', label);
-      b.type = 'button';
-      b.setAttribute('aria-pressed', String(this.faultSimulation === id));
-      b.onclick = () => {
-        this.faultSimulation = id;
-        this.render();
-        if (id === 'upstream_gate_fail') {
-          this.selectedCheckId = this.bundle.contracts.output.checks[0]?.id || null;
-          this.canvasSetup.fit();
-        }
-      };
-      this.setupSimBar.append(b);
+    // Fault-injection drills live in 验机 & 运维 (Manual), never cluttering the top of Template Setup.
+    // Only show a slim safety notice if an engineer explicitly activated a drill and switched back here.
+    if (!this.faultSimulation) {
+      this.setupSimBar.hidden = true;
+      return;
     }
-
-    const distinctCats = [...new Set(this.replayPool.map(s => s.recordedCategory).filter(Boolean))];
-    if (distinctCats.length > 1) {
-      this.setupSimBar.append(el('span', 'fh-sim-sep', '|'), el('span', 'fh-sim-lbl', '快跳样本'));
-      for (const catId of distinctCats) {
-        const count = this.replayPool.filter(s => s.recordedCategory === catId).length;
-        const curCat = this.currentSample()?.recordedCategory;
-        const b = el('button', 'fh-sim-pill', `${catId} (${count})`);
-        b.type = 'button';
-        b.setAttribute('aria-pressed', String(curCat === catId));
-        b.onclick = () => {
-          const nextIdx = this.replayPool.findIndex((s, i) => i > this.sampleIdx && s.recordedCategory === catId);
-          const idx = nextIdx >= 0 ? nextIdx : this.replayPool.findIndex(s => s.recordedCategory === catId);
-          if (idx >= 0) {
-            this.sampleIdx = idx;
-            this.faultSimulation = null;
-            this.render();
-          }
-        };
-        this.setupSimBar.append(b);
-      }
-    }
+    this.setupSimBar.hidden = false;
+    this.setupSimBar.append(el('span', 'fh-sim-lbl', '⚠ 当前处于异常演练模拟态（非真实检测）'));
+    const exitBtn = el('button', 'fh-sim-pill', '退出模拟，恢复正常实算');
+    exitBtn.type = 'button';
+    exitBtn.onclick = () => {
+      this.faultSimulation = null;
+      this.render();
+    };
+    this.setupSimBar.append(exitBtn);
   }
 
   _openToleranceKeypad(checkResults, checkIdx, boundKey) {
@@ -1762,7 +2578,7 @@ export class FactoryRuntimeHmi {
     this.keypad.open({
       mode: 'number',
       title: `${res.check.title} · ${isLsl ? '下限 LSL' : '上限 USL'}`,
-      subtitle: res.check.description || '点击确认立即重判并更新画布公差带',
+      subtitle: sanitizeFieldDescription(res.check.description, '') || '点击确认立即重判并更新画布公差带',
       value: isNum(curVal) ? curVal : 0,
       unit: res.check.unit,
       liveValue: isNum(liveVal) ? liveVal : null,
@@ -1904,7 +2720,7 @@ export class FactoryRuntimeHmi {
         const b = el('button', 'fh-filter-btn', label);
         b.type = 'button';
         b.setAttribute('aria-pressed', String(this.checkFilter === fid));
-        b.onclick = () => { this.checkFilter = fid; this.renderSetupRight(); };
+        b.onclick = () => { this.checkFilter = fid; this.setupListPage = 0; this.renderSetupRight(); };
         filterRow.append(b);
       }
       head.append(filterRow);
@@ -1913,11 +2729,11 @@ export class FactoryRuntimeHmi {
 
     const cardsWrap = el('div', 'fh-check-list');
     const lintErrors = (this.bundle.contracts?.lintIssues || []).filter(i => i.severity === 'error');
-    if (lintErrors.length) {
+    if (lintErrors.length && !isDetailView) {
       const lintBox = el('div', 'fh-wp-detail-card is-fault');
       lintBox.dataset.lintBanner = 'true';
       lintBox.append(
-        el('div', 'fh-wp-detail-note', `⚠ 配方视觉契约 Lint 告警 (${lintErrors.length} 项)：${lintErrors[0].message}`),
+        el('div', 'fh-wp-detail-note', `⚠ 配方配置提醒 (${lintErrors.length} 项)：${lintErrors[0].message}`),
       );
       cardsWrap.append(lintBox);
     }
@@ -2006,85 +2822,9 @@ export class FactoryRuntimeHmi {
 
       if (detail) {
         const body = el('div', 'fh-check-body');
-        const sample = this.currentSample();
-        const evidence = sample?.stepEvidence?.[res.check.nodeId];
-        const visual = el('section', 'fh-step-evidence');
-        visual.dataset.nodeId = res.check.nodeId || '';
-        visual.dataset.imageId = sample?.id || '';
-        visual.dataset.runId = evidence?.runId || '';
-        visual.append(el('strong', '', `当前样本 ${sample?.name || sample?.id || '—'} · 步骤 ${res.check.nodeId || '—'}`));
-        const boundMeasurement = measurementDefinitionValid(res.check);
-        const selected = res.instances.find(i => i.instanceId === this.selectedInstanceId) || res.worstInstance;
-        const measurement = boundMeasurement ? checkMeasurementEvidence(sample, res.check, selected) : null;
-        visual.append(el('div', '', `运行 ${evidence?.runId || '旧模板未记录运行 ID'} · ${boundMeasurement ? selected?.status || res.status : res.status}`));
-        const linkedIds = new Set(res.instances.flatMap(i => [i.overlayId, i.datumOverlayId]).filter(Boolean));
-        const geometries = boundMeasurement ? (measurement ? measurementOverlays(measurement) : []) : (sample?.overlays || []).filter(o =>
-          (linkedIds.has(o.id) || o.checkId === res.checkId)
-          && (!activeWp || o.workpieceId === activeWp.instanceId)
-          && resultGeometryPoints(o.geometry).length > 0);
-        if (geometries.length && !['BLOCKED_UPSTREAM', 'FAULT', 'NOT_FOUND'].includes(boundMeasurement ? selected?.status : res.status)) {
-          visual.append(el('div', '', measurement
-            ? `${measurement.label || selected.label} · ${measurement.value} ${measurement.unit} · ${formatLimitSpec(res.tolerance, res.check.unit)} · ${selected.status} · ${geometries.map(o => o.label).join(' / ')}`
-            : `原图叠加目标：${geometries.map(o => o.label || o.id).join(' · ')}；点击下方目标可在左图核对`));
-          if (sample.imageUrl && sample.width > 0 && sample.height > 0) {
-            const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
-            svg.setAttribute('viewBox', `0 0 ${sample.width} ${sample.height}`);
-            svg.setAttribute('aria-label', '当前步骤目标与原图');
-            svg.style.cssText = 'width:100%;max-height:280px;background:#111';
-            const source = document.createElementNS(svg.namespaceURI, 'image');
-            source.setAttribute('href', sample.imageUrl);
-            source.setAttribute('width', sample.width);
-            source.setAttribute('height', sample.height);
-            svg.append(source);
-            for (const geometry of geometries) {
-              const points = resultGeometryPoints(geometry.geometry);
-              const target = boundMeasurement ? selected : res.instances.find(i => i.overlayId === geometry.id || i.datumOverlayId === geometry.id);
-              const picked = target?.instanceId === this.selectedInstanceId;
-              const circle = measurement && geometry.type === 'circle';
-              const path = document.createElementNS(svg.namespaceURI, circle ? 'circle' : geometry.closed ? 'polygon' : 'polyline');
-              if (circle) {
-                path.setAttribute('cx', geometry.geometry.center.x);
-                path.setAttribute('cy', geometry.geometry.center.y);
-                path.setAttribute('r', geometry.geometry.radius);
-              } else path.setAttribute('points', points.map(p => `${p.x},${p.y}`).join(' '));
-              path.setAttribute('fill', 'none');
-              path.setAttribute('stroke', geometry.role === 'source' ? '#f59e0b' : picked || measurement ? '#38bdf8' : '#f59e0b');
-              if (geometry.role === 'source') path.setAttribute('stroke-dasharray', '4 3');
-              path.setAttribute('stroke-width', '2');
-              path.setAttribute('vector-effect', 'non-scaling-stroke');
-              path.dataset.overlayId = geometry.id;
-              if (measurement) {
-                path.dataset.evidenceRole = geometry.role;
-                path.dataset.targetId = measurement.targetId;
-                path.dataset.objectId = measurement.objectId;
-                path.dataset.runId = measurement.runId;
-                svg.append(path);
-                continue;
-              }
-              const label = document.createElementNS(svg.namespaceURI, 'text');
-              label.setAttribute('x', points[0].x);
-              label.setAttribute('y', points[0].y);
-              label.setAttribute('fill', '#fff');
-              label.setAttribute('font-size', Math.max(sample.width, sample.height) / 45);
-              label.textContent = `${target?.label || geometry.label || geometry.id}${target ? ` · ${target.value ?? '—'} ${res.check.unit || ''} · ${target.status}` : ''}`;
-              svg.append(path, label);
-            }
-            visual.append(svg);
-          }
-        } else {
-          visual.append(el('div', '', boundMeasurement
-            ? `${selected?.status || res.status} · 缺少当前目标的可校验量测证据（量测几何、计算来源或运行绑定不完整）`
-            : `${res.status} · 本步骤没有可核对的当前目标几何`));
-        }
-        if (evidence) {
-          const raw = el('details');
-          raw.append(el('summary', '', '本步骤真实输出'), el('pre', '', JSON.stringify(evidence.result ?? null, null, 2)));
-          visual.append(raw);
-        }
-        body.append(visual);
 
         if (res.instances.length > 0 && res.status !== 'BLOCKED_UPSTREAM') {
-          const instWrap = el('div', res.instances.length > 1 ? 'fh-inst-pills' : 'fh-inst-list');
+          const instWrap = el('div', 'fh-inst-list');
           for (const inst of res.instances) {
             const ism = STATE_META[inst.status] || STATE_META.MONITOR;
             const row = el('button', `fh-inst-row is-${ism.tone}${this.selectedInstanceId === inst.instanceId ? ' is-picked' : ''}`);
@@ -2119,7 +2859,7 @@ export class FactoryRuntimeHmi {
         if (res.check.kind !== 'gate') {
           const tolBox = el('div', 'fh-editor-box');
           const tolHead = el('div', 'fh-editor-head');
-          tolHead.append(el('span', 'fh-editor-title', '上下限公差（点数值呼出触控键盘 · 零重算）'));
+          tolHead.append(el('span', 'fh-editor-title', '上下限公差（点击数值可输入，即时生效）'));
           const toggleBtn = el('button', `fh-toggle-pill ${res.tolerance.specEnabled ? 'is-on' : ''}`, res.tolerance.specEnabled ? '已启用判 NG' : '仅监控（不判 NG）');
           toggleBtn.type = 'button';
           toggleBtn.onclick = () => {
@@ -2166,7 +2906,7 @@ export class FactoryRuntimeHmi {
         const linkedTunables = (res.check.tunableParamPaths || []).map(p => tunableByPath.get(p)).filter(Boolean);
         if (linkedTunables.length) {
           const tunBox = el('div', 'fh-editor-box');
-          tunBox.append(el('div', 'fh-editor-title', '现场白名单算法参数（调节实时重算图像轮廓 · 点数值呼出键盘）'));
+          tunBox.append(el('div', 'fh-editor-title', '算法参数调节（拖动或点数值，左图实时预览）'));
           for (const t of linkedTunables) {
             const getCurVal = () => this.draftConfig.paramOverrides[t.paramPath] ?? t.defaultValue;
             const val = getCurVal();
@@ -2176,7 +2916,9 @@ export class FactoryRuntimeHmi {
             const valBtn = el('button', 'fh-tunable-val-btn', formatValBtn(val));
             valBtn.type = 'button';
             const slider = el('input', 'fh-slider');
+            valBtn.disabled = slider.disabled = !this._can('recipe.edit');
             const applyVal = (next, {fromSliderDrag = false} = {}) => {
+              if (!this._can('recipe.edit')) { this._toast('需要工艺工程师权限编辑草稿', 'error'); return; }
               const clamped = Math.max(t.min, Math.min(t.max, Number(next.toFixed(3))));
               if (clamped === t.defaultValue) {
                 delete this.draftConfig.paramOverrides[t.paramPath];
@@ -2235,9 +2977,83 @@ export class FactoryRuntimeHmi {
           body.append(tunBox);
         }
 
-        if (res.check.description) {
-          body.append(el('p', 'fh-check-desc', `规格说明：${res.check.description}`));
+        const rawDesc = String(res.check.description || '').trim();
+        const fieldDesc = sanitizeFieldDescription(rawDesc, '');
+        const studioDesc = res.check.studioDescription || (rawDesc && rawDesc !== fieldDesc ? rawDesc : '');
+        if (fieldDesc) {
+          body.append(el('p', 'fh-check-desc', `规格说明：${fieldDesc}`));
         }
+        const parameterGuide = buildParameterGuide(this.bundle, res.check, this.parameterGuideOpen);
+        if (parameterGuide) body.append(parameterGuide);
+
+        const sample = this.currentSample();
+        const evidence = sample?.stepEvidence?.[res.check.nodeId];
+        const boundMeasurement = measurementDefinitionValid(res.check);
+        const selected = res.instances.find(i => i.instanceId === this.selectedInstanceId) || res.worstInstance;
+        const measurement = boundMeasurement ? checkMeasurementEvidence(sample, res.check, selected) : null;
+        const effectiveStatus = boundMeasurement ? (selected?.status || res.status) : res.status;
+        const esm = STATE_META[effectiveStatus] || STATE_META.MONITOR;
+        const linkedIds = new Set(res.instances.flatMap(i => [i.overlayId, i.datumOverlayId]).filter(Boolean));
+        const geometries = boundMeasurement ? (measurement ? measurementOverlays(measurement) : []) : (sample?.overlays || []).filter(o =>
+          (linkedIds.has(o.id) || o.checkId === res.checkId)
+          && (!activeWp || o.workpieceId === activeWp.instanceId)
+          && resultGeometryPoints(o.geometry).length > 0);
+        const hasVisual = geometries.length > 0 && !['BLOCKED_UPSTREAM', 'FAULT', 'NOT_FOUND'].includes(effectiveStatus);
+        const rawTargetLabel = selected?.subFeature || selected?.label || '';
+        const cleanTargetLabel = activeWp
+          ? rawTargetLabel.replace(new RegExp(`^${activeWp.instanceId}\\s*[·:]\\s*`, 'i'), '')
+          : rawTargetLabel;
+
+        const visual = el('section', 'fh-step-evidence');
+        visual.dataset.nodeId = res.check.nodeId || '';
+        visual.dataset.imageId = sample?.id || '';
+        visual.dataset.runId = evidence?.runId || '';
+
+        const summaryRow = el('div', 'fh-evidence-summary');
+        const summaryMain = el('span', 'fh-evidence-text');
+        if (hasVisual && measurement) {
+          const prefix = cleanTargetLabel ? `${cleanTargetLabel} · ` : '';
+          summaryMain.textContent = `${prefix}实测 ${measurement.value} ${measurement.unit} · 公差 ${formatLimitSpec(res.tolerance, res.check.unit)}`;
+        } else if (hasVisual) {
+          summaryMain.textContent = '左图已标出当前检测位置，点击上方目标可切换核对';
+        } else if (effectiveStatus === 'NOT_FOUND') {
+          summaryMain.textContent = '当前图片未检出该目标';
+        } else if (effectiveStatus === 'BLOCKED_UPSTREAM') {
+          summaryMain.textContent = '前置定位未通过，本项未执行';
+        } else if (effectiveStatus === 'FAULT') {
+          summaryMain.textContent = '当前图片执行异常，请检查图像或参数';
+        } else {
+          summaryMain.textContent = '当前图片暂无可核对标线';
+        }
+        summaryRow.append(summaryMain, el('span', `fh-evidence-pill is-${esm.tone}`, esm.label));
+        visual.append(summaryRow);
+
+        const stepNode = this.bundle.pipeline?.nodes?.find(n => n.id === res.check.nodeId);
+        const diag = el('details', 'fh-diag-details');
+        diag.append(el('summary', '', '技术溯源（开发 / 排障用）'));
+        const diagBody = el('div', 'fh-diag-body');
+        if (studioDesc) {
+          diagBody.append(el('div', '', `研发规格原文：${studioDesc}`));
+        }
+        diagBody.append(
+          el('div', '', `样本图片：${sample?.name || sample?.id || '—'}`),
+          el('div', '', `所属步骤：${stepNode?.title || res.check.nodeId || '—'}${stepNode?.title && res.check.nodeId ? ` (${res.check.nodeId})` : ''}`),
+          el('div', '', `运行记录：${evidence?.runId || '未记录'} · ${effectiveStatus}`),
+        );
+        if (hasVisual && measurement) {
+          diagBody.append(el('div', '', `量测明细：${measurement.label || selected?.label || '—'} · ${measurement.value} ${measurement.unit} · ${formatLimitSpec(res.tolerance, res.check.unit)} · ${effectiveStatus} · ${geometries.map(o => o.label).join(' / ')}`));
+        } else if (hasVisual) {
+          diagBody.append(el('div', '', `叠加图层：${geometries.map(o => o.label || o.id).join(' / ')}`));
+        } else if (boundMeasurement) {
+          diagBody.append(el('div', '', `状态说明：${effectiveStatus} · 缺少当前目标的可校验量测证据`));
+        }
+        if (evidence) {
+          diagBody.append(el('pre', 'fh-diag-json', JSON.stringify(evidence.result ?? null, null, 2)));
+        }
+        diag.append(diagBody);
+        visual.append(diag);
+        body.append(visual);
+
         card.append(body);
       }
 
@@ -2326,13 +3142,27 @@ export class FactoryRuntimeHmi {
       cardsWrap.append(reasonBox);
     }
 
+    const filteredChecks = [];
     scopedCheckResults.forEach((res, resIdx) => {
       if (this.checkFilter === 'focus' && !this.focusCheckIds.has(res.checkId)) return;
       if (this.checkFilter === 'abnormal' && !['NG', 'NOT_FOUND', 'FAULT'].includes(res.status)) return;
       if (this.checkFilter === 'blocked' && res.status !== 'BLOCKED_UPSTREAM') return;
-      cardsWrap.append(buildCheckCard(res, resIdx, {detail: false}));
+      filteredChecks.push({res, resIdx});
     });
+    const setupPageSize = 5;
+    const setupTotalPages = Math.max(1, Math.ceil(filteredChecks.length / setupPageSize));
+    if (this.setupListPage >= setupTotalPages) this.setupListPage = setupTotalPages - 1;
+    const pageSlice = filteredChecks.slice(this.setupListPage * setupPageSize, (this.setupListPage + 1) * setupPageSize);
+    for (const {res, resIdx} of pageSlice) {
+      cardsWrap.append(buildCheckCard(res, resIdx, {detail: false}));
+    }
     this.setupRight.append(cardsWrap);
+    if (setupTotalPages > 1) {
+      this.setupRight.append(this._buildTouchPager(this.setupListPage, setupTotalPages, p => {
+        this.setupListPage = p;
+        this.renderSetupRight();
+      }, {totalItems: filteredChecks.length}));
+    }
   }
 
   _buildGaugeBar(val, lsl, usl, status, unit = '') {
@@ -2402,6 +3232,7 @@ export class FactoryRuntimeHmi {
   }
 
   _updateTolerance(checkId, patch) {
+    if (!this._can('recipe.edit')) { this._toast('需要工艺工程师权限编辑限值', 'error'); return; }
     const baseCheck = this.bundle.contracts.output.checks.find(c => c.id === checkId);
     const cur = this.draftConfig.tolerances[checkId] || {
       specEnabled: baseCheck?.specEnabled ?? false,
@@ -2416,6 +3247,14 @@ export class FactoryRuntimeHmi {
   }
 
   async _commitDraftConfig({forceOverride = false} = {}) {
+    if (!this.nativeAvailable) {
+      this._toast('浏览器预览无法提交真实配方审批，请在原生终端使用个人账号', 'error');
+      return false;
+    }
+    if (!this._can('recipe.submit')) {
+      this._toast('需要工艺工程师提交权限', 'error');
+      return false;
+    }
     const measurementError = lintFactoryBundle(this.bundle).find(i => i.code.startsWith('MEASUREMENT_') && i.severity === 'error');
     if (measurementError) {
       this._toast(`发布门禁拦截：${measurementError.message}`, 'error');
@@ -2432,34 +3271,20 @@ export class FactoryRuntimeHmi {
     }
     if (this.nativeAvailable) {
       try {
-        const resp = await nativeFactoryBridge.commitOverrides(this.bundle.manifest.bundleId, this.draftConfig);
-        if (resp?.status) this._applyNativeStatus(resp.status);
+        const recipeId = this.bundle.manifest.bundleId;
+        const revision = this.nativeStatus?.recipes?.recipes?.[recipeId]?.revision || 0;
+        await nativeFactoryBridge.submitChange({recipeId, revision, bundle: this.bundle, snapshot: structuredClone(this.draftConfig), replaySummary: {gate, matrix: replay.matrix, measurementLintPassed: true, source: 'client-untrusted'}});
+        await this._syncNativeStatus();
+        this._toast('已提交待审核，生产参数保持不变。请质量账号在设置中审核。', 'ok');
+        this.render();
+        return true;
       } catch (err) {
         this._toast(String(err?.message || err), 'error');
         if (String(err).includes('权限不足')) this._openAuthModal();
         return false;
       }
     }
-    this.committedConfig = JSON.parse(JSON.stringify(this.draftConfig));
-    const curSample = this.currentSample();
-    if (curSample && curSample._baselineSnapshot && curSample.liveParamKey) {
-      curSample._baselineSnapshot = {
-        overlays: curSample.overlays,
-        valuesByCheck: curSample.valuesByCheck,
-        workpieces: curSample.workpieces,
-        cycleMs: curSample.cycleMs,
-        recordedCategory: curSample.recordedCategory,
-      };
-    }
-    this.paramPreviewState = null;
-    this._logAudit(
-      forceOverride ? 'PARAM_OVERRIDE_GATE' : 'PARAM_CHANGED',
-      forceOverride ? `工艺员强制放行门禁并应用配置（${gate.violations.join('；')}）` : '通过发布门禁并应用白名单/公差更新',
-      ROLE_LABELS[this.authSession?.role] || '工艺员',
-    );
-    this.render();
-    this._toast(forceOverride ? '已强制放行并写入落盘字段级审计' : '配置已通过门禁生效并写入落盘字段级审计', 'ok');
-    return true;
+    return false;
   }
 
   renderSetupFooter() {
@@ -2485,17 +3310,52 @@ export class FactoryRuntimeHmi {
     prev.onclick = () => switchSample(-1);
     next.onclick = () => switchSample(+1);
     nav.append(prev, info, next);
+    const distinctCats = [...new Set(this.replayPool.map(s => s.recordedCategory).filter(Boolean))];
+    if (distinctCats.length > 1) {
+      for (const catId of distinctCats) {
+        const count = this.replayPool.filter(s => s.recordedCategory === catId).length;
+        const curCat = this.currentSample()?.recordedCategory;
+        const b = el('button', 'fh-sim-pill', `${catId} (${count})`);
+        b.type = 'button';
+        b.setAttribute('aria-pressed', String(curCat === catId));
+        b.onclick = () => {
+          const nextIdx = this.replayPool.findIndex((s, i) => i > this.sampleIdx && s.recordedCategory === catId);
+          const idx = nextIdx >= 0 ? nextIdx : this.replayPool.findIndex(s => s.recordedCategory === catId);
+          if (idx >= 0) {
+            this.sampleIdx = idx;
+            this.faultSimulation = null;
+            this.render();
+          }
+        };
+        nav.append(b);
+      }
+    }
 
     const acts = el('div', 'fh-foot-actions');
+    const flowToggleBtn = el('button', 'fh-foot-btn fh-flow-toggle-btn', this.setupFlowOpen ? '收起判定流' : '查看判定流');
+    flowToggleBtn.type = 'button';
+    flowToggleBtn.setAttribute('aria-pressed', String(this.setupFlowOpen));
+    flowToggleBtn.onclick = () => {
+      this.setupFlowOpen = !this.setupFlowOpen;
+      this.renderSetupFlowBar();
+      this.renderSetupFooter();
+    };
+    acts.append(flowToggleBtn);
     if (this.nativeAvailable) {
-      const runRustBtn = el('button', 'fh-foot-btn', '⚡ 用当前草案纯原生实算');
+      const runRustBtn = el('button', 'fh-foot-btn', '原生实算');
       runRustBtn.type = 'button';
       runRustBtn.onclick = () => this._runNativeInspect(this.currentSample(), {productionTrigger: false, config: this.draftConfig});
       acts.append(runRustBtn);
     }
     const replayBtn = el('button', 'fh-foot-btn', '回测 & SPC');
     const resetBtn = el('button', 'fh-foot-btn', '恢复出厂');
-    const applyLabel = !dirty ? '当前已同步' : gate.passed ? '应用生效 (通过门禁)' : '门禁拦截 · 查看回测';
+    resetBtn.disabled = !this._can('recipe.edit');
+    const pending = this.nativeStatus?.recipes?.changes?.some(c => c.recipeId === this.bundle.manifest.bundleId && c.status === 'pending');
+    const applyLabel = pending
+      ? '待质量审核 · 生产值保持'
+      : this.previewMode && !this._can('recipe.submit')
+        ? (dirty ? '预览试算中（登录工艺账号可提交）' : '预览模式 · 已同步')
+        : !dirty ? '当前已同步' : gate.passed ? '提交配方审批' : '门禁拦截 · 查看回测';
     const applyBtn = el('button', `fh-foot-btn is-apply${dirty ? (gate.passed ? ' is-dirty' : ' is-gate-blocked') : ''}`, applyLabel);
     for (const b of [replayBtn, resetBtn, applyBtn]) b.type = 'button';
     replayBtn.onclick = () => { this.activeTab = 'replay'; this.render(); };
@@ -2510,16 +3370,17 @@ export class FactoryRuntimeHmi {
       this.render();
       this._toast('已恢复配方出厂默认值与原始轮廓', 'info');
     };
-    applyBtn.disabled = !dirty;
+    applyBtn.disabled = !dirty || pending || !this._can('recipe.submit');
     applyBtn.onclick = () => this._commitDraftConfig({forceOverride: false});
     acts.append(replayBtn, resetBtn, applyBtn);
     this.setupFooter.append(nav, acts);
   }
 
-  // ── Screen 3: Replay Release Gate + Scientific SPC + NG Review Wall ────────
+  // ── Screen 3: Replay Release Gate + Scientific SPC + NG Review Wall (Unified Fixed-Viewport ISA-101 Light Surface) ──
   renderReplay() {
     this.paneReplay.replaceChildren();
-    const wrap = el('div', 'fh-scroll-doc');
+    this.paneReplay.classList.add('fh-light-surface');
+    const wrap = el('div', 'fh-paged-doc fh-replay-doc');
 
     // Sub-navigation tabs
     const subNav = el('div', 'fh-sub-tabs');
@@ -2544,48 +3405,238 @@ export class FactoryRuntimeHmi {
     this.paneReplay.append(wrap);
   }
 
+  _replayClassOf(ev) {
+    if (!ev || ev.outcome === 'FAULT') return {id: 'FAULT', label: '故障', quality: 'fault'};
+    if (ev.classification?.mode === 'classification' && ev.category?.id) {
+      const raw = String(ev.category.label || ev.category.id).split(/[（(／]/u)[0].trim();
+      const short = raw.length > 5 ? `${raw.slice(0, 4)}…` : raw;
+      return {
+        id: ev.category.id,
+        label: short || ev.category.id,
+        fullLabel: ev.category.label || ev.category.id,
+        quality: ev.category.quality || (ev.outcome === 'OK' ? 'good' : 'bad'),
+      };
+    }
+    return ev.outcome === 'OK'
+      ? {id: 'OK', label: '合格', fullLabel: '合格 OK', quality: 'good'}
+      : {id: 'NG', label: '不良', fullLabel: '不良 NG', quality: 'bad'};
+  }
+
+  _buildReplayConfusionMatrix(allRows) {
+    const classMap = new Map();
+    const declared = this.bundle?.contracts?.classification?.categories || [];
+    for (const cat of declared) {
+      if (!cat?.id) continue;
+      const raw = String(cat.label || cat.id).split(/[（(／]/u)[0].trim();
+      const short = raw.length > 5 ? `${raw.slice(0, 4)}…` : raw;
+      classMap.set(cat.id, {
+        id: cat.id,
+        label: short || cat.id,
+        fullLabel: cat.label || cat.id,
+        quality: cat.quality || 'bad',
+      });
+    }
+    for (const r of allRows) {
+      if (!classMap.has(r.beforeClass.id)) classMap.set(r.beforeClass.id, r.beforeClass);
+      if (!classMap.has(r.afterClass.id)) classMap.set(r.afterClass.id, r.afterClass);
+    }
+    if (!classMap.size) {
+      classMap.set('OK', {id: 'OK', label: '合格', fullLabel: '合格 OK', quality: 'good'});
+      classMap.set('NG', {id: 'NG', label: '不良', fullLabel: '不良 NG', quality: 'bad'});
+    }
+    // Sort: good first, then bad, undetermined, fault
+    const rank = q => (q === 'good' ? 0 : q === 'bad' ? 1 : q === 'undetermined' ? 2 : 3);
+    const classes = [...classMap.values()].sort((a, b) => rank(a.quality) - rank(b.quality));
+    const idxById = new Map(classes.map((c, i) => [c.id, i]));
+    const n = classes.length;
+    const grid = Array.from({length: n}, () => new Array(n).fill(0));
+    for (const r of allRows) {
+      const ri = idxById.get(r.beforeClass.id);
+      const ci = idxById.get(r.afterClass.id);
+      if (ri != null && ci != null) grid[ri][ci] += 1;
+    }
+    return {classes, grid};
+  }
+
+  _renderConfusionMatrixTable(matrix, {compact = false, onPickCell = null} = {}) {
+    const {classes, grid} = matrix;
+    const n = classes.length;
+    const dense = compact && n > 5;
+    const tbl = el('div', `fh-cm-grid${dense ? ' is-dense' : ''}${!compact ? ' is-full' : ''}`);
+    tbl.style.gridTemplateColumns = `minmax(${dense ? '44px' : '58px'}, auto) repeat(${n}, minmax(0, 1fr))`;
+
+    // Corner cell: 行=现行 / 列=新判
+    tbl.append(el('div', 'fh-cm-corner', '原 \\ 新'));
+
+    // Column headers (New verdict)
+    classes.forEach((cls, ci) => {
+      const th = el('div', 'fh-cm-col-hdr', dense ? `C${ci + 1}` : cls.label);
+      th.title = `新判定：${cls.fullLabel || cls.label}`;
+      tbl.append(th);
+    });
+
+    // Rows (Baseline verdict)
+    classes.forEach((rCls, ri) => {
+      const rh = el('div', 'fh-cm-row-hdr', dense ? `C${ri + 1}` : rCls.label);
+      rh.title = `现行判定：${rCls.fullLabel || rCls.label}`;
+      tbl.append(rh);
+
+      classes.forEach((cCls, ci) => {
+        const count = grid[ri][ci];
+        const isDiag = ri === ci;
+        const isEscape = !isDiag && rCls.quality !== 'good' && cCls.quality === 'good';
+        const isFalseRej = !isDiag && rCls.quality === 'good' && cCls.quality !== 'good';
+        const isToFault = !isDiag && cCls.quality === 'fault';
+        const isShift = !isDiag && !isEscape && !isFalseRej && !isToFault;
+        const isSelected = Boolean(this.replayMatrixCell && this.replayMatrixCell.fromId === rCls.id && this.replayMatrixCell.toId === cCls.id);
+        let tone = 'zero';
+        if (count > 0) {
+          if (isDiag) tone = 'diag';
+          else if (isEscape || isToFault) tone = 'escape';
+          else if (isFalseRej) tone = 'false-rej';
+          else if (isShift) tone = 'shift';
+        }
+        const cell = el('button', `fh-cm-cell is-${tone}${isSelected ? ' is-selected' : ''}`, String(count));
+        cell.type = 'button';
+        cell.disabled = count === 0;
+        cell.dataset.fromClass = rCls.id;
+        cell.dataset.toClass = cCls.id;
+        cell.title = `${rCls.fullLabel || rCls.label} → ${cCls.fullLabel || cCls.label}：${count} 件`;
+        if (count > 0 && onPickCell) {
+          cell.onclick = () => onPickCell(rCls, cCls);
+        }
+        tbl.append(cell);
+      });
+    });
+
+    return tbl;
+  }
+
+  _openFullMatrixModal(matrix) {
+    const dlg = el('div', 'fh-modal-backdrop fh-cm-modal-backdrop');
+    const card = el('div', 'fh-modal-card fh-cm-modal fh-light-surface');
+    const head = el('div', 'fh-pareto-modal-head');
+    const titleBox = el('div', 'fh-panel-title-wrap');
+    titleBox.append(
+      el('h3', '', `分类迁移混淆矩阵（${matrix.classes.length} × ${matrix.classes.length}）`),
+      el('span', 'fh-muted', '行 = 现行判定，列 = 新判定；对角线为保持不变，点击任意非零格筛选对应样本'),
+    );
+    const closeBtn = el('button', 'fh-foot-btn', '关闭');
+    closeBtn.type = 'button';
+    closeBtn.onclick = () => dlg.remove();
+    head.append(titleBox, closeBtn);
+    card.append(head);
+
+    const legend = el('div', 'fh-cm-legend');
+    for (const [cls, txt] of [
+      ['diag', '对角线：保持不变'],
+      ['escape', '红：漏检 / 新增故障'],
+      ['false-rej', '琥珀：新增误剔'],
+      ['shift', '蓝：异类迁移'],
+    ]) {
+      const item = el('span', 'fh-cm-leg-item');
+      item.append(el('span', `fh-cm-leg-dot is-${cls}`), el('span', '', txt));
+      legend.append(item);
+    }
+    card.append(legend);
+
+    card.append(this._renderConfusionMatrixTable(matrix, {
+      compact: false,
+      onPickCell: (rCls, cCls) => {
+        this.replayMatrixCell = {fromId: rCls.id, toId: cCls.id, fromLabel: rCls.label, toLabel: cCls.label};
+        this.replayListPage = 0;
+        dlg.remove();
+        this.renderReplay();
+      },
+    }));
+
+    dlg.append(card);
+    this.shell.append(dlg);
+  }
+
   _renderReleaseGateSubView(wrap) {
     const replay = runWhatIfReplay(this.bundle, this.replayPool, this.committedConfig, this.draftConfig);
     const gate = evaluateReleaseGate(replay, this.releaseGatePolicy);
     const dirty = this._hasUnappliedChanges();
 
-    const head = el('div', 'fh-doc-head');
-    head.append(
-      el('h2', '', '调参发布回测 & CI/CD 验收门禁（物理隔离 PLC）'),
-      el('p', '', '基于配方绑定的验收门禁自动拦截高风险变更（尤其是 NG→OK 漏检放行），确认安全后方可下发产线。'),
-    );
-    wrap.append(head);
+    const allRows = this.replayPool.map((s, idx) => {
+      const b = this._evaluate(s, this.committedConfig);
+      const a = this._evaluate(s, this.draftConfig);
+      const beforeClass = this._replayClassOf(b);
+      const afterClass = this._replayClassOf(a);
+      const changed = beforeClass.id !== afterClass.id || b.outcome !== a.outcome;
+      return {sample: s, idx, before: b, after: a, beforeClass, afterClass, changed};
+    });
+    const cm = this._buildReplayConfusionMatrix(allRows);
 
-    // Live Release Gate Status Banner
-    const gateBanner = el('div', `fh-gate-banner is-${gate.passed ? 'ok' : 'ng'}`);
-    gateBanner.append(el('strong', '', `${gate.passed ? '✓' : '✕'} ${gate.summary}`));
+    const body = el('div', 'fh-gate-shell');
+
+    // Top Single-Row Release Gate Verdict Strip
+    const gateBanner = el('div', `fh-gate-banner fh-gate-top-strip is-${gate.passed ? 'ok' : 'ng'}`);
+    const bannerLeft = el('div', 'fh-gate-banner-left');
+    bannerLeft.append(
+      el('span', `fh-spc-alert-tag is-${gate.passed ? 'ok' : 'ng'}`, gate.passed ? '门禁通过' : '门禁拦截'),
+      el('strong', 'fh-gate-summary-txt', gate.summary),
+    );
+    gateBanner.append(bannerLeft);
     if (dirty) {
-      const act = el('button', `fh-inline-jump${gate.passed ? '' : ' is-danger'}`, gate.passed ? '确认应用生效' : '工艺员强制放行并记录审计');
+      const act = el('button', `fh-foot-btn${gate.passed ? ' is-primary' : ' is-danger'}`, gate.passed ? '提交审批' : '提交质量例外审核');
       act.type = 'button';
+      act.disabled = !this._can('recipe.submit');
       act.onclick = () => this._commitDraftConfig({forceOverride: !gate.passed});
       gateBanner.append(act);
     }
-    wrap.append(gateBanner);
+    body.append(gateBanner);
 
-    // Configurable Recipe Gate Criteria (editable via touch keypad!)
-    const polSec = el('section', 'fh-doc-sec');
-    polSec.append(el('h3', '', '配方绑定发布门禁阈值（点数值修改）'));
-    const polGrid = el('div', 'fh-policy-grid');
+    // Main 2-Column Fixed-Viewport Body: Left N×N Confusion Matrix + Gate Policy | Right Paginated Sample Table
+    const split = el('div', 'fh-gate-split');
+
+    // LEFT COLUMN: N×N Confusion Matrix + Editable Gate Thresholds + MES/Fieldpack Export
+    const leftCol = el('aside', 'fh-gate-left');
+
+    const matBox = el('div', 'fh-spc-side-box fh-cm-box');
+    const matHead = el('div', 'fh-cm-box-head');
+    matHead.append(el('span', 'fh-cm-box-title', `结果混淆矩阵（${cm.classes.length}×${cm.classes.length} · ${this.replayPool.length} 帧）`));
+    const expandMatBtn = el('button', 'fh-cm-expand-btn', '放大 ⤢');
+    expandMatBtn.type = 'button';
+    expandMatBtn.onclick = () => this._openFullMatrixModal(cm);
+    matHead.append(expandMatBtn);
+    matBox.append(matHead);
+
+    matBox.append(this._renderConfusionMatrixTable(cm, {
+      compact: true,
+      onPickCell: (rCls, cCls) => {
+        const same = this.replayMatrixCell && this.replayMatrixCell.fromId === rCls.id && this.replayMatrixCell.toId === cCls.id;
+        this.replayMatrixCell = same ? null : {fromId: rCls.id, toId: cCls.id, fromLabel: rCls.label, toLabel: cCls.label};
+        this.replayListPage = 0;
+        this.renderReplay();
+      },
+    }));
+    const matFoot = el('div', 'fh-cm-foot-note', `变动 ${replay.diffs.length} 件 · 漏检 ${replay.matrix.ngToOk} · 误剔 ${replay.matrix.okToNg}（点格子筛选样本）`);
+    matBox.append(matFoot);
+    leftCol.append(matBox);
+
+    const polBox = el('div', 'fh-spc-side-box');
+    polBox.append(el('div', 'fh-spc-box-title', '发布门禁阈值（点击修改）'));
+    const polList = el('div', 'fh-spc-pol-list');
     for (const [key, label] of [
-      ['maxNgToOk', '允许漏检放行 (NG→OK)'],
-      ['maxOkToNg', '允许新增误剔 (OK→NG)'],
-      ['maxCategoryChanges', '允许分类变动数'],
+      ['maxNgToOk', '允许漏检 (NG→OK)'],
+      ['maxOkToNg', '允许误剔 (OK→NG)'],
+      ['maxCategoryChanges', '允许分类变动'],
       ['maxToFault', '允许新增 FAULT'],
     ]) {
-      const card = el('button', 'fh-policy-card');
-      card.type = 'button';
-      card.append(el('span', 'fh-policy-lbl', label), el('strong', 'fh-policy-val', `≤ ${this.releaseGatePolicy[key]} 件`));
-      card.onclick = () => this.keypad.open({
+      const row = el('button', 'fh-spc-pol-row');
+      row.type = 'button';
+      row.append(
+        el('span', 'fh-spc-pol-k', label),
+        el('strong', 'fh-spc-pol-v', `≤ ${this.releaseGatePolicy[key]} 件  ›`),
+      );
+      row.onclick = () => this.keypad.open({
         mode: 'number',
         allowNegative: false,
         allowDecimal: false,
         title: label,
-        subtitle: '超过该数量将在「应用生效」时触发发布门禁拦截',
+        subtitle: '超过该数量将在提交审批时触发发布门禁拦截',
         value: this.releaseGatePolicy[key],
         min: 0,
         max: 50,
@@ -2593,58 +3644,16 @@ export class FactoryRuntimeHmi {
         presets: [{label: '严格 0 件', value: 0}, {label: '1 件', value: 1}, {label: '3 件', value: 3}],
         onCommit: v => { this.releaseGatePolicy[key] = Math.round(v); this.renderReplay(); },
       });
-      polGrid.append(card);
+      polList.append(row);
     }
-    polSec.append(polGrid);
-    wrap.append(polSec);
+    polBox.append(polList);
+    leftCol.append(polBox);
 
-    const mGrid = el('div', 'fh-matrix-grid');
-    for (const [label, val, tone] of [
-      ['保持 OK', String(replay.matrix.okToOk), 'ok'],
-      ['OK → NG（新增误剔）', String(replay.matrix.okToNg), replay.matrix.okToNg ? 'warn' : 'neutral'],
-      ['NG → OK（潜在漏检）', String(replay.matrix.ngToOk), replay.matrix.ngToOk ? 'ng' : 'neutral'],
-      ['保持 NG', String(replay.matrix.ngToNg), 'neutral'],
-      ['新增 FAULT', String(replay.matrix.toFault), replay.matrix.toFault ? 'fault' : 'neutral'],
-    ]) {
-      const box = el('div', `fh-kpi-card is-${tone}`);
-      box.append(el('span', 'fh-kpi-val', val), el('span', 'fh-kpi-lbl', label));
-      mGrid.append(box);
-    }
-    wrap.append(mGrid);
-
-    const listSec = el('section', 'fh-doc-sec');
-    listSec.append(el('h3', '', `回测样本明细 (${this.replayPool.length} 件 · 变化 ${replay.diffs.length} 件)`));
-    const tbl = el('div', 'fh-replay-list');
-    this.replayPool.forEach((s, idx) => {
-      const b = this._evaluate(s, this.committedConfig);
-      const a = this._evaluate(s, this.draftConfig);
-      const changed = b.outcome !== a.outcome || b.category?.id !== a.category?.id;
-      const row = el('button', `fh-replay-row${changed ? ' is-changed' : ''}`);
-      row.type = 'button';
-      const bLbl = b.classification?.mode === 'classification' ? b.category?.id : b.outcome;
-      const aLbl = a.classification?.mode === 'classification' ? a.category?.id : a.outcome;
-      row.append(
-        el('strong', '', s.name),
-        el('span', `fh-pill is-${b.outcome.toLowerCase()}`, `原: ${bLbl}`),
-        el('span', '', '→'),
-        el('span', `fh-pill is-${a.outcome.toLowerCase()}`, `新: ${aLbl}`),
-        el('span', 'fh-muted', a.faultCode || (a.ngReasons?.[0]?.text || '全部合格')),
-      );
-      row.onclick = () => {
-        this.sampleIdx = idx;
-        this.activeTab = 'setup';
-        this.render();
-      };
-      tbl.append(row);
-    });
-    listSec.append(tbl);
-    wrap.append(listSec);
-
-    const dataSec = el('section', 'fh-doc-sec');
-    dataSec.append(el('h3', '', '跨机台 MES 标准数据协议 & Studio 回流诊断包'));
-    const btnBar = el('div', 'fh-doc-actions');
-    const exportFieldBtn = el('button', 'fh-touch-btn is-primary', '导出 .agentcv-fieldpack 回流包');
-    const exportMesBtn = el('button', 'fh-touch-btn', '导出标准 MES JSON (4 表)');
+    const expBox = el('div', 'fh-spc-side-box fh-gate-export-box');
+    expBox.append(el('div', 'fh-spc-box-title', '数据回流与 MES 协议'));
+    const expRow = el('div', 'fh-gate-export-row');
+    const exportFieldBtn = el('button', 'fh-gate-exp-btn is-primary', '导出回流包');
+    const exportMesBtn = el('button', 'fh-gate-exp-btn', '导出 MES JSON');
     exportFieldBtn.type = exportMesBtn.type = 'button';
     exportFieldBtn.onclick = () => this._downloadJson(`${this.bundle.manifest.bundleId}-fieldpack.json`, {
       schema: 'agentcv-fieldpack-1',
@@ -2664,9 +3673,234 @@ export class FactoryRuntimeHmi {
       measurement_values: this.shiftStats.recentMeasurements,
       audit_and_alarm_events: this.shiftStats.auditLog,
     });
-    btnBar.append(exportFieldBtn, exportMesBtn);
-    dataSec.append(btnBar);
-    wrap.append(dataSec);
+    expRow.append(exportFieldBtn, exportMesBtn);
+    expBox.append(expRow);
+    leftCol.append(expBox);
+
+    // RIGHT COLUMN: Filterable, Multi-View (列表 / 大图 / 超大图), Paginated Sample Comparison Panel
+    const rightCol = el('section', 'fh-gate-table-panel');
+    const changedCount = allRows.filter(r => r.changed).length;
+    const ngCount = allRows.filter(r => r.after.outcome !== 'OK').length;
+    const filteredRows = allRows.filter(r => {
+      if (this.replayMatrixCell) {
+        return r.beforeClass.id === this.replayMatrixCell.fromId && r.afterClass.id === this.replayMatrixCell.toId;
+      }
+      if (this.replayGateFilter === 'changed') return r.changed;
+      if (this.replayGateFilter === 'ng') return r.after.outcome !== 'OK';
+      return true;
+    });
+
+    const tblHeadBar = el('div', 'fh-gate-tbl-headbar');
+    const tblLeft = el('div', 'fh-gate-tbl-title-wrap');
+    tblLeft.append(el('h3', 'fh-spc-head-title', `回测样本明细（${filteredRows.length} / ${allRows.length} 件）`));
+    if (this.replayMatrixCell) {
+      const clearCellBtn = el('button', 'fh-cm-active-chip', `矩阵筛选：${this.replayMatrixCell.fromLabel} → ${this.replayMatrixCell.toLabel}  ✕`);
+      clearCellBtn.type = 'button';
+      clearCellBtn.onclick = () => {
+        this.replayMatrixCell = null;
+        this.replayListPage = 0;
+        this.renderReplay();
+      };
+      tblLeft.append(clearCellBtn);
+    }
+    tblHeadBar.append(tblLeft);
+
+    const tblRightCtrls = el('div', 'fh-gate-tbl-ctrls');
+    const viewSeg = el('div', 'fh-spc-seg-group');
+    for (const [vid, vlbl] of [
+      ['list', '列表'],
+      ['grid', '大图'],
+      ['single', '超大图'],
+    ]) {
+      const vb = el('button', 'fh-spc-seg-btn', vlbl);
+      vb.type = 'button';
+      vb.dataset.viewMode = vid;
+      vb.setAttribute('aria-pressed', String(this.replayViewMode === vid));
+      vb.onclick = () => {
+        if (this.replayViewMode === vid) return;
+        this.replayViewMode = vid;
+        this.replayListPage = 0;
+        this.renderReplay();
+      };
+      viewSeg.append(vb);
+    }
+    tblRightCtrls.append(viewSeg);
+
+    if (this.replayViewMode === 'grid') {
+      const sizeBtn = el('button', 'fh-gate-size-btn', `每页 ${this.replayGridPageSize} 颗 ⚙`);
+      sizeBtn.type = 'button';
+      sizeBtn.title = '设置大图模式每页显示数量';
+      sizeBtn.onclick = () => this.keypad.open({
+        mode: 'number',
+        allowNegative: false,
+        allowDecimal: false,
+        title: '大图模式每页显示颗数',
+        subtitle: '推荐 4 / 6 / 8 / 9 / 12 颗，默认 6 颗（按比例自适应铺满屏幕，不裁图）',
+        value: this.replayGridPageSize,
+        min: 2,
+        max: 16,
+        unit: '颗/页',
+        presets: [
+          {label: '4 颗 (2×2)', value: 4},
+          {label: '6 颗 (3×2)', value: 6},
+          {label: '8 颗 (4×2)', value: 8},
+          {label: '9 颗 (3×3)', value: 9},
+          {label: '12 颗 (4×3)', value: 12},
+        ],
+        onCommit: v => {
+          this.replayGridPageSize = Math.max(2, Math.min(16, Math.round(v)));
+          this.replayListPage = 0;
+          this.renderReplay();
+        },
+      });
+      tblRightCtrls.append(sizeBtn);
+    }
+
+    const filterSeg = el('div', 'fh-spc-seg-group');
+    for (const [fid, flbl] of [
+      ['all', `全部 (${allRows.length})`],
+      ['changed', `变动 (${changedCount})`],
+      ['ng', `异常 (${ngCount})`],
+    ]) {
+      const fb = el('button', 'fh-spc-seg-btn', flbl);
+      fb.type = 'button';
+      fb.setAttribute('aria-pressed', String(!this.replayMatrixCell && this.replayGateFilter === fid));
+      fb.onclick = () => {
+        this.replayMatrixCell = null;
+        this.replayGateFilter = fid;
+        this.replayListPage = 0;
+        this.renderReplay();
+      };
+      filterSeg.append(fb);
+    }
+    tblRightCtrls.append(filterSeg);
+    tblHeadBar.append(tblRightCtrls);
+    rightCol.append(tblHeadBar);
+
+    const replayPageSize = this.replayViewMode === 'single'
+      ? 1
+      : this.replayViewMode === 'grid'
+        ? Math.max(2, Math.min(16, Math.round(this.replayGridPageSize || 6)))
+        : 7;
+    const replayTotalPages = Math.max(1, Math.ceil(filteredRows.length / replayPageSize));
+    if (this.replayListPage >= replayTotalPages) this.replayListPage = replayTotalPages - 1;
+    const pageSlice = filteredRows.slice(this.replayListPage * replayPageSize, (this.replayListPage + 1) * replayPageSize);
+
+    const openSample = idx => {
+      this.sampleIdx = idx;
+      this.activeTab = 'setup';
+      this.render();
+    };
+
+    if (!pageSlice.length) {
+      const emptyWrap = el('div', 'fh-ngwall-empty');
+      emptyWrap.append(el('div', 'fh-status-line', '当前筛选条件下无样本'));
+      rightCol.append(emptyWrap);
+    } else if (this.replayViewMode === 'single') {
+      // ── XL Single-Image Mode (1 sample/page, maximum proportional image) ──
+      const {sample: s, idx, before: b, after: a, changed} = pageSlice[0];
+      const bLbl = b.classification?.mode === 'classification' ? b.category?.id : b.outcome;
+      const aLbl = a.classification?.mode === 'classification' ? a.category?.id : a.outcome;
+      const xlCard = el('article', `fh-gate-xl-card${changed ? ' is-changed' : ''}`);
+      const xlTop = el('div', 'fh-gate-xl-bar');
+      const xlMeta = el('div', 'fh-gate-xl-meta');
+      xlMeta.append(
+        el('strong', 'fh-gate-xl-name', s.name),
+        el('span', `fh-gate-pill is-${b.outcome.toLowerCase()}`, `原: ${bLbl}`),
+        el('span', 'fh-gate-arrow', '→'),
+        el('span', `fh-gate-pill is-${a.outcome.toLowerCase()}`, `新: ${aLbl}`),
+        el('span', 'fh-gate-reason', a.faultCode || (a.ngReasons?.[0]?.text || '合格')),
+      );
+      const jumpBtn = el('button', 'fh-gate-exp-btn is-primary', '进入模板配置 ›');
+      jumpBtn.type = 'button';
+      jumpBtn.onclick = () => openSample(idx);
+      xlTop.append(xlMeta, jumpBtn);
+
+      const xlStage = el('div', 'fh-gate-xl-stage');
+      if (s.imageUrl) {
+        const img = el('img', 'fh-ng-thumb-img');
+        img.src = s.imageUrl;
+        img.alt = s.name;
+        xlStage.append(img);
+      } else {
+        xlStage.append(el('span', 'fh-muted', '无预览图'));
+      }
+      xlStage.onclick = () => openSample(idx);
+      xlCard.append(xlTop, xlStage);
+      rightCol.append(xlCard);
+    } else if (this.replayViewMode === 'grid') {
+      // ── Large Grid Mode (default 6/page, configurable, proportional contain scaling) ──
+      const grid = el('div', 'fh-gate-photo-grid');
+      const presetLayout = {2: [2, 1], 3: [3, 1], 4: [2, 2], 5: [3, 2], 6: [3, 2], 8: [4, 2], 9: [3, 3], 12: [4, 3]};
+      const [cols, rows] = presetLayout[replayPageSize] || [
+        Math.max(2, Math.ceil(Math.sqrt(replayPageSize * 1.4))),
+        Math.max(1, Math.ceil(replayPageSize / Math.max(2, Math.ceil(Math.sqrt(replayPageSize * 1.4))))),
+      ];
+      grid.style.gridTemplateColumns = `repeat(${cols}, minmax(0, 1fr))`;
+      grid.style.gridTemplateRows = `repeat(${rows}, minmax(0, 1fr))`;
+
+      for (const {sample: s, idx, before: b, after: a, changed} of pageSlice) {
+        const bLbl = b.classification?.mode === 'classification' ? b.category?.id : b.outcome;
+        const aLbl = a.classification?.mode === 'classification' ? a.category?.id : a.outcome;
+        const card = el('button', `fh-gate-photo-card${changed ? ' is-changed' : ''}`);
+        card.type = 'button';
+        const thumb = el('div', 'fh-gate-photo-thumb');
+        if (s.imageUrl) {
+          const img = el('img', 'fh-ng-thumb-img');
+          img.src = s.imageUrl;
+          img.alt = s.name;
+          thumb.append(img);
+        } else {
+          thumb.append(el('span', 'fh-muted', '无预览图'));
+        }
+        thumb.append(el('span', `fh-gate-photo-badge is-${a.outcome.toLowerCase()}`, changed ? `${bLbl}→${aLbl}` : aLbl));
+        const foot = el('div', 'fh-gate-photo-foot');
+        foot.append(
+          el('strong', 'fh-gate-photo-name', s.name),
+          el('span', 'fh-gate-photo-sub', a.faultCode || (a.ngReasons?.[0]?.text || '合格')),
+        );
+        card.append(thumb, foot);
+        card.onclick = () => openSample(idx);
+        grid.append(card);
+      }
+      rightCol.append(grid);
+    } else {
+      // ── Classic Crisp Industrial Table Mode (7 rows/page) ──
+      const colHdr = el('div', 'fh-gate-row is-head');
+      for (const h of ['样本名称', '现行判定', '', '新判定', '原因 / 状态说明']) {
+        colHdr.append(el('span', '', h));
+      }
+      const tbl = el('div', 'fh-gate-table');
+      tbl.append(colHdr);
+      for (const {sample: s, idx, before: b, after: a, changed} of pageSlice) {
+        const row = el('button', `fh-gate-row fh-replay-row${changed ? ' is-changed' : ''}`);
+        row.type = 'button';
+        const bLbl = b.classification?.mode === 'classification' ? b.category?.id : b.outcome;
+        const aLbl = a.classification?.mode === 'classification' ? a.category?.id : a.outcome;
+        row.append(
+          el('strong', 'fh-gate-name', s.name),
+          el('span', `fh-gate-pill is-${b.outcome.toLowerCase()}`, bLbl),
+          el('span', 'fh-gate-arrow', '→'),
+          el('span', `fh-gate-pill is-${a.outcome.toLowerCase()}`, aLbl),
+          el('span', 'fh-gate-reason', a.faultCode || (a.ngReasons?.[0]?.text || '合格')),
+        );
+        row.onclick = () => openSample(idx);
+        tbl.append(row);
+      }
+      rightCol.append(tbl);
+    }
+
+    const pager = this._buildTouchPager(
+      this.replayListPage,
+      replayTotalPages,
+      p => { this.replayListPage = p; this.renderReplay(); },
+      {totalItems: filteredRows.length},
+    );
+    rightCol.append(pager);
+
+    split.append(leftCol, rightCol);
+    body.append(split);
+    wrap.append(body);
   }
 
   _renderSpcSubView(wrap) {
@@ -2674,120 +3908,217 @@ export class FactoryRuntimeHmi {
     if (!this.spcCheckId || !checks.some(c => c.id === this.spcCheckId)) {
       this.spcCheckId = checks[0]?.id || null;
     }
-    const activeCheck = checks.find(c => c.id === this.spcCheckId);
     const activeConfig = this.spcLimitMode === 'baseline' ? this.committedConfig : this.draftConfig;
 
-    const head = el('div', 'fh-doc-head');
-    head.append(
-      el('h2', '', 'SPC 过程能力分析 & Nelson 漂移预警'),
-      el('p', '', '区分短期过程能力 Cpk（移动极差 σ_MR）与长期绩效 Ppk（总体 σ），在产生批量 NG 前提前捕捉均值偏移与单调漂移。'),
-    );
-    wrap.append(head);
-
-    // Controls: Check Selector + Chart Type + Baseline vs Draft Limits
-    const ctrlBar = el('div', 'fh-spc-controls');
-    const checkRow = el('div', 'fh-spc-chips');
-    for (const c of checks) {
-      const b = el('button', 'fh-sim-pill', c.title);
-      b.type = 'button';
-      b.setAttribute('aria-pressed', String(c.id === this.spcCheckId));
-      b.onclick = () => { this.spcCheckId = c.id; this.renderReplay(); };
-      checkRow.append(b);
+    // Precompute SPC summary per check once so the left directory shows live Cpk & Grade
+    const evaluatedSamples = this.replayPool.map(s => this._evaluate(s, activeConfig));
+    const spcByCheck = new Map();
+    for (const chk of checks) {
+      const series = [];
+      const groupMap = new Map();
+      let effTol = {specEnabled: chk.specEnabled, lsl: chk.lsl, usl: chk.usl};
+      for (const ev of evaluatedSamples) {
+        const res = ev.checkResults.find(r => r.checkId === chk.id);
+        if (!res) continue;
+        effTol = res.tolerance;
+        if (isNum(res.worstInstance?.value)) series.push(res.worstInstance.value);
+        for (const inst of res.instances) {
+          if (!isNum(inst.value) || inst.monitorOnly) continue;
+          const key = inst.label || inst.instanceId;
+          if (!groupMap.has(key)) groupMap.set(key, []);
+          groupMap.get(key).push(inst.value);
+        }
+      }
+      const lsl = effTol.specEnabled ? effTol.lsl : null;
+      const usl = effTol.specEnabled ? effTol.usl : null;
+      const spc = computeSpcMetrics(series, {lsl, usl, alertPolicy: this.spcAlertPolicy});
+      const groups = [...groupMap.entries()].map(([label, values]) => ({label, values}));
+      spcByCheck.set(chk.id, {check: chk, series, groups, effTol, lsl, usl, spc});
     }
 
-    const modeRow = el('div', 'fh-spc-mode-row');
-    for (const [cid, label] of [['control', 'I-MR 控制图'], ['histogram', '分布直方图'], ['boxplot', '分组箱线图']]) {
-      const b = el('button', 'fh-sim-pill', label);
+    const activeData = spcByCheck.get(this.spcCheckId) || spcByCheck.get(checks[0]?.id) || null;
+    if (!activeData) {
+      wrap.append(el('div', 'fh-status-line', '当前配方暂无数值量测检测项'));
+      return;
+    }
+    const {check: activeCheck, series, groups, effTol, lsl, usl, spc} = activeData;
+
+    const gradeTone = g => (g === 'A+' || g === 'A' ? 'ok' : g === 'B' ? 'warn' : g === 'C' ? 'ng' : 'monitor');
+    const gradeLabel = g => (g === 'MONITOR' ? '监控' : g);
+
+    // ── Fixed-Viewport Master-Detail Industrial SPC Console (Zero Mouse Scroll) ──
+    const split = el('div', 'fh-spc-master-detail');
+
+    // LEFT RAIL: Paginated Check Directory (5 checks/page, live Cpk + Grade)
+    const leftRail = el('aside', 'fh-spc-rail');
+    const railHead = el('div', 'fh-spc-rail-head');
+    railHead.append(
+      el('span', 'fh-fault-rail-title', '检测项目录'),
+      el('span', 'fh-spc-rail-count', `${checks.length} 项 · ${this.replayPool.length} 帧`),
+    );
+    leftRail.append(railHead);
+
+    const pageSize = 5;
+    const totalPages = Math.max(1, Math.ceil(checks.length / pageSize));
+    if (this.spcCheckPage >= totalPages) this.spcCheckPage = totalPages - 1;
+    const pageChecks = checks.slice(this.spcCheckPage * pageSize, (this.spcCheckPage + 1) * pageSize);
+
+    const dirList = el('div', 'fh-spc-dir-list');
+    for (const c of pageChecks) {
+      const info = spcByCheck.get(c.id);
+      const isSel = c.id === activeCheck.id;
+      const g = info.spc.grade;
+      const tone = gradeTone(g);
+      const item = el('button', `fh-spc-dir-item is-${tone}${isSel ? ' is-selected' : ''}`);
+      item.type = 'button';
+      item.dataset.checkId = c.id;
+      const topLine = el('div', 'fh-spc-dir-top');
+      topLine.append(
+        el('strong', 'fh-spc-dir-title', c.title),
+        el('span', `fh-spc-grade-tag is-${tone}`, gradeLabel(g)),
+      );
+      const cpkStr = isNum(info.spc.cpk) ? `Cpk ${info.spc.cpk}` : (info.spc.specType === 'none' ? '仅监控' : `超限 ${info.spc.oosCount}`);
+      const subLine = el('div', 'fh-spc-dir-sub', `${cpkStr}  ·  σ ${info.spc.stdWithin ?? '—'}`);
+      item.append(topLine, subLine);
+      item.onclick = () => {
+        this.spcCheckId = c.id;
+        this.spcAlertIdx = 0;
+        this.renderReplay();
+      };
+      dirList.append(item);
+    }
+    leftRail.append(dirList);
+
+    const railPager = el('div', 'fh-fault-pager');
+    const prevBtn = el('button', 'fh-page-btn fh-fault-pg-btn', '‹ 上一页');
+    const nextBtn = el('button', 'fh-page-btn fh-fault-pg-btn', '下一页 ›');
+    prevBtn.type = nextBtn.type = 'button';
+    prevBtn.disabled = this.spcCheckPage <= 0;
+    nextBtn.disabled = this.spcCheckPage >= totalPages - 1;
+    prevBtn.onclick = () => {
+      this.spcCheckPage = Math.max(0, this.spcCheckPage - 1);
+      this.spcCheckId = checks[this.spcCheckPage * pageSize]?.id || this.spcCheckId;
+      this.spcAlertIdx = 0;
+      this.renderReplay();
+    };
+    nextBtn.onclick = () => {
+      this.spcCheckPage = Math.min(totalPages - 1, this.spcCheckPage + 1);
+      this.spcCheckId = checks[this.spcCheckPage * pageSize]?.id || this.spcCheckId;
+      this.spcAlertIdx = 0;
+      this.renderReplay();
+    };
+    railPager.append(prevBtn, el('span', 'fh-page-info', `${this.spcCheckPage + 1} / ${totalPages}`), nextBtn);
+    leftRail.append(railPager);
+
+    // RIGHT WORKSPACE: Fixed 1-Screen Instrument Console
+    const workspace = el('section', 'fh-spc-workspace');
+
+    // Top Instrument Header Bar (Title + Spec + Segmented Mode & Limit Controls)
+    const headerBar = el('div', 'fh-spc-header-bar');
+    const headLeft = el('div', 'fh-spc-head-left');
+    const gTone = gradeTone(spc.grade);
+    headLeft.append(
+      el('span', `fh-spc-grade-pill is-${gTone}`, `评级 ${gradeLabel(spc.grade)}`),
+      el('h3', 'fh-spc-head-title', activeCheck.title),
+      el('span', 'fh-spc-head-spec', `规格 ${formatLimitSpec(effTol, activeCheck.unit)}`),
+    );
+
+    const headRight = el('div', 'fh-spc-head-controls');
+    const chartSeg = el('div', 'fh-spc-seg-group');
+    for (const [cid, label] of [['control', 'I-MR 控制图'], ['histogram', '直方图'], ['boxplot', '箱线图']]) {
+      const b = el('button', 'fh-spc-seg-btn', label);
       b.type = 'button';
       b.setAttribute('aria-pressed', String(this.spcChartType === cid));
       b.onclick = () => { this.spcChartType = cid; this.renderReplay(); };
-      modeRow.append(b);
+      chartSeg.append(b);
     }
-    modeRow.append(el('span', 'fh-sim-sep', '|'));
-    for (const [lid, label] of [['draft', '当前草稿公差'], ['baseline', '出厂/现行公差']]) {
-      const b = el('button', 'fh-sim-pill', label);
+    const limSeg = el('div', 'fh-spc-seg-group');
+    for (const [lid, label] of [['draft', '草稿公差'], ['baseline', '现行公差']]) {
+      const b = el('button', 'fh-spc-seg-btn', label);
       b.type = 'button';
       b.setAttribute('aria-pressed', String(this.spcLimitMode === lid));
       b.onclick = () => { this.spcLimitMode = lid; this.renderReplay(); };
-      modeRow.append(b);
+      limSeg.append(b);
     }
-    ctrlBar.append(checkRow, modeRow);
-    wrap.append(ctrlBar);
+    headRight.append(chartSeg, limSeg);
+    headerBar.append(headLeft, headRight);
+    workspace.append(headerBar);
 
-    if (!activeCheck) return;
+    // Main 2-Column Instrument Body: Left Chart + Alert Strip | Right Readout + Thresholds
+    const bodyGrid = el('div', 'fh-spc-body-grid');
 
-    // Extract real measured series + per-instance grouped series across replayPool
-    const series = [];
-    const groupMap = new Map();
-    let effTol = {specEnabled: activeCheck.specEnabled, lsl: activeCheck.lsl, usl: activeCheck.usl};
-    for (const s of this.replayPool) {
-      const ev = this._evaluate(s, activeConfig);
-      const res = ev.checkResults.find(r => r.checkId === activeCheck.id);
-      if (!res) continue;
-      effTol = res.tolerance;
-      if (isNum(res.worstInstance?.value)) series.push(res.worstInstance.value);
-      for (const inst of res.instances) {
-        if (!isNum(inst.value) || inst.monitorOnly) continue;
-        const key = inst.label || inst.instanceId;
-        if (!groupMap.has(key)) groupMap.set(key, []);
-        groupMap.get(key).push(inst.value);
+    // Left: Chart Panel + 1-Line Control Status Strip
+    const chartCol = el('div', 'fh-spc-chart-col');
+    const chartBox = el('div', 'fh-spc-chart-panel');
+    const svgHost = el('div', 'fh-spc-svg-host');
+    svgHost.innerHTML = buildSpcChartSvg(this.spcChartType, series, spc, {lsl, usl, unit: activeCheck.unit, groups, theme: 'light'});
+    chartBox.append(svgHost);
+    chartCol.append(chartBox);
+
+    // Compact 1-Line Alert / Control Status Bar (paginated if >1 alert, zero vertical stacking!)
+    const alerts = spc.policyAlerts || [];
+    const alertBar = el('div', `fh-spc-alert-bar is-${!alerts.length ? 'ok' : alerts.some(a => a.severity === 'STOP') ? 'ng' : 'warn'}`);
+    if (!alerts.length) {
+      alertBar.append(
+        el('span', 'fh-spc-alert-tag is-ok', '受控'),
+        el('span', 'fh-spc-alert-text', '过程受控：未触发 Nelson 趋势漂移或过程能力下限告警'),
+      );
+    } else {
+      if (this.spcAlertIdx >= alerts.length) this.spcAlertIdx = 0;
+      const curA = alerts[this.spcAlertIdx];
+      alertBar.append(
+        el('span', `fh-spc-alert-tag is-${curA.severity === 'STOP' ? 'ng' : 'warn'}`, curA.code),
+        el('span', 'fh-spc-alert-text', curA.text),
+      );
+      if (alerts.length > 1) {
+        const switchBtn = el('button', 'fh-spc-alert-next', `${this.spcAlertIdx + 1}/${alerts.length} 下一条 ›`);
+        switchBtn.type = 'button';
+        switchBtn.onclick = () => {
+          this.spcAlertIdx = (this.spcAlertIdx + 1) % alerts.length;
+          this.renderReplay();
+        };
+        alertBar.append(switchBtn);
       }
     }
+    chartCol.append(alertBar);
 
-    const lsl = effTol.specEnabled ? effTol.lsl : null;
-    const usl = effTol.specEnabled ? effTol.usl : null;
-    const spc = computeSpcMetrics(series, {lsl, usl, alertPolicy: this.spcAlertPolicy});
-    const groups = [...groupMap.entries()].map(([label, values]) => ({label, values}));
+    // Right: Fixed 310px Instrument Column (2x3 Capability Readouts + 3-Row Policy Thresholds)
+    const sideCol = el('div', 'fh-spc-side-col');
 
-    // Chart Container
-    const chartCard = el('div', 'fh-spc-chart-card');
-    const chartHead = el('div', 'fh-spc-chart-head');
-    chartHead.append(
-      el('strong', '', `${activeCheck.title} · 规格 ${formatLimitSpec(effTol, activeCheck.unit)}`),
-      el('span', `fh-pill is-${spc.grade === 'A+' || spc.grade === 'A' ? 'ok' : spc.grade === 'B' ? 'fault' : spc.grade === 'C' ? 'ng' : 'ok'}`, `能力评级：${spc.grade}`),
-    );
-    const svgHost = el('div', 'fh-spc-svg-host');
-    svgHost.innerHTML = buildSpcChartSvg(this.spcChartType, series, spc, {lsl, usl, unit: activeCheck.unit, groups});
-    chartCard.append(chartHead, svgHost);
-    wrap.append(chartCard);
-
-    // Scientific SPC Capability KPI Grid
+    const kpiBox = el('div', 'fh-spc-side-box');
+    kpiBox.append(el('div', 'fh-spc-box-title', '过程能力读数'));
     const u = activeCheck.unit ? ` ${activeCheck.unit}` : '';
-    const spcGrid = el('div', 'fh-spc-kpi-grid');
+    const spcGrid = el('div', 'fh-spc-kpi-2x3');
     for (const [label, val, tone] of [
-      ['样本均值 / 中位', isNum(spc.mean) ? `${spc.mean} / ${spc.median}${u}` : '—', 'neutral'],
-      ['短期 σ(MR) / 总 σ', isNum(spc.stdWithin) ? `${spc.stdWithin} / ${spc.stdOverall}` : '—', 'neutral'],
       ['短期能力 Cpk', isNum(spc.cpk) ? String(spc.cpk) : '—', isNum(spc.cpk) ? (spc.cpk >= 1.33 ? 'ok' : spc.cpk >= 1.0 ? 'warn' : 'ng') : 'neutral'],
       ['长期绩效 Ppk', isNum(spc.ppk) ? String(spc.ppk) : '—', isNum(spc.ppk) ? (spc.ppk >= 1.33 ? 'ok' : spc.ppk >= 1.0 ? 'warn' : 'ng') : 'neutral'],
-      ['准确度 Ca / 精密度 Cp', spc.specType === 'two-sided' ? `${spc.ca ?? '—'} / ${spc.cp ?? '—'}` : '单边规格', 'neutral'],
-      ['超限率 / 预估 PPM', `${spc.oosPct}% / ${spc.estPpm ?? '—'}`, spc.oosCount ? 'ng' : 'ok'],
+      ['超限率 / PPM', `${spc.oosPct}% / ${spc.estPpm ?? '—'}`, spc.oosCount ? 'ng' : 'ok'],
+      ['准确度 Ca / Cp', spc.specType === 'two-sided' ? `${spc.ca ?? '—'} / ${spc.cp ?? '—'}` : '单边规格', 'neutral'],
+      ['均值 / 中位', isNum(spc.mean) ? `${spc.mean} / ${spc.median}${u}` : '—', 'neutral'],
+      ['短期 σ / 总 σ', isNum(spc.stdWithin) ? `${spc.stdWithin} / ${spc.stdOverall}` : '—', 'neutral'],
     ]) {
-      const box = el('div', `fh-kpi-card is-${tone}`);
-      box.append(el('span', 'fh-kpi-val fh-kpi-val-sm', val), el('span', 'fh-kpi-lbl', label));
-      spcGrid.append(box);
+      const cell = el('div', `fh-spc-metric is-${tone}`);
+      cell.append(el('span', 'fh-spc-metric-lbl', label), el('strong', 'fh-spc-metric-val', val));
+      spcGrid.append(cell);
     }
-    wrap.append(spcGrid);
+    kpiBox.append(spcGrid);
+    sideCol.append(kpiBox);
 
-    // Dual-Policy Alerts & Nelson Run Rules
-    const alertSec = el('section', 'fh-doc-sec');
-    alertSec.append(el('h3', '', `SPC 趋势预警与告警策略（触发 ${spc.policyAlerts.length} 项）`));
-    if (!spc.policyAlerts.length) {
-      alertSec.append(el('div', 'fh-golden-banner is-ok', '✓ 过程受控：未触发 Nelson 趋势漂移或过程能力下限告警'));
-    } else {
-      for (const a of spc.policyAlerts) {
-        alertSec.append(el('div', `fh-golden-banner ${a.severity === 'STOP' ? 'is-ng' : 'is-warn'}`, `[${a.code}] ${a.text}`));
-      }
-    }
-    const spcPolRow = el('div', 'fh-policy-grid');
+    const polBox = el('div', 'fh-spc-side-box');
+    polBox.append(el('div', 'fh-spc-box-title', '预警门限（点击修改）'));
+    const polList = el('div', 'fh-spc-pol-list');
     for (const [k, lbl, unit, dec] of [
       ['minCpk', 'Cpk 预警下限', '', true],
       ['maxCa', '|Ca| 偏移上限', '', true],
-      ['maxOosCount', '窗口超限次数门限', '次', false],
+      ['maxOosCount', '超限次数门限', '次', false],
     ]) {
-      const c = el('button', 'fh-policy-card');
-      c.type = 'button';
-      c.append(el('span', 'fh-policy-lbl', lbl), el('strong', 'fh-policy-val', `${this.spcAlertPolicy[k]} ${unit}`));
-      c.onclick = () => this.keypad.open({
+      const row = el('button', 'fh-spc-pol-row');
+      row.type = 'button';
+      row.append(
+        el('span', 'fh-spc-pol-k', lbl),
+        el('strong', 'fh-spc-pol-v', `${this.spcAlertPolicy[k]}${unit ? ` ${unit}` : ''}  ›`),
+      );
+      row.onclick = () => this.keypad.open({
         mode: 'number',
         allowNegative: false,
         allowDecimal: dec,
@@ -2798,10 +4129,16 @@ export class FactoryRuntimeHmi {
         unit,
         onCommit: v => { this.spcAlertPolicy[k] = v; this.renderReplay(); },
       });
-      spcPolRow.append(c);
+      polList.append(row);
     }
-    alertSec.append(spcPolRow);
-    wrap.append(alertSec);
+    polBox.append(polList);
+    sideCol.append(polBox);
+
+    bodyGrid.append(chartCol, sideCol);
+    workspace.append(bodyGrid);
+
+    split.append(leftRail, workspace);
+    wrap.append(split);
   }
 
   _renderNgWallSubView(wrap) {
@@ -2813,31 +4150,69 @@ export class FactoryRuntimeHmi {
 
     const confirmedCount = ngItems.filter(x => this.humanReviews.get(x.sample.id) === 'CONFIRMED_NG').length;
     const falseRejCount = ngItems.filter(x => this.humanReviews.get(x.sample.id) === 'FALSE_REJECT').length;
+    const unreviewedCount = ngItems.length - confirmedCount - falseRejCount;
 
-    const head = el('div', 'fh-doc-head');
-    head.append(
-      el('h2', '', `NG 缩略图复核墙（共 ${ngItems.length} 件异常 · 已确认真不良 ${confirmedCount} · 标记误剔 ${falseRejCount}）`),
-      el('p', '', '质检员可集中复核全部 NG 图像并打标（复判标签同步写入 MES 遥测与 Studio 回流包），点开任意卡片直达叠层详情。'),
+    const filtered = ngItems.filter(x => {
+      const rev = this.humanReviews.get(x.sample.id) || null;
+      if (this.ngWallFilter === 'unreviewed') return !rev;
+      if (this.ngWallFilter === 'confirmed') return rev === 'CONFIRMED_NG';
+      if (this.ngWallFilter === 'false_rej') return rev === 'FALSE_REJECT';
+      return true;
+    });
+
+    const shell = el('div', 'fh-ngwall-shell');
+
+    // Compact Top Header & QC Queue Filter Bar
+    const topBar = el('div', 'fh-spc-header-bar');
+    const leftHead = el('div', 'fh-spc-head-left');
+    leftHead.append(
+      el('h3', 'fh-spc-head-title', 'NG 缩略图复核墙'),
+      el('span', 'fh-ngwall-kpi', `异常 ${ngItems.length}`),
+      el('span', 'fh-ngwall-kpi is-warn', `待复核 ${unreviewedCount}`),
+      el('span', 'fh-ngwall-kpi is-ng', `真不良 ${confirmedCount}`),
+      el('span', 'fh-ngwall-kpi is-info', `误剔 ${falseRejCount}`),
     );
-    wrap.append(head);
+    const filterSeg = el('div', 'fh-spc-seg-group');
+    for (const [fid, flbl] of [
+      ['all', `全部 (${ngItems.length})`],
+      ['unreviewed', `待复核 (${unreviewedCount})`],
+      ['confirmed', `真不良 (${confirmedCount})`],
+      ['false_rej', `误剔 (${falseRejCount})`],
+    ]) {
+      const fb = el('button', 'fh-spc-seg-btn', flbl);
+      fb.type = 'button';
+      fb.setAttribute('aria-pressed', String(this.ngWallFilter === fid));
+      fb.onclick = () => {
+        this.ngWallFilter = fid;
+        this.ngWallPage = 0;
+        this.renderReplay();
+      };
+      filterSeg.append(fb);
+    }
+    topBar.append(leftHead, filterSeg);
+    shell.append(topBar);
 
-    if (!ngItems.length) {
-      wrap.append(el('div', 'fh-golden-banner is-ok', '✓ 当前批次无 NG / FAULT 样本'));
+    if (!filtered.length) {
+      const emptyBox = el('div', 'fh-ngwall-empty');
+      emptyBox.append(el('div', 'fh-status-line', ngItems.length ? '当前筛选条件下无待复核样本' : '✓ 当前批次无 NG / FAULT 样本'));
+      shell.append(emptyBox);
+      wrap.append(shell);
       return;
     }
 
-    const pageSize = 8;
-    const totalPages = Math.max(1, Math.ceil(ngItems.length / pageSize));
+    // Fixed 3x2 Paged Card Grid (6 cards/page, zero vertical scrollbar)
+    const pageSize = 6;
+    const totalPages = Math.max(1, Math.ceil(filtered.length / pageSize));
     this.ngWallPage = Math.max(0, Math.min(totalPages - 1, this.ngWallPage));
-    const pageItems = ngItems.slice(this.ngWallPage * pageSize, (this.ngWallPage + 1) * pageSize);
+    const pageItems = filtered.slice(this.ngWallPage * pageSize, (this.ngWallPage + 1) * pageSize);
 
-    const grid = el('div', 'fh-ng-wall-grid');
+    const grid = el('div', 'fh-ngwall-grid-3x2');
     for (const {sample, idx, ev} of pageItems) {
       const review = this.humanReviews.get(sample.id) || null;
       const defect = this._primaryDefectTag(ev);
-      const card = el('article', `fh-ng-wall-card${review === 'FALSE_REJECT' ? ' is-false-rej' : review === 'CONFIRMED_NG' ? ' is-confirmed' : ''}`);
+      const card = el('article', `fh-ngwall-card${review === 'FALSE_REJECT' ? ' is-false-rej' : review === 'CONFIRMED_NG' ? ' is-confirmed' : ''}`);
 
-      const thumb = el('div', 'fh-ng-thumb');
+      const thumb = el('div', 'fh-ngwall-thumb');
       if (sample.imageUrl) {
         const img = el('img', 'fh-ng-thumb-img');
         img.src = sample.imageUrl;
@@ -2847,21 +4222,24 @@ export class FactoryRuntimeHmi {
         thumb.append(el('span', 'fh-muted', '无预览图'));
       }
       thumb.append(el('span', `fh-ng-thumb-tag is-${ev.outcome.toLowerCase()}`, defect ? defect.label : ev.outcome));
+      if (review) {
+        thumb.append(el('span', `fh-ngwall-stamp is-${review === 'CONFIRMED_NG' ? 'ng' : 'fp'}`, review === 'CONFIRMED_NG' ? '已确认真不良' : '已标误剔'));
+      }
       thumb.onclick = () => {
         this.sampleIdx = idx;
         this.activeTab = 'setup';
         this.render();
       };
 
-      const info = el('div', 'fh-ng-wall-info');
+      const info = el('div', 'fh-ngwall-info');
       info.append(
-        el('strong', 'fh-ng-wall-name', sample.name),
-        el('span', 'fh-ng-wall-reason', ev.ngReasons?.[0]?.text || ev.faultCode || '—'),
+        el('strong', 'fh-ngwall-name', sample.name),
+        el('span', 'fh-ngwall-reason', ev.ngReasons?.[0]?.text || ev.faultCode || '—'),
       );
 
-      const revBar = el('div', 'fh-ng-rev-bar');
-      const okNgBtn = el('button', `fh-rev-btn${review === 'CONFIRMED_NG' ? ' is-active-ng' : ''}`, '✓ 真不良');
-      const fpBtn = el('button', `fh-rev-btn${review === 'FALSE_REJECT' ? ' is-active-fp' : ''}`, '↺ 误剔');
+      const revBar = el('div', 'fh-ngwall-rev-bar');
+      const okNgBtn = el('button', `fh-ngwall-rev-btn${review === 'CONFIRMED_NG' ? ' is-active-ng' : ''}`, '✓ 真不良');
+      const fpBtn = el('button', `fh-ngwall-rev-btn${review === 'FALSE_REJECT' ? ' is-active-fp' : ''}`, '↺ 误剔');
       okNgBtn.type = fpBtn.type = 'button';
       const setReview = label => {
         this.humanReviews.set(sample.id, review === label ? null : label);
@@ -2876,305 +4254,529 @@ export class FactoryRuntimeHmi {
       card.append(thumb, info, revBar);
       grid.append(card);
     }
-    wrap.append(grid);
+    shell.append(grid);
 
-    if (totalPages > 1) {
-      const pager = el('div', 'fh-pager');
-      const prev = el('button', 'fh-foot-btn', '‹ 上一页');
-      const next = el('button', 'fh-foot-btn', '下一页 ›');
-      prev.type = next.type = 'button';
-      prev.disabled = this.ngWallPage === 0;
-      next.disabled = this.ngWallPage >= totalPages - 1;
-      prev.onclick = () => { this.ngWallPage--; this.renderReplay(); };
-      next.onclick = () => { this.ngWallPage++; this.renderReplay(); };
-      pager.append(prev, el('span', 'fh-sample-info', `第 ${this.ngWallPage + 1} / ${totalPages} 页`), next);
-      wrap.append(pager);
-    }
+    const pager = this._buildTouchPager(
+      this.ngWallPage,
+      totalPages,
+      p => { this.ngWallPage = p; this.renderReplay(); },
+      {totalItems: filtered.length},
+    );
+    shell.append(pager);
+    wrap.append(shell);
   }
 
   // ── Screen 4: Scientific MSA Qualification, Disk Guard & Living Manual ─────
   renderManual() {
     this.paneManual.replaceChildren();
-    const wrap = el('div', 'fh-scroll-doc');
+    const wrap = el('div', 'fh-paged-doc fh-ops-layout');
 
-    // 1. Scientific MSA / Gage R&R + Attribute Agreement Qualification
-    const msaSec = el('section', 'fh-doc-sec');
-    const msaHead = el('div', 'fh-doc-row-head');
-    msaHead.append(el('h3', '', '科学验机：MSA 测量系统分析（Gage R&R 重复性 + 分类一致性）'));
-    const msaBtns = el('div', 'fh-doc-actions');
-    for (const [mid, lbl] of [['static', '静态重复性'], ['dynamic', '动态复测']]) {
-      const b = el('button', 'fh-sim-pill', lbl);
+    const subNav = el('div', 'fh-sub-tabs');
+    const alarmCount = this.bundle.contracts.alarmCatalog?.length || 0;
+    for (const [id, label] of [
+      ['verify', '精度验机 & 演练'],
+      ['ops', '存图与设备 IO'],
+      ['hardware', '设备与机构手动'],
+      ['alarms', `故障排障手册 (${alarmCount})`],
+    ]) {
+      const b = el('button', 'fh-sub-tab', label);
       b.type = 'button';
-      b.setAttribute('aria-pressed', String(this.msaMode === mid));
-      b.onclick = () => { this.msaMode = mid; this.renderManual(); };
-      msaBtns.append(b);
+      b.dataset.subtab = id;
+      b.setAttribute('aria-selected', String(this.manualSubTab === id));
+      b.onclick = () => { this.manualSubTab = id; this.renderManual(); };
+      subNav.append(b);
     }
-    for (const cyc of [10, 20]) {
-      const b = el('button', 'fh-sim-pill', `${cyc} 次巡回`);
-      b.type = 'button';
-      b.setAttribute('aria-pressed', String(this.msaCycles === cyc));
-      b.onclick = () => { this.msaCycles = cyc; this.renderManual(); };
-      msaBtns.append(b);
-    }
-    const runMsaBtn = el('button', 'fh-touch-btn is-primary', '执行 MSA 科学验机');
-    runMsaBtn.type = 'button';
-    runMsaBtn.onclick = () => {
-      this.msaReport = runMsaStudy(this.bundle, this.bundle.goldenSamples || this.replayPool, {
-        cycles: this.msaCycles,
-        mode: this.msaMode,
-        config: this.committedConfig,
-      });
-      this._logAudit('MSA_QUALIFICATION', `执行 ${this.msaMode === 'dynamic' ? '动态' : '静态'} ${this.msaCycles} 次 MSA 验机：${this.msaReport.overallGrade}`);
-      this.renderManual();
-    };
-    msaBtns.append(runMsaBtn);
-    if (this.msaReport) {
-      const expBtn = el('button', 'fh-foot-btn', '导出 MSA CSV');
-      expBtn.type = 'button';
-      expBtn.onclick = () => this._exportMsaCsv();
-      msaBtns.append(expBtn);
-    }
-    msaHead.append(msaBtns);
-    msaSec.append(msaHead);
+    wrap.append(subNav);
 
-    if (this.msaReport) {
-      const gm = AIAG_META[this.msaReport.overallGrade] || AIAG_META.PASS;
-      msaSec.append(el('div', `fh-golden-banner is-${gm.tone}`,
-        `${this.msaReport.overallGrade === 'PASS' ? '✓' : '⚠'} MSA 综合结论：${gm.label} · ${this.msaReport.mode === 'dynamic' ? '动态复测' : '静态重复性'} × ${this.msaReport.cycles} 次巡回 · 样本数 ${this.msaReport.sampleCount}（bundle ${this.bundle.manifest.bundleFingerprint}）`));
+    if (this.manualSubTab === 'verify') {
+      const msaSec = el('section', 'fh-card-panel fh-paged-panel');
+      const msaHead = el('div', 'fh-panel-head');
+      msaHead.append(el('h3', '', 'MSA 科学验机'));
+      const msaBtns = el('div', 'fh-doc-actions');
+      for (const [mid, lbl] of [['static', '静态重复性'], ['dynamic', '动态复测']]) {
+        const b = el('button', 'fh-sim-pill', lbl);
+        b.type = 'button';
+        b.setAttribute('aria-pressed', String(this.msaMode === mid));
+        b.onclick = () => { this.msaMode = mid; this.renderManual(); };
+        msaBtns.append(b);
+      }
+      for (const cyc of [10, 20]) {
+        const b = el('button', 'fh-sim-pill', `${cyc} 次`);
+        b.type = 'button';
+        b.setAttribute('aria-pressed', String(this.msaCycles === cyc));
+        b.onclick = () => { this.msaCycles = cyc; this.renderManual(); };
+        msaBtns.append(b);
+      }
+      const runMsaBtn = el('button', 'fh-touch-btn is-primary', '执行 MSA 科学验机');
+      runMsaBtn.type = 'button';
+      runMsaBtn.onclick = () => {
+        this.msaReport = runMsaStudy(this.bundle, this.bundle.goldenSamples || this.replayPool, {
+          cycles: this.msaCycles,
+          mode: this.msaMode,
+          config: this.committedConfig,
+        });
+        this.msaPage = 0;
+        this._logAudit('MSA_QUALIFICATION', `执行 ${this.msaMode === 'dynamic' ? '动态' : '静态'} ${this.msaCycles} 次 MSA 验机：${this.msaReport.overallGrade}`);
+        this.renderManual();
+      };
+      msaBtns.append(runMsaBtn);
+      if (this.msaReport) {
+        const expBtn = el('button', 'fh-foot-btn', '导出 CSV');
+        expBtn.type = 'button';
+        expBtn.onclick = () => this._exportMsaCsv();
+        msaBtns.append(expBtn);
+      }
+      msaHead.append(msaBtns);
+      msaSec.append(msaHead);
 
-      if (this.msaReport.attributeAgreement) {
-        const aa = this.msaReport.attributeAgreement;
-        const aaGrid = el('div', 'fh-policy-grid');
-        for (const [l, v] of [
-          ['属性一致率 (Agreement)', `${aa.agreementPct}% (${aa.agreed}/${aa.total})`],
-          ['漏检率 (Escape Rate)', `${aa.escapeRatePct}% (${aa.escapeCount} 件)`],
-          ['误剔率 (False Reject)', `${aa.falseRejectRatePct}% (${aa.falseRejectCount} 件)`],
-          ['混淆分布', Object.entries(aa.confusion).map(([k, n]) => `${k}:${n}`).join(' · ')],
-        ]) {
-          const c = el('div', 'fh-policy-card is-static');
-          c.append(el('span', 'fh-policy-lbl', l), el('strong', 'fh-policy-val', v));
-          aaGrid.append(c);
+      if (!this.msaReport) {
+        msaSec.append(el('div', 'fh-status-line', '当前状态：未执行验机'));
+      } else {
+        const gm = AIAG_META[this.msaReport.overallGrade] || AIAG_META.PASS;
+        msaSec.append(el('div', `fh-golden-banner is-${gm.tone}`,
+          `MSA 综合结论：${gm.label}  |  ${this.msaReport.mode === 'dynamic' ? '动态复测' : '静态重复性'} × ${this.msaReport.cycles} 次  |  ${this.msaReport.sampleCount} 帧`));
+
+        if (this.msaReport.attributeAgreement) {
+          const aa = this.msaReport.attributeAgreement;
+          const aaGrid = el('div', 'fh-policy-grid');
+          for (const [l, v] of [
+            ['属性一致率', `${aa.agreementPct}% (${aa.agreed}/${aa.total})`],
+            ['漏检率', `${aa.escapeRatePct}% (${aa.escapeCount} 件)`],
+            ['误剔率', `${aa.falseRejectRatePct}% (${aa.falseRejectCount} 件)`],
+            ['混淆分布', Object.entries(aa.confusion).map(([k, n]) => `${k}:${n}`).join(' · ')],
+          ]) {
+            const c = el('div', 'fh-policy-card is-static');
+            c.append(el('span', 'fh-policy-lbl', l), el('strong', 'fh-policy-val', v));
+            aaGrid.append(c);
+          }
+          msaSec.append(aaGrid);
         }
-        msaSec.append(aaGrid);
-      }
 
-      // Per-check MSA Table (%P/T, %GRR, NDC, 6σ, Max Range)
-      const tbl = el('div', 'fh-msa-table');
-      const hdr = el('div', 'fh-msa-row is-head');
-      for (const h of ['检测项', '重复性 σ_EV', '6σ 分布', '最大极差 R_max', '%P/T (占公差)', '%GRR / NDC', 'AIAG 分级']) {
-        hdr.append(el('span', '', h));
+        const perCheck = this.msaReport.perCheck || [];
+        const msaPageSize = 5;
+        const msaTotalPages = Math.max(1, Math.ceil(perCheck.length / msaPageSize));
+        if (this.msaPage >= msaTotalPages) this.msaPage = msaTotalPages - 1;
+        const tbl = el('div', 'fh-msa-table');
+        const hdr = el('div', 'fh-msa-row is-head');
+        for (const h of ['检测项', '重复性 σ', '6σ 波动', '最大极差', '%P/T', '%GRR / NDC', '分级']) {
+          hdr.append(el('span', '', h));
+        }
+        tbl.append(hdr);
+        for (const row of perCheck.slice(this.msaPage * msaPageSize, (this.msaPage + 1) * msaPageSize)) {
+          const rm = AIAG_META[row.aiagGrade] || AIAG_META.PASS;
+          const tr = el('button', 'fh-msa-row');
+          tr.type = 'button';
+          tr.append(
+            el('strong', '', row.title),
+            el('span', '', `${row.sigmaRepeat} ${row.unit}`),
+            el('span', '', `${row.spread6s} ${row.unit}`),
+            el('span', '', `${row.maxRange} ${row.unit}`),
+            el('span', '', row.pctTolerance != null ? `${row.pctTolerance}%` : '—'),
+            el('span', '', `${row.pctGrrTv}% / ${row.ndc ?? '—'}`),
+            el('span', `fh-pill is-${rm.tone === 'warn' ? 'fault' : rm.tone}`, row.aiagGrade),
+          );
+          tr.onclick = () => {
+            this.msaExpandedCheckId = this.msaExpandedCheckId === row.checkId ? null : row.checkId;
+            this.renderManual();
+          };
+          tbl.append(tr);
+
+          if (this.msaExpandedCheckId === row.checkId && row.partRows?.length) {
+            const sub = el('div', 'fh-msa-detail');
+            for (const pr of row.partRows.slice(0, 3)) {
+              sub.append(el('div', 'fh-msa-part-line', `${pr.sampleName}  |  均值 ${pr.mean} ${row.unit}  |  极差 ${pr.range}`));
+            }
+            tbl.append(sub);
+          }
+        }
+        msaSec.append(tbl);
+        if (msaTotalPages > 1) {
+          msaSec.append(this._buildTouchPager(this.msaPage, msaTotalPages, p => { this.msaPage = p; this.renderManual(); }, {totalItems: perCheck.length}));
+        }
       }
-      tbl.append(hdr);
-      for (const row of this.msaReport.perCheck) {
-        const rm = AIAG_META[row.aiagGrade] || AIAG_META.PASS;
-        const tr = el('button', 'fh-msa-row');
-        tr.type = 'button';
-        tr.append(
-          el('strong', '', row.title),
-          el('span', '', `${row.sigmaRepeat} ${row.unit}`),
-          el('span', '', `${row.spread6s} ${row.unit}`),
-          el('span', '', `${row.maxRange} ${row.unit}`),
-          el('span', '', row.pctTolerance != null ? `${row.pctTolerance}%` : '—'),
-          el('span', '', `${row.pctGrrTv}% / NDC ${row.ndc ?? '—'}`),
-          el('span', `fh-pill is-${rm.tone === 'warn' ? 'fault' : rm.tone}`, row.aiagGrade),
-        );
-        tr.onclick = () => {
-          this.msaExpandedCheckId = this.msaExpandedCheckId === row.checkId ? null : row.checkId;
+      wrap.append(msaSec);
+
+      // Compact 4-column Interlock Drill Bar
+      const drillSec = el('section', 'fh-card-panel fh-drill-sec');
+      const drillHead = el('div', 'fh-panel-head');
+      drillHead.append(
+        el('h3', '', '异常联锁演练'),
+        el('span', 'fh-panel-sub', this.faultSimulation ? '演练已开启' : '当前：正常实算'),
+      );
+      drillSec.append(drillHead);
+      const drillGrid = el('div', 'fh-drill-grid');
+      const hasPadc = this.bundle.contracts.output.checks.some(c => c.id === 'chk_padc_normal');
+      for (const [id, title] of [
+        [null, '正常实算'],
+        ['upstream_gate_fail', '模拟前置定位失败 (BLOCKED)'],
+        ['padc_not_found', hasPadc ? '模拟 padC 未检出 (NOT_FOUND)' : '模拟特征未收敛 (NOT_FOUND)'],
+        ['compute_timeout', '模拟算子超时 (FAULT)'],
+      ]) {
+        const b = el('button', 'fh-sim-pill fh-drill-tile', title);
+        b.type = 'button';
+        b.setAttribute('aria-pressed', String(this.faultSimulation === id));
+        b.onclick = () => {
+          this.faultSimulation = id;
+          this.render();
+          if (id === 'upstream_gate_fail') {
+            this.selectedCheckId = this.bundle.contracts.output.checks[0]?.id || null;
+            this.canvasSetup.fit();
+          }
+        };
+        drillGrid.append(b);
+      }
+      drillSec.append(drillGrid);
+      wrap.append(drillSec);
+    } else if (this.manualSubTab === 'ops') {
+      const storSec = el('section', 'fh-card-panel');
+      const storHead = el('div', 'fh-panel-head');
+      const sp = this.storagePolicy;
+      const freeGb = sp.realFreeGb ?? sp.simulatedFreeGb;
+      const totalGb = sp.realTotalGb ?? sp.simulatedTotalGb;
+      const usedPct = Math.max(0, Math.min(100, sp.realUsedPct ?? Math.round(((totalGb - freeGb) / Math.max(1, totalGb)) * 100)));
+      storHead.append(
+        el('h3', '', '磁盘与存图策略'),
+        el('span', 'fh-panel-sub', `剩余 ${freeGb} GB / ${totalGb} GB（已用 ${usedPct}%）`),
+      );
+      if (this.nativeAvailable) {
+        const cleanNowBtn = el('button', 'fh-foot-btn', '立即清理过期 OK 图');
+        cleanNowBtn.type = 'button';
+        cleanNowBtn.onclick = async () => {
+          try {
+            const receipt = await nativeFactoryBridge.executeCleanup();
+            await this._syncNativeStatus();
+            this._toast(`清理完成：删除 ${receipt.deletedFiles} 张，释放 ${receipt.freedMb} MB`, 'ok');
+          } catch (err) {
+            this._toast(String(err?.message || err), 'error');
+          }
+        };
+        storHead.append(cleanNowBtn);
+      }
+      storSec.append(storHead);
+
+      const track = el('div', 'fh-disk-track');
+      const fill = el('div', `fh-disk-fill${usedPct >= 85 ? ' is-danger' : usedPct >= 70 ? ' is-warn' : ''}`);
+      fill.style.width = `${usedPct}%`;
+      track.append(fill);
+      storSec.append(track);
+
+      const syncPolicyNative = async () => {
+        if (!this.nativeAvailable) return;
+        try {
+          const status = await nativeFactoryBridge.updateStoragePolicy({
+            enableByDays: sp.enableByDays,
+            retainDays: sp.retainDays,
+            enableBySpace: sp.enableBySpace,
+            triggerFreeGb: sp.triggerFreeGb,
+            targetFreeGb: sp.targetFreeGb,
+            protectNgAndFault: sp.protectNgAndFault,
+          });
+          this._applyNativeStatus(status);
+        } catch (err) {
+          this._toast(String(err?.message || err), 'error');
+        }
+      };
+      const polRow = el('div', 'fh-policy-grid');
+      const saveBtn = el('button', `fh-policy-card fh-save-pill${this.imageSaveMode === 'all' ? ' is-on is-save-all' : ''}`);
+      saveBtn.type = 'button';
+      saveBtn.disabled = this.nativeAvailable && !this._can('station.manage');
+      saveBtn.append(
+        el('span', 'fh-policy-lbl', '存图模式'),
+        el('strong', 'fh-policy-val', this.imageSaveMode === 'all' ? '全量存图 (OK+NG)' : '仅存 NG / 故障'),
+      );
+      saveBtn.onclick = () => this._toggleSaveMode();
+
+      const dayBtn = el('button', `fh-policy-card${sp.enableByDays ? ' is-on' : ''}`);
+      dayBtn.type = 'button';
+      dayBtn.append(el('span', 'fh-policy-lbl', 'OK 图保留天数'), el('strong', 'fh-policy-val', sp.enableByDays ? `${sp.retainDays} 天` : '已关闭'));
+      dayBtn.onclick = () => this.keypad.open({
+        mode: 'number', allowNegative: false, allowDecimal: false,
+        title: 'OK 原图保留天数',
+        value: sp.retainDays, min: 1, max: 365, unit: '天',
+        presets: [{label: '7 天', value: 7}, {label: '14 天', value: 14}, {label: '30 天', value: 30}],
+        onCommit: async v => { sp.enableByDays = true; sp.retainDays = Math.round(v); await syncPolicyNative(); this.renderManual(); },
+      });
+
+      const gbBtn = el('button', `fh-policy-card${sp.enableBySpace ? ' is-on' : ''}`);
+      gbBtn.type = 'button';
+      gbBtn.append(el('span', 'fh-policy-lbl', '空间警戒线'), el('strong', 'fh-policy-val', sp.enableBySpace ? `< ${sp.triggerFreeGb} GB` : '已关闭'));
+      gbBtn.onclick = () => this.keypad.open({
+        mode: 'number', allowNegative: false, allowDecimal: false,
+        title: '磁盘剩余空间触发清理阈值',
+        value: sp.triggerFreeGb, min: 10, max: 400, unit: 'GB',
+        presets: [{label: '20 GB', value: 20}, {label: '50 GB', value: 50}, {label: '100 GB', value: 100}],
+        onCommit: async v => { sp.enableBySpace = true; sp.triggerFreeGb = Math.round(v); await syncPolicyNative(); this.renderManual(); },
+      });
+
+      const lockBtn = el('button', `fh-policy-card${sp.protectNgAndFault ? ' is-on' : ''}`);
+      lockBtn.type = 'button';
+      lockBtn.append(el('span', 'fh-policy-lbl', 'NG / 故障图防误删'), el('strong', 'fh-policy-val', sp.protectNgAndFault ? '已锁定' : '未锁定'));
+      lockBtn.onclick = async () => {
+        sp.protectNgAndFault = !sp.protectNgAndFault;
+        await syncPolicyNative();
+        this._logAudit('RETENTION_POLICY_CHANGED', `NG/FAULT 保护锁置为 ${sp.protectNgAndFault ? '开启' : '关闭'}`);
+        this.renderManual();
+      };
+      polRow.append(saveBtn, dayBtn, gbBtn, lockBtn);
+      storSec.append(polRow);
+      wrap.append(storSec);
+
+      if (this.nativeAvailable && this.nativeStatus) {
+        const opsSec = el('section', 'fh-card-panel');
+        const opsHead = el('div', 'fh-panel-head');
+        opsHead.append(el('h3', '', '工业 IO 与局域网看板'));
+        const audits = this.nativeStatus.recentAudit || [];
+        if (audits.length) {
+          const audToggle = el('button', 'fh-foot-btn', this.showAuditLog ? '隐藏审计' : `操作审计 (${audits.length})`);
+          audToggle.type = 'button';
+          audToggle.onclick = () => { this.showAuditLog = !this.showAuditLog; this.renderManual(); };
+          opsHead.append(audToggle);
+        }
+        opsSec.append(opsHead);
+
+        const io = this.nativeStatus.io;
+        const bitsStr = (io.outputBits || 0).toString(2).padStart(5, '0');
+        const opsGrid = el('div', 'fh-policy-grid');
+        const ioCard = el('div', 'fh-policy-card is-static');
+        ioCard.append(el('span', 'fh-policy-lbl', 'IO 输出通道'), el('strong', 'fh-policy-val', `DO5..1=${bitsStr} (#${io.pulseCount})`));
+        opsGrid.append(ioCard);
+
+        const jogBtn = el('button', 'fh-policy-card');
+        jogBtn.type = 'button';
+        jogBtn.disabled = !this._can('maintenance.perform') || this.machineState !== 'MAINTENANCE';
+        jogBtn.append(el('span', 'fh-policy-lbl', '维护态 IO 点动'), el('strong', 'fh-policy-val', this.machineState === 'MAINTENANCE' ? '发送 DO1+DO2' : '需切维护态'));
+        jogBtn.onclick = async () => {
+          try {
+            const status = await nativeFactoryBridge.manualIoJog(0b00011);
+            this._applyNativeStatus(status);
+            this.renderManual();
+            this._toast('维护态 IO 点动脉冲已发出', 'ok');
+          } catch (err) {
+            this._toast(String(err?.message || err), 'error');
+          }
+        };
+        opsGrid.append(jogBtn);
+
+        const wvOn = Boolean(this.nativeStatus.webvisuRunning);
+        const wvBtn = el('button', `fh-policy-card${wvOn ? ' is-on' : ''}`);
+        wvBtn.type = 'button';
+        wvBtn.disabled = !this._can('station.manage');
+        wvBtn.append(el('span', 'fh-policy-lbl', '局域网只读看板'), el('strong', 'fh-policy-val', wvOn ? `${this.nativeStatus.webvisuUrl}` : '点击启动'));
+        wvBtn.onclick = async () => {
+          try {
+            const status = await nativeFactoryBridge.toggleWebVisu(!wvOn);
+            this._applyNativeStatus(status);
+            this.renderManual();
+            this._toast(status.webvisuRunning ? `已启动：${status.webvisuUrl}` : '已关闭', 'info');
+          } catch (err) {
+            this._toast(String(err?.message || err), 'error');
+          }
+        };
+        opsGrid.append(wvBtn);
+        opsSec.append(opsGrid);
+
+        if (this.showAuditLog && audits.length) {
+          const pageSize = 5;
+          const totalPages = Math.max(1, Math.ceil(audits.length / pageSize));
+          if (this.auditPage >= totalPages) this.auditPage = totalPages - 1;
+          const audTbl = el('div', 'fh-ind-table');
+          for (const rec of audits.slice(this.auditPage * pageSize, (this.auditPage + 1) * pageSize)) {
+            const diffStr = (rec.changedFields || []).slice(0, 3).map(f => `${f.name}:${f.oldValue || '∅'}→${f.newValue}`).join('；') || '—';
+            const r = el('div', 'fh-ind-row is-audit-row');
+            r.append(
+              el('span', 'fh-muted', rec.timestamp.slice(5, 19).replace('T', ' ')),
+              el('strong', '', rec.actorDisplayName),
+              el('span', '', `${rec.action} · ${diffStr}`),
+            );
+            audTbl.append(r);
+          }
+          opsSec.append(audTbl);
+          if (totalPages > 1) {
+            opsSec.append(this._buildTouchPager(this.auditPage, totalPages, p => { this.auditPage = p; this.renderManual(); }, {totalItems: audits.length}));
+          }
+        }
+        wrap.append(opsSec);
+      }
+    } else if (this.manualSubTab === 'hardware') {
+      this._renderHardwareManualView(wrap);
+    } else {
+      // ── Sub-tab 3: Option B — Keyence/Omron ISA-101 Light Master-Detail Fault Screen ──
+      const allAlarms = [...(this.bundle.contracts.alarmCatalog || [])].sort((a, b) =>
+        (b.code === this.focusedAlarmCode ? 1 : 0) - (a.code === this.focusedAlarmCode ? 1 : 0),
+      );
+      const filteredAlarms = allAlarms.filter(a => {
+        if (this.alarmFilter === 'stop') return a.stopLine || a.severity === 'STOP';
+        if (this.alarmFilter === 'warn') return !a.stopLine && a.severity !== 'STOP';
+        return true;
+      });
+      const pageSize = 5;
+      const totalPages = Math.max(1, Math.ceil(filteredAlarms.length / pageSize));
+      if (this.alarmPage >= totalPages) this.alarmPage = totalPages - 1;
+      const pageAlarms = filteredAlarms.slice(this.alarmPage * pageSize, (this.alarmPage + 1) * pageSize);
+
+      if (!this.selectedAlarmCode || !filteredAlarms.some(a => a.code === this.selectedAlarmCode)) {
+        this.selectedAlarmCode = pageAlarms[0]?.code || filteredAlarms[0]?.code || null;
+      }
+      const activeAlarm = filteredAlarms.find(a => a.code === this.selectedAlarmCode) || pageAlarms[0] || null;
+
+      const split = el('div', 'fh-fault-master-detail');
+
+      // LEFT RAIL (36%): Fault Directory + Filter + 5 large buttons/page + bottom pager
+      const leftRail = el('aside', 'fh-fault-rail');
+      leftRail.append(el('div', 'fh-fault-rail-title', '故障目录'));
+
+      const filterBar = el('div', 'fh-fault-filters');
+      for (const [fid, flbl] of [['all', '全部'], ['stop', '停线'], ['warn', '预警']]) {
+        const fb = el('button', 'fh-fault-filter-btn', flbl);
+        fb.type = 'button';
+        fb.setAttribute('aria-pressed', String(this.alarmFilter === fid));
+        fb.onclick = () => {
+          this.alarmFilter = fid;
+          this.alarmPage = 0;
+          this.selectedAlarmCode = null;
           this.renderManual();
         };
-        tbl.append(tr);
-
-        if (this.msaExpandedCheckId === row.checkId && row.partRows?.length) {
-          const sub = el('div', 'fh-msa-detail');
-          sub.append(el('div', 'fh-muted', `基准：${row.tolBasis} · 展示前 ${Math.min(5, row.partRows.length)} 件样品 × ${row.cycles} 次巡回明细（均值 / 极差）：`));
-          for (const pr of row.partRows.slice(0, 5)) {
-            sub.append(el('div', 'fh-msa-part-line', `${pr.sampleName}  |  均值 ${pr.mean} ${row.unit}  ·  极差 ${pr.range}  ·  读数 [${pr.readings.slice(0, 5).join(', ')}...]`));
-          }
-          tbl.append(sub);
-        }
+        filterBar.append(fb);
       }
-      msaSec.append(tbl);
-    }
-    wrap.append(msaSec);
+      leftRail.append(filterBar);
 
-    // 2. Unattended Storage & Dual Auto-Cleanup Policy (Real OS Disk Probe in Native Mode)
-    const storSec = el('section', 'fh-doc-sec');
-    const storHead = el('div', 'fh-doc-row-head');
-    storHead.append(el('h3', '', '无人值守存图与磁盘防爆双策略'));
-    if (this.nativeAvailable) {
-      const cleanNowBtn = el('button', 'fh-foot-btn', '立即执行清理');
-      cleanNowBtn.type = 'button';
-      cleanNowBtn.onclick = async () => {
-        try {
-          const receipt = await nativeFactoryBridge.executeCleanup();
-          await this._syncNativeStatus();
-          this._toast(`磁盘清理完成：删除 ${receipt.deletedFiles} 张超期/超水位 OK 图，释放 ${receipt.freedMb} MB`, 'ok');
-        } catch (err) {
-          this._toast(String(err?.message || err), 'error');
+      const listEl = el('div', 'fh-fault-list');
+      for (const alm of pageAlarms) {
+        const isStop = Boolean(alm.stopLine || alm.severity === 'STOP');
+        const isSel = activeAlarm?.code === alm.code;
+        const isFoc = this.focusedAlarmCode === alm.code;
+        const item = el('button', `fh-alarm-card fh-fault-item is-${isStop ? 'stop' : 'warn'}${isSel ? ' is-selected' : ''}${isFoc ? ' is-focused' : ''}`);
+        item.type = 'button';
+        item.dataset.alarmCode = alm.code;
+        const meta = el('div', 'fh-fault-item-meta');
+        meta.append(
+          el('strong', 'fh-fault-item-code', alm.code),
+          el('span', 'fh-fault-item-title', alm.title),
+        );
+        item.append(meta);
+        if (isSel) {
+          item.append(el('span', 'fh-fault-item-tag', isStop ? '停线' : '预警'));
         }
+        item.onclick = () => {
+          this.selectedAlarmCode = alm.code;
+          this.renderManual();
+        };
+        listEl.append(item);
+      }
+      leftRail.append(listEl);
+
+      const railPager = el('div', 'fh-fault-pager');
+      const prevBtn = el('button', 'fh-page-btn fh-fault-pg-btn', '‹ 上一页');
+      const nextBtn = el('button', 'fh-page-btn fh-fault-pg-btn', '下一页 ›');
+      prevBtn.type = nextBtn.type = 'button';
+      prevBtn.disabled = this.alarmPage <= 0;
+      nextBtn.disabled = this.alarmPage >= totalPages - 1;
+      prevBtn.onclick = () => {
+        this.alarmPage = Math.max(0, this.alarmPage - 1);
+        this.selectedAlarmCode = filteredAlarms[this.alarmPage * pageSize]?.code || null;
+        this.renderManual();
       };
-      storHead.append(cleanNowBtn);
-    }
-    storSec.append(storHead);
-    const sp = this.storagePolicy;
-    const freeGb = sp.realFreeGb ?? sp.simulatedFreeGb;
-    const totalGb = sp.realTotalGb ?? sp.simulatedTotalGb;
-    const usedPct = sp.realUsedPct ?? Math.round(((totalGb - freeGb) / Math.max(1, totalGb)) * 100);
-    const diskPath = sp.realPath || '未连接原生文件系统（预览态）';
-    const diskBar = el('div', 'fh-disk-card');
-    diskBar.append(
-      el('div', 'fh-disk-head', `存图路径 ${diskPath} · 实测剩余 ${freeGb} GB / ${totalGb} GB（已用 ${usedPct}%）`),
-    );
-    const syncPolicyNative = async () => {
-      if (!this.nativeAvailable) return;
-      try {
-        const status = await nativeFactoryBridge.updateStoragePolicy({
-          enableByDays: sp.enableByDays,
-          retainDays: sp.retainDays,
-          enableBySpace: sp.enableBySpace,
-          triggerFreeGb: sp.triggerFreeGb,
-          targetFreeGb: sp.targetFreeGb,
-          protectNgAndFault: sp.protectNgAndFault,
+      nextBtn.onclick = () => {
+        this.alarmPage = Math.min(totalPages - 1, this.alarmPage + 1);
+        this.selectedAlarmCode = filteredAlarms[this.alarmPage * pageSize]?.code || null;
+        this.renderManual();
+      };
+      railPager.append(prevBtn, el('span', 'fh-page-info', `${this.alarmPage + 1} / ${totalPages}`), nextBtn);
+      leftRail.append(railPager);
+
+      // RIGHT WORKSPACE (64%): Single-Fault Troubleshooting Sheet
+      const rightPane = el('section', 'fh-fault-detail');
+      if (activeAlarm) {
+        const isStop = Boolean(activeAlarm.stopLine || activeAlarm.severity === 'STOP');
+        rightPane.append(el('div', 'fh-fault-detail-kicker', `${activeAlarm.code} · ${activeAlarm.title}`));
+
+        const banner = el('div', 'fh-fault-banner');
+        const bannerLeft = el('div', 'fh-fault-banner-left');
+        bannerLeft.append(
+          el('span', `fh-fault-sev-badge is-${isStop ? 'stop' : 'warn'}`, isStop ? '停线保护' : '预警提示'),
+          el('h3', 'fh-fault-banner-title', `${activeAlarm.code}  ${activeAlarm.title}`),
+        );
+        banner.append(
+          bannerLeft,
+          el('span', 'fh-fault-impact', `影响：${activeAlarm.description || (isStop ? '停线保护，不计入不良' : '局部告警，继续监控')}`),
+        );
+        rightPane.append(banner);
+
+        // Upper 2-column strip: Possible Causes + PLC Interlock Table
+        const upperGrid = el('div', 'fh-fault-upper');
+        const causeCard = el('div', 'fh-fault-box');
+        causeCard.append(el('h4', '', '可能原因'));
+        const causeUl = el('ul', 'fh-fault-ul');
+        for (const cause of (activeAlarm.probableCauses || []).slice(0, 3)) {
+          causeUl.append(el('li', '', String(cause).split(/[：:]/)[0].trim()));
+        }
+        causeCard.append(causeUl);
+
+        const plcCard = el('div', 'fh-fault-box');
+        plcCard.append(el('h4', '', 'PLC 与联锁信号'));
+        const plcTbl = el('div', 'fh-plc-table');
+        const r1 = el('div', 'fh-plc-row');
+        r1.append(el('span', 'fh-plc-k', '信号位'), el('code', 'fh-plc-v', activeAlarm.plcBit || 'ALM_GENERAL'));
+        const r2 = el('div', 'fh-plc-row');
+        r2.append(el('span', 'fh-plc-k', '动作'), el('span', 'fh-plc-v', isStop ? '停线并保持当前工位状态' : '输出预警信号，保持运行'));
+        plcTbl.append(r1, r2);
+        plcCard.append(plcTbl);
+        upperGrid.append(causeCard, plcCard);
+        rightPane.append(upperGrid);
+
+        // Lower section: Horizontal STEP 1 -> STEP 2 -> STEP 3 workflow
+        const flowSec = el('div', 'fh-fault-steps-sec');
+        flowSec.append(el('h4', '', '标准排障流程'));
+        const stepsTrack = el('div', 'fh-fault-steps-track');
+        const steps = (activeAlarm.operatorSteps || []).slice(0, 3);
+        steps.forEach((stepText, idx) => {
+          const [rawHead, rawDetail] = String(stepText).split(/[；;，,]/);
+          const stepTitle = rawDetail ? rawHead.trim() : `排查步骤 ${idx + 1}`;
+          const stepDesc = rawDetail ? stepText : stepText;
+          const sc = el('div', 'fh-step-card');
+          sc.append(
+            el('span', 'fh-step-badge', `STEP ${idx + 1}`),
+            el('strong', 'fh-step-title', stepTitle.length > 14 ? `${stepTitle.slice(0, 13)}…` : stepTitle),
+            el('p', 'fh-step-desc', stepDesc),
+          );
+          stepsTrack.append(sc);
+          if (idx < steps.length - 1) stepsTrack.append(el('span', 'fh-step-arrow', '→'));
         });
-        this._applyNativeStatus(status);
-      } catch (err) {
-        this._toast(String(err?.message || err), 'error');
-      }
-    };
-    const polRow = el('div', 'fh-policy-grid');
+        flowSec.append(stepsTrack);
+        rightPane.append(flowSec);
 
-    const dayBtn = el('button', `fh-policy-card${sp.enableByDays ? ' is-on' : ''}`);
-    dayBtn.type = 'button';
-    dayBtn.append(el('span', 'fh-policy-lbl', '策略 1 · 按天数自动删图'), el('strong', 'fh-policy-val', sp.enableByDays ? `保留 ${sp.retainDays} 天` : '已关闭'));
-    dayBtn.onclick = () => this.keypad.open({
-      mode: 'number', allowNegative: false, allowDecimal: false,
-      title: '按天数自动清理原图（保留天数）',
-      subtitle: '超过该天数的常规 OK 原图将自动环形清理',
-      value: sp.retainDays, min: 1, max: 365, unit: '天',
-      presets: [{label: '7 天', value: 7}, {label: '14 天', value: 14}, {label: '30 天', value: 30}],
-      onCommit: async v => { sp.enableByDays = true; sp.retainDays = Math.round(v); await syncPolicyNative(); this.renderManual(); },
-    });
+        // Bottom 3-button flat industrial action bar
+        const actBar = el('div', 'fh-fault-actions');
+        const toSetupBtn = el('button', 'fh-fault-act-btn', '前往模板配置');
+        toSetupBtn.type = 'button';
+        toSetupBtn.onclick = () => { this.activeTab = 'setup'; this.render(); };
 
-    const gbBtn = el('button', `fh-policy-card${sp.enableBySpace ? ' is-on' : ''}`);
-    gbBtn.type = 'button';
-    gbBtn.append(el('span', 'fh-policy-lbl', '策略 2 · 剩余空间警戒清理'), el('strong', 'fh-policy-val', sp.enableBySpace ? `< ${sp.triggerFreeGb} GB 触发` : '已关闭'));
-    gbBtn.onclick = () => this.keypad.open({
-      mode: 'number', allowNegative: false, allowDecimal: false,
-      title: '磁盘剩余空间触发清理阈值',
-      subtitle: '剩余空间低于此阈值时自动清理最旧 OK 原图，防止工控机爆盘停线',
-      value: sp.triggerFreeGb, min: 10, max: 400, unit: 'GB',
-      presets: [{label: '20 GB', value: 20}, {label: '50 GB', value: 50}, {label: '100 GB', value: 100}],
-      onCommit: async v => { sp.enableBySpace = true; sp.triggerFreeGb = Math.round(v); await syncPolicyNative(); this.renderManual(); },
-    });
-
-    const lockBtn = el('button', `fh-policy-card${sp.protectNgAndFault ? ' is-on' : ''}`);
-    lockBtn.type = 'button';
-    lockBtn.append(el('span', 'fh-policy-lbl', 'NG / FAULT 样本防误删锁'), el('strong', 'fh-policy-val', sp.protectNgAndFault ? '🔒 已锁定保护' : '⚠ 未保护'));
-    lockBtn.onclick = async () => {
-      sp.protectNgAndFault = !sp.protectNgAndFault;
-      await syncPolicyNative();
-      this._logAudit('RETENTION_POLICY_CHANGED', `NG/FAULT 保护锁置为 ${sp.protectNgAndFault ? '开启' : '关闭'}`);
-      this.renderManual();
-    };
-
-    polRow.append(dayBtn, gbBtn, lockBtn);
-    diskBar.append(polRow);
-    storSec.append(diskBar);
-    wrap.append(storSec);
-
-    // 2B. Pure-Native IO Monitor / Maintenance Jog + WebVisu + Persistent Field-Diff Audit
-    if (this.nativeAvailable && this.nativeStatus) {
-      const opsSec = el('section', 'fh-doc-sec');
-      opsSec.append(el('h3', '', '工业 IO 通道监视 & 局域网 WebVisu 只读伴随服务'));
-      const io = this.nativeStatus.io;
-      const bitsStr = (io.outputBits || 0).toString(2).padStart(5, '0');
-      const opsGrid = el('div', 'fh-policy-grid');
-      const ioCard = el('div', 'fh-policy-card is-static');
-      ioCard.append(
-        el('span', 'fh-policy-lbl', `5 态输出通道 (${io.adapter})`),
-        el('strong', 'fh-policy-val', `DO5..DO1 = ${bitsStr} · ${io.lastCategory || 'IDLE'} (#${io.pulseCount})`),
-      );
-      opsGrid.append(ioCard);
-
-      const jogBtn = el('button', 'fh-policy-card');
-      jogBtn.type = 'button';
-      jogBtn.append(
-        el('span', 'fh-policy-lbl', '维护态 IO 点动自检'),
-        el('strong', 'fh-policy-val', this.machineState === 'MAINTENANCE' ? '点动 DO1+DO2 测试脉冲' : '需切换 MAINTENANCE 态'),
-      );
-      jogBtn.onclick = async () => {
-        try {
-          const status = await nativeFactoryBridge.manualIoJog(0b00011);
-          this._applyNativeStatus(status);
+        const toMsaBtn = el('button', 'fh-fault-act-btn', '执行 MSA 验机');
+        toMsaBtn.type = 'button';
+        toMsaBtn.onclick = () => {
+          this.manualSubTab = 'verify';
+          this.msaReport = runMsaStudy(this.bundle, this.bundle.goldenSamples || this.replayPool, {
+            cycles: this.msaCycles,
+            mode: this.msaMode,
+            config: this.committedConfig,
+          });
+          this.msaPage = 0;
           this.renderManual();
-          this._toast('维护态 IO 点动脉冲已发出 (0b00011)', 'ok');
-        } catch (err) {
-          this._toast(String(err?.message || err), 'error');
-        }
-      };
-      opsGrid.append(jogBtn);
+        };
 
-      const wvOn = Boolean(this.nativeStatus.webvisuRunning);
-      const wvBtn = el('button', `fh-policy-card${wvOn ? ' is-on' : ''}`);
-      wvBtn.type = 'button';
-      wvBtn.append(
-        el('span', 'fh-policy-lbl', 'WebVisu 局域网只读监控 (CODESYS 思路)'),
-        el('strong', 'fh-policy-val', wvOn ? `● 运行中 ${this.nativeStatus.webvisuUrl}` : '点击启动只读 HTTP 监控'),
-      );
-      wvBtn.onclick = async () => {
-        try {
-          const status = await nativeFactoryBridge.toggleWebVisu(!wvOn);
-          this._applyNativeStatus(status);
-          this.renderManual();
-          this._toast(status.webvisuRunning ? `WebVisu 已启动：${status.webvisuUrl}` : 'WebVisu 已关闭', 'info');
-        } catch (err) {
-          this._toast(String(err?.message || err), 'error');
-        }
-      };
-      opsGrid.append(wvBtn);
-      opsSec.append(opsGrid);
+        const toMonitorBtn = el('button', 'fh-fault-act-btn', '返回主监控');
+        toMonitorBtn.type = 'button';
+        toMonitorBtn.onclick = () => { this.activeTab = 'monitor'; this.render(); };
 
-      const audits = this.nativeStatus.recentAudit || [];
-      if (audits.length) {
-        const audBox = el('div', 'fh-audit-list');
-        audBox.append(el('div', 'fh-muted', `落盘字段级改参审计（${this.nativeStatus.stationRoot}/Audit · 最近 ${Math.min(6, audits.length)} 条）：`));
-        for (const rec of audits.slice(0, 6)) {
-          const diffStr = (rec.changedFields || []).slice(0, 4).map(f => `${f.name}: ${f.oldValue || '∅'} → ${f.newValue}`).join('；') || '无字段变更';
-          audBox.append(el('div', 'fh-msa-part-line', `[${rec.timestamp.slice(0, 19).replace('T', ' ')}] ${rec.actorDisplayName} · ${rec.action} · ${diffStr}`));
-        }
-        opsSec.append(audBox);
+        actBar.append(toSetupBtn, toMsaBtn, toMonitorBtn);
+        rightPane.append(actBar);
+      } else {
+        rightPane.append(el('div', 'fh-status-line', '当前筛选条件下无告警项'));
       }
-      wrap.append(opsSec);
-    }
 
-    // 3. Standardized Q/V/H/S Alarm Troubleshooting Catalog
-    const almSec = el('section', 'fh-doc-sec');
-    almSec.append(el('h3', '', `告警与故障码排障活手册 (${this.bundle.contracts.alarmCatalog.length} 条)`));
-    const almGrid = el('div', 'fh-alarm-grid');
-    for (const alm of this.bundle.contracts.alarmCatalog) {
-      const card = el('article', `fh-alarm-card is-${(alm.severity || 'WARN').toLowerCase()}${this.focusedAlarmCode === alm.code ? ' is-focused' : ''}`);
-      card.append(
-        el('div', 'fh-alarm-head', `[${alm.code}] ${alm.title} · PLC:${alm.plcBit}${alm.stopLine ? ' · 停线' : ''}`),
-        el('p', 'fh-alarm-desc', alm.description),
-        el('div', 'fh-alarm-sub', `可能原因：${(alm.probableCauses || []).join('；')}`),
-        el('div', 'fh-alarm-steps', `排查步骤：${(alm.operatorSteps || []).map((s, i) => `${i + 1}) ${s}`).join('  ')}`),
-      );
-      almGrid.append(card);
+      split.append(leftRail, rightPane);
+      wrap.append(split);
     }
-    almSec.append(almGrid);
-    wrap.append(almSec);
-
-    // 4. Embedded Ontology Living Manual
-    const ontSec = el('section', 'fh-doc-sec');
-    ontSec.append(
-      el('h3', '', '随包本体规格说明（离线可读）'),
-      el('p', 'fh-goal-prose', this.bundle.docs?.goal || '—'),
-    );
-    const conds = this.bundle.docs?.ontologySummary?.conditions || [];
-    if (conds.length) ontSec.append(el('div', 'fh-alarm-sub', `适用条件：${conds.map(c => c.name).join(' · ')}`));
-    const nuis = this.bundle.docs?.ontologySummary?.nuisanceFactors || [];
-    if (nuis.length) ontSec.append(el('div', 'fh-alarm-sub', `已知非缺陷干扰因子：${nuis.map(n => n.name).join(' · ')}`));
-    wrap.append(ontSec);
 
     this.paneManual.append(wrap);
   }
@@ -3204,9 +4806,434 @@ export class FactoryRuntimeHmi {
     this._toast(`已导出 ${filename}`, 'ok');
   }
 
+  _renderHardwareManualView(wrap) {
+    const shell = el('div', 'fh-hw-shell');
+    if (!this.machine?.hasHardware()) {
+      const empty = el('section', 'fh-hw-empty-card');
+      empty.append(
+        el('h3', '', '当前为纯视觉从站模式（未声明气缸 / 电缸 / PLC 点位）'),
+        el('p', 'fh-muted', '导入 PLC 点表（CSV / JSON）后，系统将按标准工业模板自动装配顶栏状态灯、主监控初始化按键及本页的气缸、电缸、相机与光源手动联调台。'),
+      );
+      const actRow = el('div', 'fh-hw-empty-actions');
+      const importBtn = el('button', 'fh-gate-exp-btn is-primary fh-hw-import-btn', '导入 PLC 点表 (CSV / JSON)');
+      importBtn.type = 'button';
+      importBtn.onclick = () => this.machineSpecInput?.click();
+
+      const demoBtn = el('button', 'fh-gate-exp-btn fh-hw-demo-btn', '载入示例一体机配置（演示联调）');
+      demoBtn.type = 'button';
+      demoBtn.onclick = () => this._applyMachineSpec(
+        createDemoIntegratedStationSpec(this.bundle?.manifest?.name || '视觉检测一体机'),
+        '已载入示例一体机硬件配置（1 相机 · 2 光源 · 4 气缸 · 2 电缸）',
+      );
+
+      const tplBtn = el('button', 'fh-gate-exp-btn', '下载标准点表 CSV 模板');
+      tplBtn.type = 'button';
+      tplBtn.onclick = () => {
+        const csv = [
+          '类型,ID,名称,控制地址1,控制地址2,反馈地址1,反馈地址2,扩展配置',
+          'PLC,plc_main,主控PLC,modbus_tcp,192.168.1.10:502,M100,X10,estopFb=X00;doorOpenFb=X01',
+          '相机,cam_top,顶视主相机,MV-CS050-10GM,GigE,192.168.1.101,hardware,6500',
+          '光源,light_ring,环形光源,CH1,COM3,185,strobe,',
+          '气缸,cyl_clamp,定位夹紧气缸,Y12,Y13,X22,X23,',
+          '电磁阀,cyl_reject,NG吹气电磁阀,Y16,,X26,,',
+          '电缸,axis_x,X轴载台电缸,M201,D200,D210,M211,range=0..260;unit=mm;上料位:0;拍照位:125.5;下料位:240',
+        ].join('\n');
+        const url = URL.createObjectURL(new Blob([csv], {type: 'text/csv;charset=utf-8'}));
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = 'agentcv-plc-point-table-template.csv';
+        a.click();
+        setTimeout(() => URL.revokeObjectURL(url), 60000);
+        this._toast('已下载标准 PLC 点表 CSV 模板', 'ok');
+      };
+      actRow.append(importBtn, demoBtn, tplBtn);
+      empty.append(actRow);
+      shell.append(empty);
+      wrap.append(shell);
+      return;
+    }
+
+    const spec = this.machine.spec;
+    const safety = this.machine.safetySummary(this.machineState);
+
+    // 1. Top Safety Status + Category Switcher + Import / Sim Strip
+    const topBar = el('div', 'fh-spc-header-bar fh-hw-topbar');
+    const leftGroup = el('div', 'fh-spc-head-left');
+    leftGroup.append(
+      el('span', `fh-spc-alert-tag is-${safety.manualAllowed ? 'ok' : 'ng'}`, safety.manualAllowed ? '可手动联调' : '手动已锁定'),
+      el('span', 'fh-hw-safety-msg', safety.manualAllowed
+        ? `PLC ${spec.plc.protocol.toUpperCase()} (${spec.plc.host}:${spec.plc.port}) · 按钮颜色严格由 PLC 反馈驱动`
+        : safety.manualBlockers.join(' · ')),
+    );
+
+    const rightGroup = el('div', 'fh-spc-head-controls');
+    const catSeg = el('div', 'fh-spc-seg-group');
+    for (const [cid, clbl] of [
+      ['cylinders', `气缸 / 电磁阀 (${spec.cylinders.length})`],
+      ['axes', `电缸 / 伺服轴 (${spec.axes.length})`],
+      ['vision', `相机与光源 (${spec.cameras.length + spec.lights.length})`],
+    ]) {
+      const b = el('button', 'fh-spc-seg-btn', clbl);
+      b.type = 'button';
+      b.dataset.hwTab = cid;
+      b.setAttribute('aria-pressed', String(this.hardwareSubTab === cid));
+      b.onclick = () => { this.hardwareSubTab = cid; this.renderManual(); };
+      catSeg.append(b);
+    }
+
+    const simBtn = el('button', `fh-gate-size-btn${this.hardwareSimOpen ? ' is-on' : ''}`, '联调仿真');
+    simBtn.type = 'button';
+    simBtn.onclick = () => { this.hardwareSimOpen = !this.hardwareSimOpen; this.renderManual(); };
+
+    const reimportBtn = el('button', 'fh-gate-size-btn', '导入点表');
+    reimportBtn.type = 'button';
+    reimportBtn.onclick = () => this.machineSpecInput?.click();
+
+    rightGroup.append(catSeg, simBtn, reimportBtn);
+    topBar.append(leftGroup, rightGroup);
+    shell.append(topBar);
+
+    // Optional compact PLC feedback & safety drill strip (hidden unless toggled)
+    if (this.hardwareSimOpen) {
+      const simStrip = el('div', 'fh-hw-sim-strip');
+      simStrip.append(el('span', 'fh-hw-sim-lbl', 'PLC 反馈仿真（验证互锁与变色）：'));
+      for (const [label, active, fn] of [
+        ['急停触发', this.machine.plc.estop, () => { this.machine.plc.estop = !this.machine.plc.estop; this.render(); }],
+        ['安全门打开', this.machine.plc.doorOpen, () => { this.machine.plc.doorOpen = !this.machine.plc.doorOpen; this.render(); }],
+        ['PLC 断线', !this.machine.plc.connected, () => { this.machine.plc.connected = !this.machine.plc.connected; this.render(); }],
+        ['气缸到位超时', this.machine.plc.simulateCylinderTimeout, () => { this.machine.plc.simulateCylinderTimeout = !this.machine.plc.simulateCylinderTimeout; this.renderManual(); }],
+      ]) {
+        const b = el('button', `fh-hw-sim-chip${active ? ' is-active' : ''}`, label);
+        b.type = 'button';
+        b.onclick = fn;
+        simStrip.append(b);
+      }
+      const clearHwBtn = el('button', 'fh-hw-sim-chip', '清空硬件配置(切回纯视觉)');
+      clearHwBtn.type = 'button';
+      clearHwBtn.onclick = () => {
+        this.hardwareSimOpen = false;
+        this._applyMachineSpec(null, '已切回纯视觉从站模式');
+      };
+      simStrip.append(clearHwBtn);
+      shell.append(simStrip);
+    }
+
+    // 2. Main Category Body (Zero Scroll, Fixed Viewport)
+    if (this.hardwareSubTab === 'cylinders') {
+      if (!spec.cylinders.length) {
+        shell.append(el('div', 'fh-ngwall-empty', '未配置气缸或电磁阀'));
+      } else {
+        const pageSize = 4;
+        const totalPages = Math.max(1, Math.ceil(spec.cylinders.length / pageSize));
+        if (this.hardwareCylPage >= totalPages) this.hardwareCylPage = totalPages - 1;
+        const slice = spec.cylinders.slice(this.hardwareCylPage * pageSize, (this.hardwareCylPage + 1) * pageSize);
+
+        const grid = el('div', 'fh-hw-cyl-grid');
+        for (const cyl of slice) {
+          const st = this.machine.cylinders.get(cyl.id);
+          const meta = this.machine.cylinderStatus(cyl.id);
+          const il = this.machine.checkInterlock(cyl.interlockRule);
+          const card = el('article', `fh-hw-cyl-card is-${meta.tone}`);
+          card.dataset.cylId = cyl.id;
+
+          const cHead = el('div', 'fh-hw-card-head');
+          const nameWrap = el('div', 'fh-panel-title-wrap');
+          const addrStr = [
+            cyl.cmdExtend ? `控制:${cyl.cmdExtend}${cyl.cmdRetract ? '/' + cyl.cmdRetract : ''}` : '',
+            cyl.fbExtended ? `反馈:${cyl.fbExtended}${cyl.fbRetracted ? '/' + cyl.fbRetracted : ''}` : '',
+          ].filter(Boolean).join(' · ');
+          nameWrap.append(
+            el('strong', 'fh-hw-card-title', cyl.name),
+            el('span', 'fh-hw-card-addr', `${cyl.type === 'single_acting' ? '单控电磁阀' : '双控气缸'}${addrStr ? ` · ${addrStr}` : ''}`),
+          );
+          cHead.append(nameWrap, el('span', `fh-hw-status-pill is-${meta.tone}`, meta.label));
+          card.append(cHead);
+
+          const fbStrip = el('div', 'fh-hw-fb-strip');
+          fbStrip.append(
+            el('span', `fh-hw-led-tag${st?.fbExtended ? ' is-on' : ''}`, `${cyl.extendLabel}磁簧: ${st?.fbExtended ? 'ON' : 'OFF'}`),
+            ...(cyl.type === 'double_acting'
+              ? [el('span', `fh-hw-led-tag${st?.fbRetracted ? ' is-on' : ''}`, `${cyl.retractLabel}磁簧: ${st?.fbRetracted ? 'ON' : 'OFF'}`)]
+              : []),
+          );
+          card.append(fbStrip);
+
+          if (!il.ok) {
+            card.append(el('div', 'fh-hw-interlock-warn', `⛔ 互锁阻塞：${il.reason}`));
+          }
+
+          const btnRow = el('div', 'fh-hw-cyl-btns');
+          const extBtn = el(
+            'button',
+            `fh-hw-act-btn${st?.fbExtended ? ' is-fb-on' : st?.moving === 'extending' ? ' is-moving' : ''}`,
+            cyl.extendLabel,
+          );
+          extBtn.type = 'button';
+          extBtn.dataset.action = 'extend';
+          extBtn.disabled = !safety.manualAllowed || !il.ok;
+          extBtn.onclick = () => {
+            const res = this.machine.commandCylinder(cyl.id, 'extend', this.machineState);
+            if (!res.ok) this._toast(res.reason, 'error');
+          };
+
+          const retBtn = el(
+            'button',
+            `fh-hw-act-btn${st?.fbRetracted ? ' is-fb-idle-on' : st?.moving === 'retracting' ? ' is-moving' : ''}`,
+            cyl.retractLabel,
+          );
+          retBtn.type = 'button';
+          retBtn.dataset.action = 'retract';
+          retBtn.disabled = !safety.manualAllowed;
+          retBtn.onclick = () => {
+            const res = this.machine.commandCylinder(cyl.id, 'retract', this.machineState);
+            if (!res.ok) this._toast(res.reason, 'error');
+          };
+
+          btnRow.append(extBtn, retBtn);
+          card.append(btnRow);
+          grid.append(card);
+        }
+        shell.append(grid);
+        if (totalPages > 1) {
+          shell.append(this._buildTouchPager(this.hardwareCylPage, totalPages, p => { this.hardwareCylPage = p; this.renderManual(); }, {totalItems: spec.cylinders.length}));
+        }
+      }
+    } else if (this.hardwareSubTab === 'axes') {
+      if (!spec.axes.length) {
+        shell.append(el('div', 'fh-ngwall-empty', '未配置电缸或伺服轴'));
+      } else {
+        if (!this.hardwareAxisId || !spec.axes.some(a => a.id === this.hardwareAxisId)) {
+          this.hardwareAxisId = spec.axes[0].id;
+        }
+        const activeAxis = spec.axes.find(a => a.id === this.hardwareAxisId) || spec.axes[0];
+        const ast = this.machine.axes.get(activeAxis.id);
+        const il = this.machine.checkInterlock(activeAxis.interlockRule);
+
+        const split = el('div', 'fh-hw-axis-split');
+
+        const rail = el('aside', 'fh-spc-rail');
+        rail.append(el('div', 'fh-fault-rail-title', `电缸 / 轴目录 (${spec.axes.length})`));
+        const list = el('div', 'fh-spc-dir-list');
+        for (const a of spec.axes) {
+          const s = this.machine.axes.get(a.id);
+          const isSel = a.id === activeAxis.id;
+          const tone = s?.fault ? 'ng' : s?.moving ? 'warn' : s?.homed ? 'ok' : 'monitor';
+          const item = el('button', `fh-spc-dir-item is-${tone}${isSel ? ' is-selected' : ''}`);
+          item.type = 'button';
+          item.dataset.axisId = a.id;
+          const top = el('div', 'fh-spc-dir-top');
+          top.append(
+            el('strong', 'fh-spc-dir-title', a.name),
+            el('span', `fh-spc-grade-tag is-${tone}`, s?.moving ? '运行中' : s?.homed ? '已回零' : '未回零'),
+          );
+          item.append(top, el('div', 'fh-spc-dir-sub', `${(s?.position ?? 0).toFixed(2)} ${a.unit}  ·  ${s?.enabled ? '已使能' : '断使能'}`));
+          item.onclick = () => { this.hardwareAxisId = a.id; this.renderManual(); };
+          list.append(item);
+        }
+        rail.append(list);
+
+        const panel = el('section', 'fh-hw-axis-panel');
+        const posBanner = el('div', 'fh-hw-pos-banner');
+        const posLeft = el('div', 'fh-panel-title-wrap');
+        posLeft.append(
+          el('h3', 'fh-spc-head-title', `${activeAxis.name}（软限位 ${activeAxis.minPos} ~ ${activeAxis.maxPos} ${activeAxis.unit}）`),
+          el('span', 'fh-hw-card-addr', `反馈位置:${activeAxis.fbPos || '—'} · 目标:${activeAxis.cmdMoveTarget || '—'} · 回零:${activeAxis.cmdHome || '—'}`),
+        );
+        const posVal = el('div', `fh-hw-pos-readout${ast?.moving ? ' is-moving' : ''}`, `${(ast?.position ?? 0).toFixed(2)} ${activeAxis.unit}`);
+        posBanner.append(posLeft, posVal);
+        panel.append(posBanner);
+
+        const ledRow = el('div', 'fh-hw-fb-strip');
+        for (const [lbl, on, tone] of [
+          ['负限位 L-', ast?.limitNeg, 'warn'],
+          ['原点 ORG', ast?.homed, 'ok'],
+          ['正限位 L+', ast?.limitPos, 'warn'],
+          ['伺服使能 SVON', ast?.enabled, 'ok'],
+          ['运行中 BUSY', ast?.moving, 'warn'],
+        ]) {
+          ledRow.append(el('span', `fh-hw-led-tag${on ? ` is-on is-${tone}` : ''}`, `${lbl}: ${on ? 'ON' : 'OFF'}`));
+        }
+        panel.append(ledRow);
+
+        if (!il.ok) {
+          panel.append(el('div', 'fh-hw-interlock-warn', `⛔ 互锁阻塞：${il.reason}`));
+        }
+
+        const axisBody = el('div', 'fh-hw-axis-body');
+
+        const jogBox = el('div', 'fh-spc-side-box');
+        jogBox.append(el('div', 'fh-spc-box-title', '单轴使能与点动'));
+        const svRow = el('div', 'fh-hw-cyl-btns');
+        const enBtn = el('button', `fh-hw-act-btn${ast?.enabled ? ' is-fb-on' : ''}`, ast?.enabled ? '伺服使能 ON' : '伺服使能 OFF');
+        enBtn.type = 'button';
+        enBtn.disabled = !safety.manualAllowed;
+        enBtn.onclick = () => this.machine.commandAxisEnable(activeAxis.id, !ast.enabled, this.machineState);
+
+        const homeBtn = el('button', `fh-hw-act-btn${ast?.homed ? ' is-fb-on' : ''}`, '回原点 HOME');
+        homeBtn.type = 'button';
+        homeBtn.disabled = !safety.manualAllowed || !ast?.enabled || !il.ok;
+        homeBtn.onclick = () => {
+          const r = this.machine.commandAxisHome(activeAxis.id, this.machineState);
+          if (!r.ok) this._toast(r.reason, 'error');
+        };
+        svRow.append(enBtn, homeBtn);
+        jogBox.append(svRow);
+
+        const stepRow = el('div', 'fh-hw-step-row');
+        stepRow.append(el('span', 'fh-hw-sim-lbl', `点动步进 (${activeAxis.unit})：`));
+        const stepSeg = el('div', 'fh-spc-seg-group');
+        for (const sv of [0.1, 1, 10]) {
+          const sb = el('button', 'fh-spc-seg-btn', String(sv));
+          sb.type = 'button';
+          sb.setAttribute('aria-pressed', String(ast?.step === sv));
+          sb.onclick = () => { ast.step = sv; this.renderManual(); };
+          stepSeg.append(sb);
+        }
+        stepRow.append(stepSeg);
+        jogBox.append(stepRow);
+
+        const jogBtns = el('div', 'fh-hw-cyl-btns');
+        const jNeg = el('button', 'fh-hw-act-btn', `‹ JOG −${ast?.step || 1}`);
+        const jPos = el('button', 'fh-hw-act-btn', `JOG +${ast?.step || 1} ›`);
+        jNeg.type = jPos.type = 'button';
+        jNeg.disabled = jPos.disabled = !safety.manualAllowed || !ast?.enabled || !il.ok;
+        jNeg.onclick = () => {
+          const r = this.machine.commandAxisMove(activeAxis.id, ast.position - (ast.step || 1), this.machineState);
+          if (!r.ok) this._toast(r.reason, 'error');
+        };
+        jPos.onclick = () => {
+          const r = this.machine.commandAxisMove(activeAxis.id, ast.position + (ast.step || 1), this.machineState);
+          if (!r.ok) this._toast(r.reason, 'error');
+        };
+        jogBtns.append(jNeg, jPos);
+        jogBox.append(jogBtns);
+
+        const posBox = el('div', 'fh-spc-side-box');
+        posBox.append(el('div', 'fh-spc-box-title', '预设工艺工位（一键定位）'));
+        const posList = el('div', 'fh-spc-pol-list');
+        if (!activeAxis.positions.length) {
+          posList.append(el('div', 'fh-status-line', '未配置预设工位'));
+        } else {
+          for (const pos of activeAxis.positions) {
+            const atPos = Math.abs((ast?.position ?? -999) - pos.value) < 0.05 && !ast?.moving;
+            const row = el('button', `fh-hw-pos-row${atPos ? ' is-at-pos' : ''}`);
+            row.type = 'button';
+            row.dataset.posId = pos.id;
+            row.disabled = !safety.manualAllowed || !ast?.enabled || !il.ok;
+            row.append(
+              el('strong', 'fh-hw-pos-name', pos.name),
+              el('span', 'fh-hw-pos-val', `${pos.value.toFixed(2)} ${activeAxis.unit}`),
+              el('span', `fh-hw-pos-go${atPos ? ' is-at-pos' : ''}`, atPos ? '✓ 到位' : '前往 ›'),
+            );
+            row.onclick = () => {
+              const r = this.machine.commandAxisMove(activeAxis.id, pos.value, this.machineState);
+              if (!r.ok) this._toast(r.reason, 'error');
+            };
+            posList.append(row);
+          }
+        }
+        posBox.append(posList);
+
+        axisBody.append(jogBox, posBox);
+        panel.append(axisBody);
+        split.append(rail, panel);
+        shell.append(split);
+      }
+    } else {
+      const visSplit = el('div', 'fh-hw-vision-split');
+
+      const camPanel = el('section', 'fh-spc-side-box fh-hw-vis-col');
+      camPanel.append(el('div', 'fh-spc-box-title', `工业相机连接 (${spec.cameras.length})`));
+      if (!spec.cameras.length) {
+        camPanel.append(el('div', 'fh-status-line', '未配置相机'));
+      } else {
+        for (const cam of spec.cameras) {
+          const cs = this.machine.cameras.get(cam.id);
+          const card = el('div', 'fh-hw-vis-card');
+          const top = el('div', 'fh-hw-card-head');
+          const info = el('div', 'fh-panel-title-wrap');
+          info.append(
+            el('strong', 'fh-hw-card-title', cam.name),
+            el('span', 'fh-hw-card-addr', `${cam.model} · ${cam.interface} · ${cam.address} · ${cam.triggerMode === 'hardware' ? '硬触发' : '软触发'}`),
+          );
+          top.append(info, el('span', `fh-hw-status-pill is-${cs?.connected ? 'active' : 'fault'}`, cs?.connected ? '在线' : '已断开'));
+          const acts = el('div', 'fh-hw-vis-acts');
+          const expBtn = el('button', 'fh-gate-size-btn', `曝光 ${cs?.exposureUs || cam.exposureUs} μs`);
+          expBtn.type = 'button';
+          expBtn.disabled = !safety.manualAllowed;
+          expBtn.onclick = () => this.keypad.open({
+            mode: 'number', allowNegative: false, allowDecimal: false,
+            title: `${cam.name} · 曝光时间`,
+            value: cs.exposureUs, min: 50, max: 200000, unit: 'μs',
+            presets: [{label: '3000 μs', value: 3000}, {label: '6500 μs', value: 6500}, {label: '12000 μs', value: 12000}],
+            onCommit: v => { cs.exposureUs = Math.round(v); this.renderManual(); },
+          });
+          const toggleConn = el('button', 'fh-gate-size-btn', cs?.connected ? '断开测试' : '重新连接');
+          toggleConn.type = 'button';
+          toggleConn.onclick = () => { cs.connected = !cs.connected; this.render(); };
+          const snapBtn = el('button', 'fh-gate-exp-btn is-primary', '软触发测试');
+          snapBtn.type = 'button';
+          snapBtn.disabled = !cs?.connected;
+          snapBtn.onclick = () => { cs.lastTriggerAt = new Date().toLocaleTimeString(); this._toast(`${cam.name} 软触发取图成功`, 'ok'); this.renderManual(); };
+          acts.append(expBtn, toggleConn, snapBtn);
+          card.append(top, acts);
+          camPanel.append(card);
+        }
+      }
+
+      const lightPanel = el('section', 'fh-spc-side-box fh-hw-vis-col');
+      lightPanel.append(el('div', 'fh-spc-box-title', `光源控制器通道 (${spec.lights.length})`));
+      if (!spec.lights.length) {
+        lightPanel.append(el('div', 'fh-status-line', '未配置光源通道'));
+      } else {
+        for (const lt of spec.lights) {
+          const ls = this.machine.lights.get(lt.id);
+          const card = el('div', 'fh-hw-vis-card');
+          const top = el('div', 'fh-hw-card-head');
+          const info = el('div', 'fh-panel-title-wrap');
+          info.append(
+            el('strong', 'fh-hw-card-title', `${lt.name} (${lt.channel})`),
+            el('span', 'fh-hw-card-addr', `${lt.controller} · ${lt.mode === 'strobe' ? '频闪触发' : '常亮模式'}`),
+          );
+          const onBtn = el('button', `fh-hw-status-pill fh-hw-pill-btn is-${ls?.enabled ? 'active' : 'idle'}`, ls?.enabled ? '已点亮 ON' : '已关闭 OFF');
+          onBtn.type = 'button';
+          onBtn.disabled = !safety.manualAllowed;
+          onBtn.onclick = () => { ls.enabled = !ls.enabled; this.renderManual(); };
+          top.append(info, onBtn);
+
+          const dimRow = el('div', 'fh-hw-light-row');
+          const minus = el('button', 'fh-gate-size-btn', '−10');
+          const valBtn = el('button', 'fh-hw-light-val', `亮度 ${ls?.brightness ?? 0} / 255`);
+          const plus = el('button', 'fh-gate-size-btn', '+10');
+          minus.type = valBtn.type = plus.type = 'button';
+          minus.disabled = valBtn.disabled = plus.disabled = !safety.manualAllowed;
+          minus.onclick = () => { ls.brightness = Math.max(0, ls.brightness - 10); this.renderManual(); };
+          plus.onclick = () => { ls.brightness = Math.min(255, ls.brightness + 10); this.renderManual(); };
+          valBtn.onclick = () => this.keypad.open({
+            mode: 'number', allowNegative: false, allowDecimal: false,
+            title: `${lt.name} · 亮度值`,
+            value: ls.brightness, min: 0, max: 255, unit: '',
+            presets: [{label: '100', value: 100}, {label: '180', value: 180}, {label: '255 满亮', value: 255}],
+            onCommit: v => { ls.brightness = Math.max(0, Math.min(255, Math.round(v))); this.renderManual(); },
+          });
+          dimRow.append(minus, valBtn, plus);
+          card.append(top, dimRow);
+          lightPanel.append(card);
+        }
+      }
+
+      visSplit.append(camPanel, lightPanel);
+      shell.append(visSplit);
+    }
+
+    wrap.append(shell);
+  }
+
   destroy() {
+    clearInterval(this.authTimer);
     clearInterval(this.autoTimer);
     this._cancelPendingPreview();
+    this.machine?.destroy();
     this.canvasMonitor.destroy();
     this.canvasSetup.destroy();
   }

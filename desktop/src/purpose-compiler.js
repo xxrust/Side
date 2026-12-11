@@ -334,7 +334,39 @@ export function compileScheme(scheme, options = {}) {
     else { indegree.set(edge.to,indegree.get(edge.to)+1); children.get(edge.from).push(edge.to); }
   }
   const edgeKeys=new Set();
-  for(const [i,edge] of (operatorGraph?.edges||[]).entries()){const key=`${edge?.from}->${edge?.to}`;if(edgeKeys.has(key))add('DUPLICATE_DEPENDENCY_EDGE',`operatorGraph.edges[${i}]`,'同一依赖边不可重复宣告。');edgeKeys.add(key);}
+  const declaredEdges=operatorGraph?.edges||[];
+  for(const [i,edge] of declaredEdges.entries()){const key=`${edge?.from}->${edge?.to}`;if(edgeKeys.has(key))add('DUPLICATE_DEPENDENCY_EDGE',`operatorGraph.edges[${i}]`,'同一依赖边不可重复宣告。');edgeKeys.add(key);}
+  const nodeById=new Map(nodes.map(n=>[n.id,n]));
+  const edgeBacked=edge=>{
+    const target=nodeById.get(edge?.to),source=nodeById.get(edge?.from);
+    if(!target||!source)return true;
+    if(target.parentId===edge.from||source.parentId===edge.to)return true;
+    if(target.when?.nodeId===edge.from)return true;
+    if(Array.isArray(target.prerequisites?.anyOf)&&target.prerequisites.anyOf.includes(edge.from))return true;
+    const ins=target.inputs&&typeof target.inputs==='object'&&!Array.isArray(target.inputs)?Object.values(target.inputs):[];
+    return ins.some(inp=>inp&&typeof inp==='object'&&inp.nodeId===edge.from);
+  };
+  const altPathExists=(fromId,toId,skipIdx)=>{
+    const seen=new Set([fromId]),q=[fromId];
+    while(q.length){
+      const cur=q.shift();
+      for(const [j,ed] of declaredEdges.entries()){
+        if(j===skipIdx||ed?.from!==cur||!ids.has(ed.to))continue;
+        if(ed.to===toId)return true;
+        if(!seen.has(ed.to)){seen.add(ed.to);q.push(ed.to);}
+      }
+    }
+    return false;
+  };
+  for(const [i,edge] of declaredEdges.entries()){
+    if(!edge||!ids.has(edge.from)||!ids.has(edge.to)||edge.from===edge.to)continue;
+    if(edgeBacked(edge))continue;
+    if(altPathExists(edge.from,edge.to,i)){
+      add('REDUNDANT_TRANSITIVE_EDGE',`operatorGraph.edges[${i}]`,`依赖边 ${edge.from} → ${edge.to} 未传递任何 inputs 产物或条件，且已存在间接路径，属于无效冗余边。`);
+    }else{
+      warnings.push(warning('UNBACKED_DEPENDENCY_EDGE',`operatorGraph.edges[${i}]`,`依赖边 ${edge.from} → ${edge.to} 未绑定任何 inputs 产物或条件；若存在真实数据传递请声明 inputs。`));
+    }
+  }
   const queue = [...indegree.keys()].filter(id=>!indegree.get(id)); let visited=0;
   while(queue.length){const id=queue.shift();visited++;for(const child of children.get(id)){indegree.set(child,indegree.get(child)-1);if(!indegree.get(child))queue.push(child);}}
   if(visited!==nodes.length) add('GRAPH_CYCLE','operatorGraph.edges','图必须无环。');

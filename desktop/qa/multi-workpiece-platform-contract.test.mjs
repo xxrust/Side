@@ -705,3 +705,130 @@ test('flowchart updateLiveState patches node/wire colors and RUNNING state in-pl
   assert.equal(decEl.getAttribute('data-flow'), 'warn');
   assert.equal(decEl.classList.contains('is-running'), true);
 });
+
+test('compiler rejects redundant transitive ghost edges, warns on unbacked edges, and flowchart shows semantic data-transfer labels', () => {
+  const mkNode = (id, title, outputs, extra = {}) => ({
+    id,
+    title,
+    code: 'set_result({"pass": True})',
+    expected_outputs: outputs,
+    justification: {
+      tool: {reason: 'real step', expectedEvidence: [{kind: 'artifact', type: outputs[0].type, id: outputs[0].id}]},
+      parameters: [],
+      boundaries: [{condition: 'valid', check: {kind: 'artifact', type: outputs[0].type, id: outputs[0].id}, onFailure: 'UNKNOWN'}],
+    },
+    ...extra,
+  });
+  const baseDiamond = (edges, nodeOverrides = {}) => ({
+    id: 'diamond-edge-lint-qa',
+    title: 'Diamond Edge Lint QA',
+    execution: {
+      unit: 'workpiece',
+      dataContracts: 'required',
+      inputSlots: [{id: 'image', required: true}],
+      timingRequirement: {maxUnitMs: 250, provenance: {type: 'human', status: 'confirmed', ref: 'qa'}},
+    },
+    operatorGraph: {
+      nodes: [
+        mkNode('prep', '共用图像预处理与主工件定位', [
+          {id: 'shared_gray', type: 'image', role: 'intermediate', dataContract: {kind: 'image', coordinates: {frame: {kind: 'input', slot: 'image'}, unit: 'px'}}},
+          {id: 'shared_data', type: 'evidence', role: 'intermediate', dataContract: {kind: 'json'}},
+        ]),
+        mkNode('objects', '歪斜与盖板底座包含分析', [
+          {id: 'geometry_data', type: 'evidence', role: 'result', dataContract: {kind: 'json'}},
+        ], {
+          inputs: {
+            shared_gray: {nodeId: 'prep', artifactId: 'shared_gray', dataContract: {kind: 'image', coordinates: {frame: {kind: 'input', slot: 'image'}, unit: 'px'}}},
+            shared_data: {nodeId: 'prep', artifactId: 'shared_data', dataContract: {kind: 'json'}},
+          },
+          ...(nodeOverrides.objects || {}),
+        }),
+        mkNode('unweld', '动态焊缝环带未焊检测', [
+          {id: 'unweld_overlay', type: 'image', role: 'result', dataContract: {kind: 'image', coordinates: {frame: {kind: 'input', slot: 'image'}, unit: 'px'}}},
+        ], {
+          inputs: {
+            shared_gray: {nodeId: 'prep', artifactId: 'shared_gray', dataContract: {kind: 'image', coordinates: {frame: {kind: 'input', slot: 'image'}, unit: 'px'}}},
+            lid_geometry: {nodeId: 'objects', artifactId: 'geometry_data', dataContract: {kind: 'json'}},
+          },
+          ...(nodeOverrides.unweld || {}),
+        }),
+      ],
+      edges,
+    },
+    metricBindings: [{metric: 'pass', nodeId: 'unweld', path: 'pass'}],
+    classificationSpec: {
+      schema: 'agentcv-classification-spec-1',
+      id: 'diamond-cls',
+      provenance: [{type: 'human', status: 'confirmed', ref: 'qa'}],
+      categories: [
+        {id: 'GOOD', label: '正常', quality: 'good', evidence: [{nodeId: 'unweld', artifactId: 'unweld_overlay', label: '焊缝'}]},
+        {id: 'UNKNOWN', label: '未知', quality: 'undetermined', evidence: [{nodeId: 'unweld', artifactId: 'unweld_overlay', label: '未知'}]},
+      ],
+      metrics: [{id: 'pass', type: 'boolean'}],
+      rules: [{id: 'ok', categoryId: 'GOOD', when: {metric: 'pass', equals: true}, evidence: [{nodeId: 'unweld', artifactId: 'unweld_overlay', label: '合格'}]}],
+      coverage: {policy: 'fallback', fallbackCategoryId: 'UNKNOWN'},
+      missing: {MISSING: 'UNKNOWN', NOT_FOUND: 'UNKNOWN', SKIPPED: 'UNKNOWN'},
+      conflicts: {mode: 'priority', priority: ['ok']},
+      aggregation: {mode: 'priority', priority: ['UNKNOWN', 'GOOD']},
+      fault: {exit: 'FAULT'},
+    },
+  });
+
+  // 1) Legitimate diamond DAG (each edge carries distinct real inputs) -> compiles cleanly with zero edge lint issues
+  const validPlan = compileWorkpiecePlan(baseDiamond([
+    {from: 'prep', to: 'objects'},
+    {from: 'prep', to: 'unweld'},
+    {from: 'objects', to: 'unweld'},
+  ]));
+  assert.equal(validPlan.ok, true, JSON.stringify(validPlan.errors));
+  assert.equal(validPlan.warnings.filter(w => /EDGE/.test(w.code)).length, 0);
+
+  // 2) Redundant transitive ghost edge: prep -> objects -> unweld + unbacked prep -> unweld -> REJECTED!
+  const ghostTransitive = compileWorkpiecePlan(baseDiamond(
+    [
+      {from: 'prep', to: 'objects'},
+      {from: 'prep', to: 'unweld'},
+      {from: 'objects', to: 'unweld'},
+    ],
+    {
+      unweld: {
+        inputs: {
+          lid_geometry: {nodeId: 'objects', artifactId: 'geometry_data', dataContract: {kind: 'json'}},
+        },
+      },
+    },
+  ));
+  assert.equal(ghostTransitive.ok, false);
+  assert.ok(ghostTransitive.errors.some(e => e.code === 'REDUNDANT_TRANSITIVE_EDGE' && e.path === 'operatorGraph.edges.1'));
+
+  // 3) Direct unbacked edge (no alternate path, no inputs/when/prerequisites) -> emits UNBACKED_DEPENDENCY_EDGE warning
+  const unbackedDirect = compileWorkpiecePlan(baseDiamond(
+    [
+      {from: 'prep', to: 'objects'},
+      {from: 'objects', to: 'unweld'},
+    ],
+    {
+      unweld: {inputs: {}},
+    },
+  ));
+  assert.equal(unbackedDirect.ok, true, JSON.stringify(unbackedDirect.errors));
+  assert.ok(unbackedDirect.warnings.some(w => w.code === 'UNBACKED_DEPENDENCY_EDGE' && w.path === 'operatorGraph.edges.1'));
+
+  // 4) Flowchart edge labels reflect real transferred data instead of blanket "共享定位" / "前提"
+  const layout = layoutFlowchart(
+    [
+      {id: 'prep', kind: 'procedure', title: '共用图像预处理与主工件定位'},
+      {id: 'objects', kind: 'procedure', title: '歪斜与盖板底座包含分析'},
+      {id: 'unweld', kind: 'procedure', title: '动态焊缝环带未焊检测'},
+    ],
+    [
+      {from: 'prep', to: 'objects', label: 'shared_data ← shared_data、shared_gray ← shared_gray'},
+      {from: 'prep', to: 'unweld', label: 'shared_gray ← shared_gray'},
+      {from: 'objects', to: 'unweld', label: 'lid_geometry ← geometry_data'},
+    ],
+  );
+  const labelOf = (a, b) => layout.wires.find(w => w.from.node.id === a && w.to.node.id === b)?.label;
+  assert.equal(labelOf('prep', 'objects'), '灰度图·定位');
+  assert.equal(labelOf('prep', 'unweld'), '灰度图');
+  assert.equal(labelOf('objects', 'unweld'), '盖板几何');
+});

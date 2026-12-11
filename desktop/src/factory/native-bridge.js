@@ -21,8 +21,14 @@ export const nativeFactoryBridge = {
   isAvailable: isNativeFactoryHost,
   getStatus: (stationRoot = null) => call('factory_get_status', {stationRoot}),
   setState: state => call('factory_set_state', {state}),
+  initializeAdmin: (username, displayName, password) => call('factory_initialize_admin', {username, displayName, password}),
   login: (username, password) => call('factory_login', {username, password}),
   logout: () => call('factory_logout'),
+  people: () => call('factory_people'),
+  registerRecipeFile: (nativeLidPkg = false) => call('factory_register_recipe_file', {nativeLidPkg}),
+  managePerson: person => call('factory_manage_person', person),
+  submitChange: change => call('factory_submit_change', change),
+  reviewChange: (id, decision, reason) => call('factory_review_change', {id, decision, reason}),
   setUserPin: (username, newPassword) => call('factory_set_user_pin', {username, newPassword}),
   setLot: lotId => call('factory_set_lot', {lotId}),
   setSaveMode: mode => call('factory_set_save_mode', {mode}),
@@ -33,8 +39,8 @@ export const nativeFactoryBridge = {
   manualIoJog: bits => call('factory_manual_io_jog', {bits}),
   commitOverrides: (recipeId, overrides) => call('factory_commit_overrides', {recipeId, overrides}),
   toggleWebVisu: enable => call('factory_toggle_webvisu', {enable}),
-  inspectLidPkgNative: ({imagePath, imageName = null, paramOverrides = null, productionTrigger = false}) =>
-    call('factory_inspect_lid_pkg_native', {imagePath, imageName, paramOverrides, productionTrigger}),
-  pickAndInspectLidPkg: ({paramOverrides = null, productionTrigger = false} = {}) =>
-    call('factory_pick_and_inspect_lid_pkg', {paramOverrides, productionTrigger}),
+  inspectLidPkgNative: ({imagePath, imageName = null, paramOverrides = null, productionTrigger = false, recipeId = null}) =>
+    call('factory_inspect_lid_pkg_native', {imagePath, imageName, paramOverrides, productionTrigger, recipeId}),
+  pickAndInspectLidPkg: ({paramOverrides = null, productionTrigger = false, recipeId = null} = {}) =>
+    call('factory_pick_and_inspect_lid_pkg', {paramOverrides, productionTrigger, recipeId}),
 };

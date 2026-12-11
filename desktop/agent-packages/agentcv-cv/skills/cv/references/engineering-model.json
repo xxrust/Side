@@ -1,9 +1,8 @@
 {
   "schema": "agentcv-engineering-ontology-1",
-  "revision": 11,
+  "revision": 12,
   "status": "implemented-local-project-meaning-evidence-regression-and-release-contracts",
   "source": {
-    "userConsensus": "/Users/liangshiben/13-cv/docs/product-decisions/2026-10-29-core-consensus.json",
     "corrections": [
       "2026-10-29 final categories must be exclusive/exhaustive",
       "2026-10-29 input images require role and source correspondence",
@@ -12,7 +11,8 @@
       "2026-10-30 graph roles, data/control/containment semantics must remain observable without inventing topology",
       "2026-12-07 multiple workpieces in one capture frame are independent WorkpieceInstance entities by default; separate CaptureFrame from WorkpieceInstance, isolate per-instance failures, distinguish tray-grid (fixed SlotDefinition + EMPTY + resultMap) from task-neutral dynamic-multi (e.g. microscope batch defect inspection, loose-part sorting, or robot-guided picking: no fake slots, separate border/overlap/focus instanceCondition from product NG/FAULT, optional InstancePose and conveyor tracking only when guidance is required), and tag layers with explicit instanceId/slot/instanceCondition/pose instead of hardcoded left/middle/right keys",
       "2026-12-08 sample-is-not-population first principle: uploaded example images are only a tiny sample of the real production input distribution; incidental sample facts (exact workpiece count such as 3, left/middle/right layout, fixed pixel coordinates) must never be promoted to known preconditions, hardcoded count gates (lsl=usl=N), or fixed workflow branches; pipelines must generalize to 0, 1, 3, 10, or 20+ independent instances unless the human explicitly confirms a fixed physical tray-grid",
-      "2026-12-08 graph-level ForEach preferred over ad-hoc node-internal loops for multi-workpiece pipelines: use three-stage frame -> per-instance (executionScope='per-instance' + forEach + in-process for_each_instance) -> frame-reduce so single-workpiece operators stay pure/reusable, per-instance crashes are isolated at the runtime boundary without tainting siblings, and the flowchart explicitly renders the ForEach loop scope"
+      "2026-12-08 graph-level ForEach preferred over ad-hoc node-internal loops for multi-workpiece pipelines: use three-stage frame -> per-instance (executionScope='per-instance' + forEach + in-process for_each_instance) -> frame-reduce so single-workpiece operators stay pure/reusable, per-instance crashes are isolated at the runtime boundary without tainting siblings, and the flowchart explicitly renders the ForEach loop scope",
+      "2026-12-10 field-language separation: operator- and field-engineer-facing HMI views must present plain process labels and Chinese status descriptions; raw runId, nodeId, dotted paramPaths, raw filenames, geometry type internals, and raw JSON belong only in collapsed diagnostic details or Studio views"
     ]
   },
   "entities": [
@@ -288,43 +288,11 @@
       "id": "resource-content-identity",
       "rule": "Non-image resources are bound by name, bytes and SHA-256; actual native/Python dispatch verifies the declared original.",
       "enforcedBy": "src/project-resources.js; src-tauri/src/cv_resources.rs; scripts/cv-runtime.py"
-    }
-  ],
-  "failureEvidence": [
-    {
-      "id": "native-footer",
-      "path": "/Users/liangshiben/13-cv/codex-audit-logs/20261029-core-redesign/native-historical-unit.png",
-      "promotion": "local verified work rule; not evidence of industrial accuracy"
     },
     {
-      "id": "triad-history-race",
-      "path": "/Users/liangshiben/13-cv/codex-audit-logs/20261029-core-redesign/integration-review/before-review.json",
-      "promotion": "local verified work rule; not evidence of industrial accuracy"
-    },
-    {
-      "id": "pi-missing-layers",
-      "path": "/Users/liangshiben/13-cv/codex-audit-logs/20261029-core-pi-live-final/completion-review.json",
-      "promotion": "local verified work rule; not evidence of industrial accuracy"
-    },
-    {
-      "id": "pi-incompatible-layers",
-      "path": "/Users/liangshiben/13-cv/codex-audit-logs/20261029-core-pi-followup-selected/completion-review.json",
-      "promotion": "local verified work rule; not evidence of industrial accuracy"
-    },
-    {
-      "id": "layer-contract-roundtrip",
-      "path": "/Users/liangshiben/13-cv/codex-audit-logs/20261029-core-redesign/structured-layer-contract-verification.json",
-      "promotion": "local verified work rule; not evidence of industrial accuracy"
-    },
-    {
-      "id": "real-two-source-example",
-      "path": "/Users/liangshiben/13-cv/codex-audit-logs/20261029-opencv-reference-mapping/receipt.json",
-      "promotion": "local verified work rule; not evidence of industrial accuracy"
-    },
-    {
-      "id": "native-file-backed-evidence",
-      "path": "/Users/liangshiben/13-cv/codex-audit-logs/20261029-core-redesign/native-reference-pixel-audit-verification.json",
-      "promotion": "Verified local engineering correction; does not alter saved historical audits."
+      "id": "field-language-separation",
+      "rule": "Field-facing HMI labels and primary panels use plain process terminology; internal IDs, filenames, param paths, and raw JSON stay in collapsed diagnostic details.",
+      "enforcedBy": "src/factory/bundle-contract.js; src/factory/runtime-hmi.js"
     }
   ],
   "deliveryVerification": {

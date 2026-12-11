@@ -114,6 +114,40 @@ export function compileWorkpiecePlan(scheme){
  for(const [i,n] of nodes.entries())for(const output of Array.isArray(n.expected_outputs)?n.expected_outputs:[]){const prior=producers.get(output.id);if(prior&&prior!==n.id)warnings.push({code:'DUPLICATE_ARTIFACT_PRODUCER',path:`operatorGraph.nodes.${i}.expected_outputs`,message:`产物 ${output.id} 由 ${prior} 与 ${n.id} 重复命名；输入仍以 nodeId+artifactId 绑定，请改成节点内唯一名称。`,hint:'这是相容警告，不会把有明确 nodeId 的合法输入判成无效。',level:'warning'});else producers.set(output.id,n.id);}
  const edgeKeys=new Set();
  for(const [i,e] of edges.entries()){const key=`${e?.from}->${e?.to}`;if(edgeKeys.has(key))add('DUPLICATE_DEPENDENCY_EDGE',`operatorGraph.edges.${i}`,'同一依赖边不可重复宣告；重复边会造成追踪与编排歧义。');edgeKeys.add(key);}
+ // Reverse edge-backing lint: every declared edge A -> B should carry real inputs,
+ // conditional branch (`when`), alternative prerequisite (`prerequisites.anyOf`), or
+ // parent/child grouping. Pure transitive ghost edges (A -> B with zero data/condition
+ // when A -> ... -> B already exists) are rejected outright.
+ const edgeHasBacking=edge=>{
+  const target=byId.get(edge?.to),source=byId.get(edge?.from);
+  if(!target||!source)return true;
+  if(target.parentId===edge.from||source.parentId===edge.to)return true;
+  if(target.when?.nodeId===edge.from)return true;
+  if(Array.isArray(target.prerequisites?.anyOf)&&target.prerequisites.anyOf.includes(edge.from))return true;
+  const ins=target.inputs&&typeof target.inputs==='object'&&!Array.isArray(target.inputs)?Object.values(target.inputs):[];
+  return ins.some(inp=>inp&&typeof inp==='object'&&inp.nodeId===edge.from);
+ };
+ const hasAlternatePath=(fromId,toId,skipIdx)=>{
+  const seen=new Set([fromId]),q=[fromId];
+  while(q.length){
+   const cur=q.shift();
+   for(const [j,ed] of edges.entries()){
+    if(j===skipIdx||ed?.from!==cur||!ids.has(ed.to))continue;
+    if(ed.to===toId)return true;
+    if(!seen.has(ed.to)){seen.add(ed.to);q.push(ed.to);}
+   }
+  }
+  return false;
+ };
+ for(const [i,e] of edges.entries()){
+  if(!e||!ids.has(e.from)||!ids.has(e.to)||e.from===e.to)continue;
+  if(edgeHasBacking(e))continue;
+  if(hasAlternatePath(e.from,e.to,i)){
+   add('REDUNDANT_TRANSITIVE_EDGE',`operatorGraph.edges.${i}`,`依赖边 ${e.from} → ${e.to} 未传递任何 inputs 产物或条件，且两节点已存在其他间接路径，属于无效冗余边，请删除或补齐真实 inputs 绑定。`);
+  }else{
+   warnings.push({code:'UNBACKED_DEPENDENCY_EDGE',path:`operatorGraph.edges.${i}`,message:`依赖边 ${e.from} → ${e.to} 未绑定任何 inputs 产物或 when 条件；若存在真实数据传递请声明 inputs，否则删除空依赖边。`,hint:'每条依赖边应由真实的 inputs 产物绑定或 when/prerequisites 条件支撑，避免流程图出现无意义的「前提」连线。',level:'warning'});
+  }
+ }
  const contracts=compileDataContracts(scheme);errors.push(...contracts.errors);questions.push(...contracts.errors.map(e=>({id:`${e.code}:${e.path}`,code:e.code,path:e.path,question:e.message})));
  const visited=new Set(),order=[];while(order.length<nodes.length&&!errors.some(e=>e.code==='EDGE_INVALID')){const node=nodes.find(n=>!visited.has(n.id)&&edges.filter(e=>e.to===n.id).every(e=>visited.has(e.from)));if(!node){add('GRAPH_CYCLE','operatorGraph','完整方案含循环，无法编排执行。');break;}visited.add(node.id);order.push(node.id);}
  const metrics=new Set((Array.isArray(scheme.classificationSpec?.metrics)?scheme.classificationSpec.metrics:[]).filter(m=>m&&typeof m==='object').map(m=>m.id));

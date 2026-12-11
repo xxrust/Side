@@ -1,5 +1,8 @@
 import {understandingEntries, understandingState} from '../project-understanding.js';
 import {checkMeasurementEvidence, measurementDefinitionValid, measurementUnit, runMeasurementEvidence} from '../measurement-evidence.js';
+import {nodeDocumentation} from '../node-documentation.js';
+import {normalizeParameterGuide, parameterGuideText} from './parameter-guide-definition.js';
+import {normalizeMachineSpec, lintMachineSpec} from './machine-spec.js';
 
 export const FACTORY_BUNDLE_SCHEMA = 'agentcv-factory-bundle-1';
 export const FACTORY_OVERRIDES_SCHEMA = 'agentcv-factory-overrides-1';
@@ -227,7 +230,7 @@ const KNOWN_PARAM_META = {
     min: v => Math.max(5000, Math.round(v * 0.25)),
     max: v => Math.round(v * 3),
     step: 5000,
-    hint: '低于此像素面积视为未检测到完整工件，直接阻断下游计算（BLOCKED_UPSTREAM）。',
+    hint: '低于此像素面积视为未检测到完整工件，暂停下游检测。',
   },
   glue_edge_gradient: {
     label: '胶点径向边缘梯度阈值',
@@ -344,11 +347,113 @@ function buildTunableParams(nodes, latestRunByNode, ontologyContent) {
  * enriching visual alarms with probable causes straight from project ontology
  * `nuisanceFactors` and `conditions`.
  */
+function shortFieldPhrase(text, maxLen = 22) {
+  const cleaned = String(text || '')
+    .replace(/[（(][^）)]*[）)]/g, '')
+    .replace(/#\d+/g, '')
+    .replace(/\b[a-z][a-z0-9_]{2,}\b/gi, '')
+    .replace(/[「」『』]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!cleaned) return '';
+  return cleaned.length > maxLen ? `${cleaned.slice(0, maxLen - 1)}…` : cleaned;
+}
+
+/**
+ * Detect Studio / algorithm-R&D prose that should not appear raw in shop-floor
+ * `check.description` or `tunable.tuningHint` (canvas mark IDs, local math
+ * domains, code caveats, single-reference-image measurements, or long essays).
+ */
+export function findStudioJargonInDescription(text) {
+  const s = String(text || '').trim();
+  if (!s) return null;
+  if (/画布\s*#\d+|(?<![A-Za-z0-9_])#\d+\b|\bmark_\d+\b/i.test(s)) {
+    return '包含 Studio 画布标注编号';
+  }
+  if (/当前(?:方案)?代码|暂(?:以|输出)\s*px|需统一切换为|不写死|0\.\.N|\b(?:BLOCKED_UPSTREAM|NOT_FOUND|SUCCEEDED|FAILED|ForEach|executionScope)\b/.test(s)) {
+    return '包含研发阶段代码说明或内部状态码';
+  }
+  if (/\b(?:Huber|RANSAC|Otsu|Canny|Sobel|sqrt)\b|[xy]\s*[∈<>≤≥]|\[xmin\s*,\s*xmax\]|\br_eq\s*=/.test(s)) {
+    return '包含算法公式或局部坐标系参数';
+  }
+  if (/参考图.*实测|实测\s*\d+(?:\.\d+)?\s*(?:–|-|~)\s*\d+|约\s*\d+(?:\.\d+)?\s*px|当前暂无公差要求/.test(s)) {
+    return '包含参考图调试读数或研发备注';
+  }
+  if (s.length > 85) {
+    return '说明过长（超过 85 字），不适合现场快速阅读';
+  }
+  return null;
+}
+
+/**
+ * Convert raw Studio ontology/node descriptions into concise, plain shop-floor
+ * specifications for field engineers while keeping original R&D text separable.
+ */
+export function sanitizeFieldDescription(raw, fallback = '') {
+  const src = String(raw || '').replace(/\s+/g, ' ').trim();
+  const fb = String(fallback || '').replace(/\s+/g, ' ').trim();
+  if (!src) return fb;
+  if (!findStudioJargonInDescription(src)) return src;
+  if (fb && !findStudioJargonInDescription(fb)) return fb;
+
+  // Strip fullwidth Studio/R&D parentheticals BEFORE splitting sentences so
+  // nested ASCII `(0.12, 0.88)` or semicolons inside `（...；...）` never leak.
+  const studioParenRe = /画布|#\d+|mark_\d+|局部|[xy]\s*[∈<>≤≥]|px|μm\/px|当前|阈值|Huber|RANSAC|automatic|换算|实测/i;
+  let pre = src.replace(/（[^）]*）/g, m => (studioParenRe.test(m) ? '' : m));
+  // Strip innermost ASCII parentheticals containing R&D/math tokens (2 passes for nesting).
+  for (let i = 0; i < 2; i++) {
+    pre = pre.replace(/\([^()]*\)/g, m => (studioParenRe.test(m) ? '' : m));
+  }
+
+  const sentences = pre
+    .split(/[。；;!\n]+/)
+    .map(part => part.trim())
+    .filter(Boolean);
+
+  const physicalCandidates = sentences.filter(part =>
+    !/^物理单位[：:]/.test(part)
+    && !/参考图|实测\s*\d|当前暂无公差|当前(?:方案)?代码|暂(?:以|输出)\s*px|需统一切换|同时保留/.test(part),
+  );
+
+  const pick = physicalCandidates[0] || sentences[0] || '';
+  const cleaned = pick
+    .replace(/^物理单位[：:].*$/g, '')
+    .replace(/\[xmin\s*,\s*xmax\]/gi, '')
+    .replace(/\b(?:Huber|RANSAC|Otsu|Canny|Sobel)\s*/gi, '')
+    .replace(/\br_eq\s*=\s*sqrt\([^)]*\)/gi, '')
+    .replace(/画布\s*#\d+(?:[、,，]\s*#\d+)*/g, '')
+    .replace(/(?<![A-Za-z0-9_])#\d+\b/g, '')
+    .replace(/\bmark_\d+\b/gi, '')
+    .replace(/\b(?:BLOCKED_UPSTREAM|NOT_FOUND)\b/g, '前置阻断')
+    .replace(/\s+/g, ' ')
+    .replace(/([\u4e00-\u9fff])\s+([\u4e00-\u9fff])/g, '$1$2')
+    .replace(/^[，,、：:\s]+|[，,、：:\s]+$/g, '')
+    .trim();
+
+  if (cleaned) {
+    const capped = cleaned.length > 60 ? `${cleaned.slice(0, 59)}…` : cleaned;
+    const finalized = /[。…]$/.test(capped) ? capped : `${capped}。`;
+    if (!findStudioJargonInDescription(finalized)) return finalized;
+  }
+  return fb;
+}
+
+function fieldDescriptionProps(raw, fallback = '') {
+  const rawText = String(raw || '').replace(/\s+/g, ' ').trim();
+  const description = sanitizeFieldDescription(rawText, fallback);
+  return {
+    description,
+    ...(rawText && rawText !== description ? {studioDescription: rawText} : {}),
+  };
+}
+
 export function buildAlarmCatalog(ontologyContent, nodes = []) {
   const nuisances = arr(ontologyContent?.nuisanceFactors);
-  const conditions = arr(ontologyContent?.conditions);
-  const nuisanceCauses = nuisances.slice(0, 4).map(n => `${n.name}：${n.description}`);
-  const conditionChecks = conditions.slice(0, 3).map(c => `核对适用条件「${c.name}」是否偏移`);
+  const shortNuisances = nuisances
+    .map(n => shortFieldPhrase(n?.name, 20))
+    .filter(Boolean)
+    .slice(0, 2);
+  const locatorName = shortFieldPhrase(nodes[0]?.title, 18) || '前置定位';
 
   return [
     {
@@ -357,10 +462,10 @@ export function buildAlarmCatalog(ontologyContent, nodes = []) {
       severity: 'WARN',
       stopLine: false,
       plcBit: 'ALM_YIELD_LOW',
-      title: '滑动窗口良率低于预警线',
-      description: '最近 N 件检测良率低于工艺预警门限（不含执行故障 FAULT）。',
-      probableCauses: ['来料工艺偏移（焊接/点胶/贴片漂移）', '工装治具松动导致批量偏心'],
-      operatorSteps: ['打开「历史回测」查看最近 10 张 NG 原图叠层', '确认是否为同一缺陷项连续超差', '通知工艺员检查上游设备参数'],
+      title: '良率低于预警线',
+      description: '近期检测良率低于工艺预警线（不含设备异常）。',
+      probableCauses: ['来料工艺偏移', '治具松动导致偏位'],
+      operatorSteps: ['在「回测 & SPC」查看近期 NG 原图', '确认是否为同一项连续超差并通知工艺员'],
     },
     {
       code: 'Q-STOP-002',
@@ -368,10 +473,10 @@ export function buildAlarmCatalog(ontologyContent, nodes = []) {
       severity: 'STOP',
       stopLine: true,
       plcBit: 'ALM_CONSECUTIVE_NG',
-      title: '连续同类缺陷 NG 触发停线保护',
-      description: '连续 3 件及以上命中相同缺陷项，已输出停线信号防止批量不良流出。',
-      probableCauses: ['上游设备异常或耗材异常', '现场公差误设过严'],
-      operatorSteps: ['现场复检最近 3 件实物，区分真不良与误剔', '如为真不良，停机调整上游工艺机台', '如为光照/误剔，由工艺员在「模板配置」做历史回测后微调白名单阈值'],
+      title: '连续同类不良停线',
+      description: '连续 3 件及以上命中同类不良，已自动停线防流出。',
+      probableCauses: ['上游机台或耗材异常', '公差设置过严'],
+      operatorSteps: ['复检最近 3 件实物，区分真不良与误剔', '真不良请调整上游机台；误剔请工艺员复核公差'],
     },
     {
       code: 'V-STOP-001',
@@ -379,10 +484,10 @@ export function buildAlarmCatalog(ontologyContent, nodes = []) {
       severity: 'STOP',
       stopLine: true,
       plcBit: 'ALM_INPUT_FORMAT',
-      title: '输入图像尺寸或格式不符契约',
-      description: '相机送入帧的分辨率、通道或位深与配方输入契约不一致，已拒绝计算并走 FAULT 出口。',
-      probableCauses: ['相机 ROI / Binning 配置被误改', '接错相机通道或线缆松动'],
-      operatorSteps: ['在「活手册 & 诊断」核对相机实采分辨率与契约要求', '重新加载机台相机配置文件并执行单次抓拍验证'],
+      title: '相机图像格式不符',
+      description: '实采图像尺寸或格式与当前配方不一致，已停线保护。',
+      probableCauses: ['相机参数被误改', '相机通道或线缆松动'],
+      operatorSteps: ['核对相机分辨率与取图配置', '重新加载相机配置并单拍验证'],
     },
     {
       code: 'V-STOP-003',
@@ -390,13 +495,13 @@ export function buildAlarmCatalog(ontologyContent, nodes = []) {
       severity: 'STOP',
       stopLine: true,
       plcBit: 'ALM_LOCATOR_FAILED',
-      title: '前置视觉定位失败（下游量测已阻断）',
-      description: `前置定位步骤（${nodes[0]?.title || '定位节点'}）未检出预期工件或基准轮廓断裂，所有下游量测已安全置为 BLOCKED_UPSTREAM（未计算），不计入产品 NG。`,
-      probableCauses: nuisanceCauses.length ? nuisanceCauses : ['工件漏放、载盘偏移或遮挡', '光源亮度突变导致边缘断裂'],
+      title: '前置定位失败（下游已暂停）',
+      description: `${locatorName}未找到工件或轮廓断裂，下游项已跳过且不计入不良。`,
+      probableCauses: ['工件漏放、偏位或遮挡', '光源亮度异常或强反光', ...shortNuisances].slice(0, 3),
       operatorSteps: [
-        '检查载盘是否到位、工件数量是否完整',
-        ...(conditionChecks.length ? conditionChecks : ['检查环形/同轴光源是否正常点亮']),
-        '点「黄金集自检」排除软件/环境异常；若光照衰减请由工艺员微调阈值并先做历史回测',
+        '检查载盘是否到位、工件有无漏放或异物遮挡',
+        '检查光源是否正常点亮、表面有无油污反光',
+        '切至「精度验机」执行 MSA 验证；若光照衰减请工艺员微调参数',
       ],
     },
     {
@@ -405,10 +510,10 @@ export function buildAlarmCatalog(ontologyContent, nodes = []) {
       severity: 'WARN',
       stopLine: false,
       plcBit: 'ALM_FEATURE_NOT_FOUND',
-      title: '子特征未检出或模型未收敛（前置定位已通过）',
-      description: '主工件已成功定位，但某子特征或几何模型在搜索区内未获得足够有效支持（如缺胶、暗脊对比不足或无焊缝圆角支持）。',
-      probableCauses: nuisanceCauses.length ? nuisanceCauses : ['目标缺失（缺胶/未焊/漏件）', '局部对比度不足或反光干扰'],
-      operatorSteps: ['点开渲染图查看橙色虚线搜索 ROI 区域', '确认实物是否存在目标缺失或局部污染', '若目标清晰可见但未检出，记录样本导出诊断包回流 Studio'],
+      title: '局部特征未检出',
+      description: '工件已定位，但局部目标缺失或边缘过弱无法量测。',
+      probableCauses: ['目标缺失（缺胶/漏焊/漏件）', '局部对比度偏低或反光', ...shortNuisances].slice(0, 3),
+      operatorSteps: ['在图中确认目标位置是否真实缺失或脏污', '若实物清晰仍未检出，保存样本交工艺员复核'],
     },
     {
       code: 'V-STOP-005',
@@ -416,10 +521,10 @@ export function buildAlarmCatalog(ontologyContent, nodes = []) {
       severity: 'STOP',
       stopLine: true,
       plcBit: 'ALM_COMPUTE_FAULT',
-      title: '算子执行超时或计算异常',
-      description: '单帧推理超过看门狗时限（maxMs）或算子返回 NaN/异常，已强制输出 FAULT 保护信号。',
-      probableCauses: ['工控机 CPU 占满或后台杀毒扫描', '图像数据异常导致算法死循环'],
-      operatorSteps: ['查看「活手册 & 诊断」中的 P99 耗时与系统资源', '导出该帧诊断包并通知视觉研发分析'],
+      title: '检测超时或程序异常',
+      description: '单帧检测超时或运算异常，已安全停线并隔离该件。',
+      probableCauses: ['工控机 CPU 负载过高', '输入图像损坏或异常'],
+      operatorSteps: ['检查工控机后台占用情况', '在「主监控」点击「错误复位」重试；反复出现请通知研发排查'],
     },
     {
       code: 'H-STOP-003',
@@ -427,10 +532,10 @@ export function buildAlarmCatalog(ontologyContent, nodes = []) {
       severity: 'STOP',
       stopLine: true,
       plcBit: 'ALM_RECIPE_MISMATCH',
-      title: 'PLC 配方号与当前加载配方不匹配',
-      description: '触发报文中的 RECIPE_NO 与当前运行配方不一致，已禁止检测并输出 FAULT 防呆。',
-      probableCauses: ['换型后未在视觉端切换对应配方', 'PLC 侧配方号映射错误'],
-      operatorSteps: ['核对产线当前产品型号与视觉顶部配方名', '切换至正确配方并跑一次「黄金集自检」后恢复自动运行'],
+      title: 'PLC 配方号不匹配',
+      description: 'PLC 下发的配方号与当前视觉配方不一致，已禁止放行。',
+      probableCauses: ['换型后未切换视觉配方', 'PLC 配方编号映射错误'],
+      operatorSteps: ['核对当前生产型号与顶部配方名', '在「设置 → 本机配方库」切至正确配方后复位'],
     },
     {
       code: 'H-STOP-004',
@@ -438,10 +543,10 @@ export function buildAlarmCatalog(ontologyContent, nodes = []) {
       severity: 'STOP',
       stopLine: true,
       plcBit: 'ALM_TRIGGER_OVERRUN',
-      title: '触发过载（上一帧未完成收到新触发）',
-      description: 'BUSY 期间收到新触发脉冲，已记丢帧告警防止 PLC 移位寄存器错位。',
-      probableCauses: ['光电传感器抖动产生重触发', '产线节拍快于视觉最大 CT'],
-      operatorSteps: ['检查传感器防抖时间设置', '确认产线节拍与视觉 P99 耗时余量'],
+      title: '触发信号过密（丢帧）',
+      description: '上一件尚未测完收到新触发，已停线防止结果错位。',
+      probableCauses: ['感应器抖动产生误触发', '机台节拍快于视觉耗时'],
+      operatorSteps: ['检查光电感应器防抖延时', '核对机台节拍与单件检测耗时余量'],
     },
     {
       code: 'S-WARN-001',
@@ -449,10 +554,10 @@ export function buildAlarmCatalog(ontologyContent, nodes = []) {
       severity: 'WARN',
       stopLine: false,
       plcBit: 'ALM_DISK_LOW',
-      title: '本地磁盘剩余空间低于警戒线',
-      description: '工控机存图分区剩余空间不足 15%，请及时归档或确认循环覆盖策略。',
-      probableCauses: ['历史 OK 全量存图未开启环形清理', 'MES 断网导致积压未同步'],
-      operatorSteps: ['检查网络与 MES 同步队列状态', '清理过期的 OK 抽检原图（NG/FAULT 图受保护）'],
+      title: '磁盘剩余空间不足',
+      description: '存图磁盘剩余空间低于警戒线，请及时清理过期 OK 图。',
+      probableCauses: ['开启全量存图且未启自动清理', '历史文件长期未归档'],
+      operatorSteps: ['打开「存图与设备 IO」点击「立即清理过期 OK 图」', '确认按天数与空间双自动清理策略已开启'],
     },
   ];
 }
@@ -1067,7 +1172,8 @@ export function compileFactoryBundle(projectData, {
       order: idx,
       language: n.language || (n.rustSource ? 'rust' : 'python'),
       params: mergedParams,
-      documentation: n.documentation || '',
+      documentation: nodeDocumentation(n).text,
+      parameterGuide: normalizeParameterGuide(n.parameterGuide),
     };
   });
 
@@ -1117,7 +1223,7 @@ export function compileFactoryBundle(projectData, {
         specEnabled: true,
         lsl: minArea,
         usl: null,
-        description: '从原始灰度图提取主工件连通区域与外接框；若未检出主工件或面积低于门限，所有下游检测项置为 BLOCKED_UPSTREAM（未计算）。',
+        description: '提取主工件轮廓与外接框；未检出或面积不足时暂停下游检测。',
         tunableParamPaths: tunableParams.filter(t => t.nodeId === gateNode.id).map(t => t.paramPath),
       });
     } else if (hasPadMeasurements) {
@@ -1134,7 +1240,7 @@ export function compileFactoryBundle(projectData, {
         specEnabled: true,
         lsl: 1,
         usl: null,
-        description: '动态发现视野内 0..N 个独立工件实例与基准内缘（不写死样例件数）；仅当本帧未检出有效目标时才阻断下游。',
+        description: '自动定位视野内所有晶振工件与基准内缘；未检出有效目标时暂停下游检测。',
         tunableParamPaths: tunableParams.filter(t => t.nodeId === gateNode.id).map(t => t.paramPath),
       });
     } else {
@@ -1281,9 +1387,16 @@ export function compileFactoryBundle(projectData, {
     const qSide = findOntQty(/side|同侧/i);
     const qPadc = findOntQty(/padc|normal|法向/i);
 
+    const hasGlueRimEvidence = arr(data.algorithmRuns).some(r =>
+      arr(r.artifacts?.find(a => a.type === 'json' && a.id === 'dots')?.data?.rows)
+        .some(row => row?.measured === true && (row?.center_to_rim?.top || row?.center_to_rim?.left || row?.center_to_rim?.right))
+      || arr(r.result?.measurements).some(m => m?.metricId === 'center-to-top' || m?.metricId === 'center-to-side'),
+    );
+
     checks.push(
       {
         id: 'chk_glue_top',
+        ...(hasGlueRimEvidence ? {measurementMetricId: 'center-to-top', measurementGeometry: 'normal-segment'} : {}),
         kind: 'measurement',
         nodeId: glueNode?.id || 'glue',
         dependsOnNodeIds: gateNode ? [gateNode.id] : [],
@@ -1296,11 +1409,12 @@ export function compileFactoryBundle(projectData, {
         specEnabled: true,
         lsl: round(65 * scale, 1),
         usl: round(85 * scale, 1),
-        description: qTop?.description || '导电胶点（padA / padB）质心到 Kovar 上内缘拟合直边的垂直距离。',
+        ...fieldDescriptionProps(qTop?.description, '测量导电胶点质心到上内缘直边的垂直距离。'),
         tunableParamPaths: tunableParams.filter(t => t.nodeId === glueNode?.id).map(t => t.paramPath),
       },
       {
         id: 'chk_glue_side',
+        ...(hasGlueRimEvidence ? {measurementMetricId: 'center-to-side', measurementGeometry: 'normal-segment'} : {}),
         kind: 'measurement',
         nodeId: glueNode?.id || 'glue',
         dependsOnNodeIds: gateNode ? [gateNode.id] : [],
@@ -1313,7 +1427,7 @@ export function compileFactoryBundle(projectData, {
         specEnabled: true,
         lsl: round(68 * scale, 1),
         usl: round(88 * scale, 1),
-        description: qSide?.description || 'padA 至右内缘、padB 至左内缘拟合直边的垂直距离。',
+        ...fieldDescriptionProps(qSide?.description, '测量导电胶点质心到同侧内缘直边的垂直距离。'),
         tunableParamPaths: tunableParams.filter(t => t.nodeId === glueNode?.id).map(t => t.paramPath),
       },
       {
@@ -1332,7 +1446,7 @@ export function compileFactoryBundle(projectData, {
         specEnabled: false,
         lsl: round(30 * scale, 1),
         usl: round(46 * scale, 1),
-        description: qRadius?.description || 'padA / padB 导电胶点的等效半径（当前设为监控项，可随时开启公差判定）。',
+        ...fieldDescriptionProps(qRadius?.description, '按胶点封闭面积换算的等效半径（默认仅监控，可按需开启公差判定）。'),
         tunableParamPaths: tunableParams.filter(t => t.nodeId === glueNode?.id).map(t => t.paramPath),
       },
       {
@@ -1351,7 +1465,7 @@ export function compileFactoryBundle(projectData, {
         specEnabled: true,
         lsl: round(30 * scale, 1),
         usl: round(45 * scale, 1),
-        description: qPadc?.description || 'padC 枕座暗脊中点到相邻 Kovar 下内缘直边的法向距离。',
+        ...fieldDescriptionProps(qPadc?.description, '测量 padC 枕座中心到下内缘直边的法向距离。'),
         tunableParamPaths: tunableParams.filter(t => t.nodeId === padcNode?.id).map(t => t.paramPath),
       },
     );
@@ -1383,7 +1497,8 @@ export function compileFactoryBundle(projectData, {
         specEnabled: def.specEnabled ?? (num(def.lsl) != null || num(def.usl) != null),
         lsl: num(def.lsl),
         usl: num(def.usl),
-        description: def.description || '',
+        ...fieldDescriptionProps(def.description, ''),
+        ...(normalizeParameterGuide(def.parameterGuide) ? {parameterGuide: normalizeParameterGuide(def.parameterGuide)} : {}),
         tunableParamPaths: arr(def.tunableParamPaths).length
           ? def.tunableParamPaths
           : tunableParams.filter(t => t.nodeId === defNodeId).map(t => t.paramPath),
@@ -1408,7 +1523,7 @@ export function compileFactoryBundle(projectData, {
         specEnabled: q.specEnabled ?? (num(q.lsl) != null || num(q.usl) != null),
         lsl: num(q.lsl),
         usl: num(q.usl),
-        description: q.description || '',
+        ...fieldDescriptionProps(q.description, ''),
         tunableParamPaths: tunableParams.filter(t => t.nodeId === qNodeId).map(t => t.paramPath),
       });
     }
@@ -1681,7 +1796,7 @@ export function compileFactoryBundle(projectData, {
         const label = normalizeInstanceLabel(pos, sub);
         if (Number.isFinite(m.center_to_top_px)) {
           perCheckValues.chk_glue_top.push({
-            instanceId: instKey, group: pos, subFeature: sub, label,
+            instanceId: instKey, group: pos, subFeature: sub, objectId: pos, targetId: sub, label,
             value: round(m.center_to_top_px * scale, 2),
             rawPx: m.center_to_top_px,
             status: 'MEASURED',
@@ -1691,7 +1806,7 @@ export function compileFactoryBundle(projectData, {
         }
         if (Number.isFinite(m.center_to_side_px)) {
           perCheckValues.chk_glue_side.push({
-            instanceId: instKey, group: pos, subFeature: sub, label,
+            instanceId: instKey, group: pos, subFeature: sub, objectId: pos, targetId: sub, label,
             value: round(m.center_to_side_px * scale, 2),
             rawPx: m.center_to_side_px,
             status: 'MEASURED',
@@ -1911,6 +2026,7 @@ export function compileFactoryBundle(projectData, {
       tunableParams,
       alarmCatalog,
       telemetryTables: TELEMETRY_TABLES_SCHEMA,
+      ...(normalizeMachineSpec(data.machineSpec || scheme?.machineSpec) ? {machineSpec: normalizeMachineSpec(data.machineSpec || scheme?.machineSpec)} : {}),
     },
     docs: {
       goal: ontology?.goal || arr(scheme.classificationSpec?.provenance).map(p => p.ref).join('；') || '（未填写项目目标）',
@@ -1923,6 +2039,11 @@ export function compileFactoryBundle(projectData, {
         sources: arr(ontology.sources),
       } : null,
       operators: pipelineNodes.map(n => ({id: n.id, title: n.title, language: n.language, documentation: n.documentation})),
+      resourceAssets: arr(data.resourceAssets).filter(asset => typeof asset?.sha256 === 'string'
+        && /^data:image\/(?:png|jpeg|webp);base64,/.test(asset.dataURL || '')
+        && [...pipelineNodes.map(n => n.parameterGuide?.documentation || n.documentation), ...checks.map(c => c.parameterGuide?.documentation || '')]
+          .some(documentation => parameterGuideText(documentation).includes(`agentcv-figure:${asset.sha256}`)))
+        .map(({sha256, dataURL}) => ({sha256, dataURL})),
     },
     goldenSamples,
   };
@@ -1938,10 +2059,35 @@ export function compileFactoryBundle(projectData, {
 }
 
 /**
+ * Detect developer/internal technical tokens that should never appear raw in
+ * operator- or field-engineer-facing labels (titles, parameter names, categories).
+ */
+export function findTechnicalJargonInLabel(label) {
+  const s = String(label || '').trim();
+  if (!s) return null;
+  if (/\b(?:py-fe-[a-z0-9_-]+|run-[a-z0-9_-]{3,}|chk_[a-z0-9_]+|gate_[a-z0-9_]+)\b/i.test(s)) {
+    return '包含内部运行或检测项编码';
+  }
+  if (/\b[a-z][a-z0-9_-]*\.[a-z][a-z0-9_]{2,}\b/.test(s) && !/\.(?:mm|um|μm|px|ms|s|g|kg|v|ma)\b/i.test(s)) {
+    return '包含内部点分参数路径';
+  }
+  if (/\.(?:bmp|png|jpe?g|tiff?|json)\b/i.test(s)) {
+    return '包含原始文件名';
+  }
+  if (/\b(?:BLOCKED_UPSTREAM|NOT_FOUND|SUCCEEDED|FAILED)\b/.test(s)) {
+    return '包含未翻译的内部英文状态码';
+  }
+  if (/^[a-z][a-z0-9]*(?:_[a-z0-9]+)+$/i.test(s)) {
+    return '直接使用代码下划线变量名';
+  }
+  return null;
+}
+
+/**
  * Platform-level Factory Bundle Contract Linter.
  * Prevents cross-node tunable parameter leakage (e.g. showing an upstream gate's
  * Kovar gray threshold inside a downstream glue check), dangling param paths,
- * and gradient/ratio parameters being mislabeled as absolute gray thresholds.
+ * gradient/ratio unit mismatches, and technical jargon leaking into field UI labels.
  */
 export function lintFactoryBundle(bundle) {
   const issues = [];
@@ -2094,6 +2240,65 @@ export function lintFactoryBundle(bundle) {
         });
       }
     }
+  }
+
+  // Field-language readability lint: operator/field-engineer labels and specs must use
+  // plain process terminology rather than raw internal IDs, Studio canvas mark numbers,
+  // math domain notation, code caveats, or single-image debug measurements.
+  for (const chk of checks) {
+    const why = findTechnicalJargonInLabel(chk.title);
+    if (why) {
+      issues.push({
+        severity: 'warning',
+        code: 'FIELD_LABEL_TECHNICAL_LEAK',
+        path: `contracts.output.checks.${chk.id}.title`,
+        message: `检测项标题「${chk.title}」${why}，应改为现场可理解的工艺名称。`,
+      });
+    }
+    const descWhy = findStudioJargonInDescription(chk.description);
+    if (descWhy) {
+      issues.push({
+        severity: 'warning',
+        code: 'FIELD_DESC_STUDIO_LEAK',
+        path: `contracts.output.checks.${chk.id}.description`,
+        message: `检测项「${chk.title || chk.id}」的规格说明${descWhy}，应精简为现场工程师可直接理解的一句话工艺定义。`,
+      });
+    }
+  }
+  for (const t of tunables) {
+    const why = findTechnicalJargonInLabel(t.label);
+    if (why) {
+      issues.push({
+        severity: 'warning',
+        code: 'FIELD_LABEL_TECHNICAL_LEAK',
+        path: `contracts.tunableParams.${t.paramPath}.label`,
+        message: `参数名称「${t.label}」${why}，应改为现场可理解的参数说明。`,
+      });
+    }
+    const hintWhy = findStudioJargonInDescription(t.tuningHint);
+    if (hintWhy) {
+      issues.push({
+        severity: 'warning',
+        code: 'FIELD_DESC_STUDIO_LEAK',
+        path: `contracts.tunableParams.${t.paramPath}.tuningHint`,
+        message: `参数「${t.label || t.paramPath}」的调节提示${hintWhy}，应精简为现场可直接操作的调参指引。`,
+      });
+    }
+  }
+  for (const cat of arr(bundle?.contracts?.classification?.categories)) {
+    const why = findTechnicalJargonInLabel(cat.label);
+    if (why) {
+      issues.push({
+        severity: 'warning',
+        code: 'FIELD_LABEL_TECHNICAL_LEAK',
+        path: `contracts.classification.categories.${cat.id}.label`,
+        message: `分类名称「${cat.label}」${why}，应改为操作员可直接识别的中文判定名。`,
+      });
+    }
+  }
+
+  if (bundle?.contracts?.machineSpec) {
+    issues.push(...lintMachineSpec(bundle.contracts.machineSpec));
   }
 
   return issues;

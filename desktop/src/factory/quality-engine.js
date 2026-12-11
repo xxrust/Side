@@ -509,15 +509,48 @@ export function buildSpcChartSvg(chartType, values, spc, {
   usl = null,
   unit = '',
   groups = null, // [{label, values: number[]}]
+  theme = 'dark', // 'dark' | 'light'
 } = {}) {
-  const W = 680, H = 220;
-  const pad = {l: 52, r: 22, t: 18, b: 30};
+  const isLight = theme === 'light';
+  const pal = isLight ? {
+    axis: '#cbd5e1',
+    grid: '#e2e8f0',
+    tick: '#475569',
+    label: '#1e293b',
+    spec: '#dc2626',
+    ctrl: '#d97706',
+    cl: '#059669',
+    series: '#0284c7',
+    barFill: 'rgba(2,132,199,0.22)',
+    barStroke: '#0284c7',
+    oosFill: 'rgba(220,38,38,0.24)',
+    oosStroke: '#dc2626',
+    median: '#0f172a',
+    dotStroke: '#ffffff',
+  } : {
+    axis: '#263142',
+    grid: '#1e2736',
+    tick: '#64748b',
+    label: '#cbd5e1',
+    spec: '#f87171',
+    ctrl: 'rgba(234,179,8,0.7)',
+    cl: '#34d399',
+    series: '#38bdf8',
+    barFill: 'rgba(56,189,248,0.62)',
+    barStroke: '#38bdf8',
+    oosFill: 'rgba(248,113,113,0.68)',
+    oosStroke: '#f87171',
+    median: '#f8fafc',
+    dotStroke: '#0b0f16',
+  };
+  const W = 720, H = 290;
+  const pad = {l: 54, r: 24, t: 22, b: 32};
   const pw = W - pad.l - pad.r;
   const ph = H - pad.t - pad.b;
 
   const clean = arr(values).filter(isNum);
   if (!clean.length) {
-    return `<svg viewBox="0 0 ${W} ${H}" class="fh-spc-svg"><text x="${W / 2}" y="${H / 2}" fill="#64748b" font-size="13" text-anchor="middle">暂无有效量测数据</text></svg>`;
+    return `<svg viewBox="0 0 ${W} ${H}" class="fh-spc-svg"><text x="${W / 2}" y="${H / 2}" fill="${pal.tick}" font-size="13" text-anchor="middle">暂无有效量测数据</text></svg>`;
   }
 
   const hasLsl = isNum(lsl);
@@ -553,7 +586,7 @@ export function buildSpcChartSvg(chartType, values, spc, {
       const w = Math.max(2, (pw / bins) - 2);
       const y = yOf(counts[i]);
       const h = pad.t + ph - y;
-      bars += `<rect x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="${w.toFixed(1)}" height="${h.toFixed(1)}" rx="2" fill="${isOos ? 'rgba(248,113,113,0.68)' : 'rgba(56,189,248,0.62)'}" stroke="${isOos ? '#f87171' : '#38bdf8'}" stroke-width="0.8"/>`;
+      bars += `<rect x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="${w.toFixed(1)}" height="${h.toFixed(1)}" rx="2" fill="${isOos ? pal.oosFill : pal.barFill}" stroke="${isOos ? pal.oosStroke : pal.barStroke}" stroke-width="1"/>`;
     }
 
     // Normal density overlay
@@ -567,24 +600,25 @@ export function buildSpcChartSvg(chartType, values, spc, {
         const density = peakScale * Math.exp(-0.5 * z * z);
         pts.push(`${xOf(vx).toFixed(1)},${yOf(Math.min(maxCount, density)).toFixed(1)}`);
       }
-      curve = `<polyline fill="none" stroke="#34d399" stroke-width="2" points="${pts.join(' ')}"/>`;
+      curve = `<polyline fill="none" stroke="${pal.cl}" stroke-width="2.2" points="${pts.join(' ')}"/>`;
     }
 
     let markers = '';
     if (hasLsl) {
       const lx = xOf(lsl);
-      markers += `<line x1="${lx.toFixed(1)}" y1="${pad.t}" x2="${lx.toFixed(1)}" y2="${pad.t + ph}" stroke="#f87171" stroke-width="1.6" stroke-dasharray="5,3"/><text x="${(lx + 4).toFixed(1)}" y="${pad.t + 12}" fill="#f87171" font-size="10.5">LSL ${lsl}</text>`;
+      markers += `<line x1="${lx.toFixed(1)}" y1="${pad.t}" x2="${lx.toFixed(1)}" y2="${pad.t + ph}" stroke="${pal.spec}" stroke-width="1.6" stroke-dasharray="5,3"/><text x="${(lx + 4).toFixed(1)}" y="${pad.t + 12}" fill="${pal.spec}" font-size="11" font-weight="700">LSL ${lsl}</text>`;
     }
     if (hasUsl) {
       const ux = xOf(usl);
-      markers += `<line x1="${ux.toFixed(1)}" y1="${pad.t}" x2="${ux.toFixed(1)}" y2="${pad.t + ph}" stroke="#f87171" stroke-width="1.6" stroke-dasharray="5,3"/><text x="${(ux - 4).toFixed(1)}" y="${pad.t + 12}" fill="#f87171" font-size="10.5" text-anchor="end">USL ${usl}</text>`;
+      markers += `<line x1="${ux.toFixed(1)}" y1="${pad.t}" x2="${ux.toFixed(1)}" y2="${pad.t + ph}" stroke="${pal.spec}" stroke-width="1.6" stroke-dasharray="5,3"/><text x="${(ux - 4).toFixed(1)}" y="${pad.t + 12}" fill="${pal.spec}" font-size="11" font-weight="700" text-anchor="end">USL ${usl}</text>`;
     }
     const ticks = [minX, (minX + maxX) / 2, maxX].map(v =>
-      `<text x="${xOf(v).toFixed(1)}" y="${H - 8}" fill="#94a3b8" font-size="10.5" text-anchor="middle">${v.toFixed(1)}${unit ? ` ${esc(unit)}` : ''}</text>`
+      `<text x="${xOf(v).toFixed(1)}" y="${H - 8}" fill="${pal.tick}" font-size="11" text-anchor="middle">${v.toFixed(1)}${unit ? ` ${esc(unit)}` : ''}</text>`
     ).join('');
 
     return `<svg viewBox="0 0 ${W} ${H}" class="fh-spc-svg">
-      <line x1="${pad.l}" y1="${pad.t + ph}" x2="${W - pad.r}" y2="${pad.t + ph}" stroke="#263142"/>
+      <line x1="${pad.l}" y1="${pad.t + ph * 0.5}" x2="${W - pad.r}" y2="${pad.t + ph * 0.5}" stroke="${pal.grid}" stroke-dasharray="2,3"/>
+      <line x1="${pad.l}" y1="${pad.t + ph}" x2="${W - pad.r}" y2="${pad.t + ph}" stroke="${pal.axis}"/>
       ${bars}${curve}${markers}${ticks}
     </svg>`;
   }
@@ -605,11 +639,11 @@ export function buildSpcChartSvg(chartType, values, spc, {
     let specLines = '';
     if (hasLsl) {
       const y = yOf(lsl);
-      specLines += `<line x1="${pad.l}" y1="${y.toFixed(1)}" x2="${W - pad.r}" y2="${y.toFixed(1)}" stroke="#f87171" stroke-width="1.4" stroke-dasharray="5,3"/><text x="${pad.l - 6}" y="${(y + 3).toFixed(1)}" fill="#f87171" font-size="10" text-anchor="end">LSL</text>`;
+      specLines += `<line x1="${pad.l}" y1="${y.toFixed(1)}" x2="${W - pad.r}" y2="${y.toFixed(1)}" stroke="${pal.spec}" stroke-width="1.5" stroke-dasharray="5,3"/><text x="${pad.l - 6}" y="${(y + 3).toFixed(1)}" fill="${pal.spec}" font-size="10.5" font-weight="700" text-anchor="end">LSL</text>`;
     }
     if (hasUsl) {
       const y = yOf(usl);
-      specLines += `<line x1="${pad.l}" y1="${y.toFixed(1)}" x2="${W - pad.r}" y2="${y.toFixed(1)}" stroke="#f87171" stroke-width="1.4" stroke-dasharray="5,3"/><text x="${pad.l - 6}" y="${(y + 3).toFixed(1)}" fill="#f87171" font-size="10" text-anchor="end">USL</text>`;
+      specLines += `<line x1="${pad.l}" y1="${y.toFixed(1)}" x2="${W - pad.r}" y2="${y.toFixed(1)}" stroke="${pal.spec}" stroke-width="1.5" stroke-dasharray="5,3"/><text x="${pad.l - 6}" y="${(y + 3).toFixed(1)}" fill="${pal.spec}" font-size="10.5" font-weight="700" text-anchor="end">USL</text>`;
     }
 
     const colW = pw / grpList.length;
@@ -621,26 +655,28 @@ export function buildSpcChartSvg(chartType, values, spc, {
       const cx = pad.l + colW * (idx + 0.5);
       const bw = Math.min(46, colW * 0.45);
       const anyOos = s.some(v => (hasLsl && v < lsl) || (hasUsl && v > usl));
-      const stroke = anyOos ? '#f87171' : '#38bdf8';
-      const fill = anyOos ? 'rgba(248,113,113,0.2)' : 'rgba(56,189,248,0.22)';
+      const stroke = anyOos ? pal.oosStroke : pal.barStroke;
+      const fill = anyOos ? pal.oosFill : pal.barFill;
       boxes += `
-        <line x1="${cx.toFixed(1)}" y1="${yOf(gMax).toFixed(1)}" x2="${cx.toFixed(1)}" y2="${yOf(gMin).toFixed(1)}" stroke="${stroke}" stroke-width="1.4"/>
-        <line x1="${(cx - bw * 0.35).toFixed(1)}" y1="${yOf(gMax).toFixed(1)}" x2="${(cx + bw * 0.35).toFixed(1)}" y2="${yOf(gMax).toFixed(1)}" stroke="${stroke}" stroke-width="1.4"/>
-        <line x1="${(cx - bw * 0.35).toFixed(1)}" y1="${yOf(gMin).toFixed(1)}" x2="${(cx + bw * 0.35).toFixed(1)}" y2="${yOf(gMin).toFixed(1)}" stroke="${stroke}" stroke-width="1.4"/>
+        <line x1="${cx.toFixed(1)}" y1="${yOf(gMax).toFixed(1)}" x2="${cx.toFixed(1)}" y2="${yOf(gMin).toFixed(1)}" stroke="${stroke}" stroke-width="1.5"/>
+        <line x1="${(cx - bw * 0.35).toFixed(1)}" y1="${yOf(gMax).toFixed(1)}" x2="${(cx + bw * 0.35).toFixed(1)}" y2="${yOf(gMax).toFixed(1)}" stroke="${stroke}" stroke-width="1.5"/>
+        <line x1="${(cx - bw * 0.35).toFixed(1)}" y1="${yOf(gMin).toFixed(1)}" x2="${(cx + bw * 0.35).toFixed(1)}" y2="${yOf(gMin).toFixed(1)}" stroke="${stroke}" stroke-width="1.5"/>
         <rect x="${(cx - bw / 2).toFixed(1)}" y="${yOf(q3).toFixed(1)}" width="${bw.toFixed(1)}" height="${Math.max(3, yOf(q1) - yOf(q3)).toFixed(1)}" rx="3" fill="${fill}" stroke="${stroke}" stroke-width="1.6"/>
-        <line x1="${(cx - bw / 2).toFixed(1)}" y1="${yOf(med).toFixed(1)}" x2="${(cx + bw / 2).toFixed(1)}" y2="${yOf(med).toFixed(1)}" stroke="#f8fafc" stroke-width="2"/>
-        <text x="${cx.toFixed(1)}" y="${H - 8}" fill="#cbd5e1" font-size="11" text-anchor="middle">${esc(g.label)}</text>
+        <line x1="${(cx - bw / 2).toFixed(1)}" y1="${yOf(med).toFixed(1)}" x2="${(cx + bw / 2).toFixed(1)}" y2="${yOf(med).toFixed(1)}" stroke="${pal.median}" stroke-width="2.2"/>
+        <text x="${cx.toFixed(1)}" y="${H - 8}" fill="${pal.label}" font-size="11.5" text-anchor="middle">${esc(g.label)}</text>
       `;
     });
 
     const yTicks = [lo, (lo + hi) / 2, hi].map(v =>
-      `<text x="${pad.l - 6}" y="${(yOf(v) + 3).toFixed(1)}" fill="#64748b" font-size="10" text-anchor="end">${v.toFixed(1)}</text>`
+      `<line x1="${pad.l}" y1="${yOf(v).toFixed(1)}" x2="${W - pad.r}" y2="${yOf(v).toFixed(1)}" stroke="${pal.grid}" stroke-dasharray="2,3"/>
+       <text x="${pad.l - 6}" y="${(yOf(v) + 3).toFixed(1)}" fill="${pal.tick}" font-size="10.5" text-anchor="end">${v.toFixed(1)}</text>`
     ).join('');
 
     return `<svg viewBox="0 0 ${W} ${H}" class="fh-spc-svg">
-      <line x1="${pad.l}" y1="${pad.t}" x2="${pad.l}" y2="${pad.t + ph}" stroke="#263142"/>
-      <line x1="${pad.l}" y1="${pad.t + ph}" x2="${W - pad.r}" y2="${pad.t + ph}" stroke="#263142"/>
-      ${yTicks}${specLines}${boxes}
+      ${yTicks}
+      <line x1="${pad.l}" y1="${pad.t}" x2="${pad.l}" y2="${pad.t + ph}" stroke="${pal.axis}"/>
+      <line x1="${pad.l}" y1="${pad.t + ph}" x2="${W - pad.r}" y2="${pad.t + ph}" stroke="${pal.axis}"/>
+      ${specLines}${boxes}
     </svg>`;
   }
 
@@ -661,8 +697,8 @@ export function buildSpcChartSvg(chartType, values, spc, {
   const hLine = (v, color, label, dash = '') => {
     if (!isNum(v)) return '';
     const y = yOf(v);
-    return `<line x1="${pad.l}" y1="${y.toFixed(1)}" x2="${W - pad.r}" y2="${y.toFixed(1)}" stroke="${color}" stroke-width="1.3"${dash ? ` stroke-dasharray="${dash}"` : ''}/>
-      <text x="${W - pad.r - 2}" y="${(y - 3).toFixed(1)}" fill="${color}" font-size="10" text-anchor="end">${label} ${v.toFixed(1)}</text>`;
+    return `<line x1="${pad.l}" y1="${y.toFixed(1)}" x2="${W - pad.r}" y2="${y.toFixed(1)}" stroke="${color}" stroke-width="1.4"${dash ? ` stroke-dasharray="${dash}"` : ''}/>
+      <text x="${W - pad.r - 2}" y="${(y - 4).toFixed(1)}" fill="${color}" font-size="10.5" font-weight="600" text-anchor="end">${label} ${v.toFixed(1)}</text>`;
   };
 
   const abn = new Set(spc?.abnormalIndices || []);
@@ -670,27 +706,28 @@ export function buildSpcChartSvg(chartType, values, spc, {
   const dots = clean.map((v, i) => {
     const oos = (hasLsl && v < lsl) || (hasUsl && v > usl);
     const isWarn = abn.has(i);
-    const fill = oos ? '#f87171' : isWarn ? '#eab308' : '#38bdf8';
-    const r = oos || isWarn ? 4.2 : 3.2;
-    return `<circle cx="${xOf(i).toFixed(1)}" cy="${yOf(v).toFixed(1)}" r="${r}" fill="${fill}" stroke="#0b0f16" stroke-width="1"><title>#${i + 1}: ${v} ${esc(unit)}</title></circle>`;
+    const fill = oos ? pal.spec : isWarn ? pal.ctrl : pal.series;
+    const r = oos || isWarn ? 4.6 : 3.5;
+    return `<circle cx="${xOf(i).toFixed(1)}" cy="${yOf(v).toFixed(1)}" r="${r}" fill="${fill}" stroke="${pal.dotStroke}" stroke-width="1.2"><title>#${i + 1}: ${v} ${esc(unit)}</title></circle>`;
   }).join('');
 
   const yTicks = [lo, (lo + hi) / 2, hi].map(v =>
-    `<text x="${pad.l - 6}" y="${(yOf(v) + 3).toFixed(1)}" fill="#64748b" font-size="10" text-anchor="end">${v.toFixed(1)}</text>`
+    `<line x1="${pad.l}" y1="${yOf(v).toFixed(1)}" x2="${W - pad.r}" y2="${yOf(v).toFixed(1)}" stroke="${pal.grid}" stroke-dasharray="2,3"/>
+     <text x="${pad.l - 6}" y="${(yOf(v) + 3).toFixed(1)}" fill="${pal.tick}" font-size="10.5" text-anchor="end">${v.toFixed(1)}</text>`
   ).join('');
 
   return `<svg viewBox="0 0 ${W} ${H}" class="fh-spc-svg">
-    <line x1="${pad.l}" y1="${pad.t}" x2="${pad.l}" y2="${pad.t + ph}" stroke="#263142"/>
-    <line x1="${pad.l}" y1="${pad.t + ph}" x2="${W - pad.r}" y2="${pad.t + ph}" stroke="#263142"/>
     ${yTicks}
-    ${hLine(usl, '#f87171', 'USL', '5,3')}
-    ${hLine(lsl, '#f87171', 'LSL', '5,3')}
-    ${hLine(spc?.ucl, 'rgba(234,179,8,0.7)', 'UCL', '3,3')}
-    ${hLine(spc?.mean, '#34d399', 'CL', '')}
-    ${hLine(spc?.lcl, 'rgba(234,179,8,0.7)', 'LCL', '3,3')}
-    <polyline fill="none" stroke="#38bdf8" stroke-width="1.8" points="${pts}"/>
+    <line x1="${pad.l}" y1="${pad.t}" x2="${pad.l}" y2="${pad.t + ph}" stroke="${pal.axis}"/>
+    <line x1="${pad.l}" y1="${pad.t + ph}" x2="${W - pad.r}" y2="${pad.t + ph}" stroke="${pal.axis}"/>
+    ${hLine(usl, pal.spec, 'USL', '5,3')}
+    ${hLine(lsl, pal.spec, 'LSL', '5,3')}
+    ${hLine(spc?.ucl, pal.ctrl, 'UCL', '3,3')}
+    ${hLine(spc?.mean, pal.cl, 'CL', '')}
+    ${hLine(spc?.lcl, pal.ctrl, 'LCL', '3,3')}
+    <polyline fill="none" stroke="${pal.series}" stroke-width="2" points="${pts}"/>
     ${dots}
-    <text x="${pad.l}" y="${H - 8}" fill="#64748b" font-size="10.5">#1</text>
-    <text x="${W - pad.r}" y="${H - 8}" fill="#64748b" font-size="10.5" text-anchor="end">#${clean.length} (${esc(unit || 'val')})</text>
+    <text x="${pad.l}" y="${H - 8}" fill="${pal.tick}" font-size="11">#1</text>
+    <text x="${W - pad.r}" y="${H - 8}" fill="${pal.tick}" font-size="11" text-anchor="end">#${clean.length} (${esc(unit || 'val')})</text>
   </svg>`;
 }

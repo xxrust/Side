@@ -19,6 +19,10 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
+include!("factory_access.rs");
+include!("factory_production.rs");
+include!("factory_station_admin.rs");
+include!("factory_access_tests.rs");
 
 // ── Machine State Machine (PackML 2D Vision Subset) ───────────────────────────
 
@@ -74,6 +78,8 @@ pub enum UserRole {
     Operator = 0,
     Engineer = 1,
     Admin = 2,
+    Quality = 3,
+    Maintenance = 4,
 }
 
 impl UserRole {
@@ -82,6 +88,8 @@ impl UserRole {
             Self::Operator => "操作员",
             Self::Engineer => "工艺工程师",
             Self::Admin => "管理员",
+            Self::Quality => "质量工程师",
+            Self::Maintenance => "设备维护",
         }
     }
 }
@@ -92,6 +100,8 @@ struct StoredUser {
     username: String,
     display_name: String,
     role: UserRole,
+    #[serde(default)]
+    roles: Option<Vec<UserRole>>,
     salt_hex: String,
     password_hash: String,
     enabled: bool,
@@ -110,6 +120,8 @@ pub struct AuthSession {
     pub username: String,
     pub display_name: String,
     pub role: UserRole,
+    pub roles: Vec<UserRole>,
+    pub permissions: Vec<String>,
     pub authenticated_at_ms: u64,
     pub expires_at_ms: Option<u64>,
 }
@@ -164,6 +176,10 @@ fn hash_password(salt_hex: &str, password: &str) -> String {
 }
 
 fn default_user_store() -> UserStore {
+    #[cfg(not(test))]
+    return UserStore { reauth_minutes: 10, users: Vec::new() };
+    #[cfg(test)]
+    {
     let eng_salt = "a7f319c2e804b15d";
     let adm_salt = "d419e6b802f7c3a1";
     UserStore {
@@ -173,6 +189,7 @@ fn default_user_store() -> UserStore {
                 username: "engineer".into(),
                 display_name: "工艺工程师".into(),
                 role: UserRole::Engineer,
+                roles: None,
                 salt_hex: eng_salt.into(),
                 password_hash: hash_password(eng_salt, "2026"),
                 enabled: true,
@@ -181,11 +198,13 @@ fn default_user_store() -> UserStore {
                 username: "admin".into(),
                 display_name: "设备管理员".into(),
                 role: UserRole::Admin,
+                roles: None,
                 salt_hex: adm_salt.into(),
                 password_hash: hash_password(adm_salt, "8888"),
                 enabled: true,
             },
         ],
+    }
     }
 }
 
@@ -194,6 +213,8 @@ fn operator_session() -> AuthSession {
         username: "operator".into(),
         display_name: "操作员".into(),
         role: UserRole::Operator,
+        roles: vec![UserRole::Operator],
+        permissions: role_permissions(&[UserRole::Operator]),
         authenticated_at_ms: now_ms(),
         expires_at_ms: None,
     }
@@ -350,6 +371,8 @@ pub struct AuditTraceRecord {
     pub actor_username: String,
     pub actor_display_name: String,
     pub actor_role: UserRole,
+    #[serde(default)]
+    pub actor_roles: Vec<UserRole>,
     pub recipe_id: String,
     pub lot_id: String,
     pub changed_fields: Vec<FieldDiff>,
@@ -363,6 +386,8 @@ pub struct TerminalStatusSnapshot {
     pub machine_state: MachineState,
     pub station: StationConfig,
     pub auth: AuthSession,
+    pub access: Value,
+    pub recipes: Value,
     pub disk: DiskSnapshot,
     pub io: IoSnapshot,
     pub shift: ShiftCounters,
@@ -595,6 +620,7 @@ fn append_csv_line(path: &Path, header: &str, row: &str) -> Result<(), String> {
 // ── Core Factory Runtime Service ──────────────────────────────────────────────
 
 pub struct FactoryRuntimeService {
+    _station_lock: fs::File,
     station_root: PathBuf,
     machine_state: MachineState,
     station: StationConfig,
@@ -607,12 +633,14 @@ pub struct FactoryRuntimeService {
     recent_audit: Vec<AuditTraceRecord>,
     last_result: Option<LastRunSummary>,
     committed_overrides: Value,
+    recipe_workflow: RecipeWorkflow,
     webvisu_stop: Option<Arc<AtomicBool>>,
     webvisu_url: Option<String>,
 }
 
 impl FactoryRuntimeService {
     pub fn open(station_root: PathBuf) -> Result<Self, String> {
+        let station_lock=lock_station(&station_root)?;
         fs::create_dir_all(station_root.join("config")).map_err(|e| e.to_string())?;
         fs::create_dir_all(station_root.join("RealTimeData")).map_err(|e| e.to_string())?;
         fs::create_dir_all(station_root.join("Images")).map_err(|e| e.to_string())?;
@@ -634,7 +662,7 @@ impl FactoryRuntimeService {
         let users_path = station_root.join("config").join("users.json");
         let users = if users_path.exists() {
             let txt = fs::read_to_string(&users_path).map_err(|e| e.to_string())?;
-            serde_json::from_str(&txt).unwrap_or_else(|_| default_user_store())
+            serde_json::from_str(&txt).map_err(|e| format!("账号数据库无法读取，禁止回退默认账号：{e}"))?
         } else {
             let store = default_user_store();
             let _ = fs::write(
@@ -646,15 +674,15 @@ impl FactoryRuntimeService {
 
         let overrides_path = station_root.join("config").join("overrides.json");
         let committed_overrides = if overrides_path.exists() {
-            fs::read_to_string(&overrides_path)
-                .ok()
-                .and_then(|s| serde_json::from_str(&s).ok())
-                .unwrap_or_else(|| json!({}))
+            let text=fs::read_to_string(&overrides_path).map_err(|e|e.to_string())?;
+            serde_json::from_str(&text).map_err(|e|format!("旧覆盖配置损坏，禁止回退空配置：{e}"))?
         } else {
             json!({})
         };
 
         let mut svc = Self {
+            _station_lock:station_lock,
+            recipe_workflow: read_workflow(&station_root)?,
             station_root,
             machine_state: MachineState::Ready,
             station,
@@ -681,9 +709,7 @@ impl FactoryRuntimeService {
     }
 
     fn save_users(&self) -> Result<(), String> {
-        let p = self.station_root.join("config").join("users.json");
-        let bytes = serde_json::to_vec_pretty(&self.users).map_err(|e| e.to_string())?;
-        fs::write(p, bytes).map_err(|e| e.to_string())
+        atomic_json(&self.station_root.join("config/users.json"),&self.users)
     }
 
     fn load_recent_audits(&mut self) {
@@ -719,26 +745,19 @@ impl FactoryRuntimeService {
                 self.auth = operator_session();
             }
         }
-    }
-
-    pub fn require_role(&mut self, min_role: UserRole) -> Result<(), String> {
-        self.refresh_auth_timeout();
-        if self.auth.role < min_role {
-            return Err(format!(
-                "权限不足：当前角色「{}」，此操作需要「{}」权限（请先在顶栏登录）",
-                self.auth.role.label_zh(),
-                min_role.label_zh()
-            ));
+        if self.auth.expires_at_ms.is_some() {
+            if let Some(user) = self.users.users.iter().find(|u| u.enabled && u.username == self.auth.username) {
+                self.auth.roles = user_roles(user);
+                self.auth.permissions = role_permissions(&self.auth.roles);
+                self.auth.role = self.auth.roles.first().copied().unwrap_or(UserRole::Operator);
+            } else {
+                self.auth = operator_session();
+            }
         }
-        // Sliding expiration for privileged sessions
-        if self.auth.role > UserRole::Operator {
-            let ttl_ms = self.users.reauth_minutes.max(1) * 60_000;
-            self.auth.expires_at_ms = Some(now_ms() + ttl_ms);
-        }
-        Ok(())
     }
 
     pub fn login(&mut self, username: &str, password: &str) -> Result<AuthSession, String> {
+        if password.len()>1024 {return Err("口令长度超限".into());}
         let user = self
             .users
             .users
@@ -754,7 +773,9 @@ impl FactoryRuntimeService {
         self.auth = AuthSession {
             username: user.username.clone(),
             display_name: user.display_name.clone(),
-            role: user.role,
+            role: user_roles(user).first().copied().unwrap_or(UserRole::Operator),
+            roles: user_roles(user),
+            permissions: role_permissions(&user_roles(user)),
             authenticated_at_ms: now,
             expires_at_ms: Some(now + ttl_ms),
         };
@@ -767,9 +788,9 @@ impl FactoryRuntimeService {
     }
 
     pub fn set_user_pin(&mut self, target_username: &str, new_password: &str) -> Result<(), String> {
-        self.require_role(UserRole::Admin)?;
-        if new_password.len() < 4 {
-            return Err("口令长度至少 4 位".into());
+        self.require_permission("accounts.manage")?;
+        if new_password.len() < 4 || new_password.len()>1024 {
+            return Err("口令长度须为 4~1024 字节".into());
         }
         let user = self
             .users
@@ -780,12 +801,16 @@ impl FactoryRuntimeService {
         let salt = format!("{:016x}", now_ms() ^ 0x51a7_9c3e_u64);
         user.salt_hex = salt.clone();
         user.password_hash = hash_password(&salt, new_password);
-        self.save_users()
+        self.save_users()?;
+        self.write_audit_trace("PASSWORD_RESET", target_username, &json!({}), &json!({"credentialChanged": true}))?;
+        if self.auth.username.eq_ignore_ascii_case(target_username) { self.logout(); }
+        Ok(())
     }
 
     pub fn transition_state(&mut self, next: MachineState) -> Result<MachineState, String> {
+        self.require_permission(if next == MachineState::Maintenance || matches!(self.machine_state,MachineState::Fault|MachineState::Maintenance) { "maintenance.perform" } else if next==MachineState::OfflineTest {"recipe.edit"} else { "production.operate" })?;
         if next == MachineState::Maintenance {
-            self.require_role(UserRole::Engineer)?;
+            self.require_permission("maintenance.perform")?;
         }
         if !self.machine_state.can_transition_to(next) {
             return Err(format!(
@@ -833,12 +858,14 @@ impl FactoryRuntimeService {
         }
     }
 
-    pub fn ack_alarm(&mut self, code: &str) {
+    pub fn ack_alarm(&mut self, code: &str) -> Result<(),String> {
+        self.require_permission("production.operate")?;
         for a in &mut self.active_alarms {
             if a.code == code {
                 a.acknowledged = true;
             }
         }
+        Ok(())
     }
 
     pub fn reset_alarms(&mut self) -> TerminalStatusSnapshot {
@@ -853,6 +880,7 @@ impl FactoryRuntimeService {
     }
 
     pub fn set_lot_id(&mut self, lot_id: &str) -> Result<TerminalStatusSnapshot, String> {
+        self.require_permission("production.operate")?;
         let trimmed = lot_id.trim();
         if trimmed.is_empty() || trimmed.len() > 64 {
             return Err("LOT 号长度须在 1~64 字符内".into());
@@ -866,6 +894,7 @@ impl FactoryRuntimeService {
     }
 
     pub fn set_image_save_mode(&mut self, mode: &str) -> Result<TerminalStatusSnapshot, String> {
+        self.require_permission("station.manage")?;
         if !matches!(mode, "ng_only" | "all") {
             return Err("存图模式仅支持 ng_only 或 all".into());
         }
@@ -878,7 +907,7 @@ impl FactoryRuntimeService {
     }
 
     pub fn update_storage_policy(&mut self, policy: StoragePolicy) -> Result<TerminalStatusSnapshot, String> {
-        self.require_role(UserRole::Engineer)?;
+        self.require_permission("station.manage")?;
         let before = serde_json::to_value(&self.station.storage_policy).unwrap_or_default();
         self.station.storage_policy = policy;
         let after = serde_json::to_value(&self.station.storage_policy).unwrap_or_default();
@@ -888,7 +917,7 @@ impl FactoryRuntimeService {
     }
 
     pub fn manual_io_jog(&mut self, bits: u8) -> Result<IoSnapshot, String> {
-        self.require_role(UserRole::Engineer)?;
+        self.require_permission("maintenance.perform")?;
         if self.machine_state != MachineState::Maintenance {
             return Err("仅在 MAINTENANCE（维护态）允许手动点动 IO".into());
         }
@@ -900,16 +929,8 @@ impl FactoryRuntimeService {
         recipe_id: &str,
         next_overrides: Value,
     ) -> Result<AuditTraceRecord, String> {
-        self.require_role(UserRole::Engineer)?;
-        if self.machine_state == MachineState::AutoRun {
-            return Err("自动运行态 (AUTO_RUN) 禁止修改并提交配方参数，请先暂停或切换至就绪/维护态".into());
-        }
-        let before = self.committed_overrides.clone();
-        self.committed_overrides = next_overrides.clone();
-        let p = self.station_root.join("config").join("overrides.json");
-        fs::write(p, serde_json::to_vec_pretty(&next_overrides).map_err(|e| e.to_string())?)
-            .map_err(|e| e.to_string())?;
-        self.write_audit_trace("RECIPE_COMMIT", recipe_id, &before, &next_overrides)
+        let _ = (recipe_id, next_overrides);
+        Err("直接提交已关闭，请提交配方审批并由其他质量账号审核".into())
     }
 
     fn write_audit_trace(
@@ -922,7 +943,7 @@ impl FactoryRuntimeService {
         let safe = sanitize_segment(recipe_id);
         let dir = self.station_root.join("Audit").join(&safe);
         fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-        let ts_tag = format!("{}", now_ms());
+        let ts_tag = format!("{}", SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_nanos());
         let before_path = dir.join(format!("{ts_tag}_before.json"));
         let after_path = dir.join(format!("{ts_tag}_after.json"));
         let trace_path = dir.join(format!("{ts_tag}_trace.json"));
@@ -937,6 +958,7 @@ impl FactoryRuntimeService {
             actor_username: self.auth.username.clone(),
             actor_display_name: self.auth.display_name.clone(),
             actor_role: self.auth.role,
+            actor_roles: self.auth.roles.clone(),
             recipe_id: recipe_id.to_string(),
             lot_id: self.station.lot_id.clone(),
             changed_fields: diff_json_fields(before, after),
@@ -961,9 +983,9 @@ impl FactoryRuntimeService {
         production_trigger: bool,
     ) -> Result<(LidPkgInspectionResult, TerminalStatusSnapshot), String> {
         let mut params = LidPkgParams::default();
-        params.apply_overrides(&self.committed_overrides);
+        if !production_trigger { params.apply_overrides(&self.committed_overrides); }
         if let Some(ov) = param_overrides {
-            params.apply_overrides(ov);
+            params.apply_overrides(if production_trigger {&ov["snapshot"]["paramOverrides"]}else{ov});
         }
 
         let is_prod = production_trigger && self.machine_state == MachineState::AutoRun;
@@ -972,7 +994,7 @@ impl FactoryRuntimeService {
             .or_else(|| image_path.file_name().and_then(|n| n.to_str()).map(str::to_string))
             .unwrap_or_else(|| "frame.bmp".into());
 
-        let result = match inspect_lid_pkg_file(image_path, &params) {
+        let mut result = match inspect_lid_pkg_file(image_path, &params) {
             Ok(r) => r,
             Err(err) => {
                 if is_prod {
@@ -992,6 +1014,10 @@ impl FactoryRuntimeService {
             }
         };
 
+        if production_trigger {
+            let context=param_overrides.ok_or("生产必须提供可信完整快照")?;
+            apply_production_tolerances(&mut result,&context["bundle"],&context["snapshot"])?;
+        }
         let mut saved_image_path = None;
         if is_prod {
             // 1. Cycle-time watchdog check (500ms budget)
@@ -1159,7 +1185,7 @@ impl FactoryRuntimeService {
     }
 
     pub fn execute_storage_cleanup(&mut self) -> Result<CleanupReceipt, String> {
-        self.require_role(UserRole::Engineer)?;
+        self.require_permission("station.manage")?;
         let images_root = self.station_root.join("Images");
         let pol = self.station.storage_policy.clone();
         let mut candidates: Vec<(SystemTime, u64, PathBuf)> = Vec::new();
@@ -1205,11 +1231,15 @@ impl FactoryRuntimeService {
             &self.station_root.join("Images"),
             self.station.storage_policy.trigger_free_gb,
         );
+        let needs_bootstrap = self.users.users.is_empty()
+            && !self.station_root.join("config/users.initialized").exists();
         TerminalStatusSnapshot {
             station_root: self.station_root.to_string_lossy().into_owned(),
             machine_state: self.machine_state,
             station: self.station.clone(),
             auth: self.auth.clone(),
+            access: access_metadata(needs_bootstrap),
+            recipes: serde_json::to_value(&self.recipe_workflow).unwrap_or_default(),
             disk,
             io: self.io.snapshot(),
             shift: self.shift.clone(),
@@ -1276,7 +1306,9 @@ fn with_service<T>(f: impl FnOnce(&mut FactoryRuntimeService) -> Result<T, Strin
     if guard.is_none() {
         *guard = Some(FactoryRuntimeService::open(default_station_root())?);
     }
-    f(guard.as_mut().unwrap())
+    let service = guard.as_mut().unwrap();
+    service.refresh_auth_timeout();
+    f(service)
 }
 
 const WEBVISU_HTML: &str = r#"<!doctype html>
@@ -1388,6 +1420,19 @@ pub fn factory_set_state(state: MachineState) -> Result<TerminalStatusSnapshot, 
 }
 
 #[tauri::command]
+pub fn factory_initialize_admin(
+    username: String,
+    display_name: String,
+    password: String,
+) -> Result<TerminalStatusSnapshot, String> {
+    with_service(|s| {
+        s.initialize_admin(&username, &display_name, &password)?;
+        s.login(&username, &password)?;
+        Ok(s.status_snapshot())
+    })
+}
+
+#[tauri::command]
 pub fn factory_login(username: String, password: String) -> Result<TerminalStatusSnapshot, String> {
     with_service(|s| {
         s.login(&username, &password)?;
@@ -1434,14 +1479,14 @@ pub fn factory_execute_cleanup() -> Result<CleanupReceipt, String> {
 #[tauri::command]
 pub fn factory_ack_alarm(code: String) -> Result<TerminalStatusSnapshot, String> {
     with_service(|s| {
-        s.ack_alarm(&code);
+        s.ack_alarm(&code)?;
         Ok(s.status_snapshot())
     })
 }
 
 #[tauri::command]
 pub fn factory_reset_alarms() -> Result<TerminalStatusSnapshot, String> {
-    with_service(|s| Ok(s.reset_alarms()))
+    with_service(|s| { s.require_permission("maintenance.perform")?; Ok(s.reset_alarms()) })
 }
 
 #[tauri::command]
@@ -1463,6 +1508,7 @@ pub fn factory_commit_overrides(recipe_id: String, overrides: Value) -> Result<V
 #[tauri::command]
 pub fn factory_toggle_webvisu(enable: bool) -> Result<TerminalStatusSnapshot, String> {
     with_service(|s| {
+        s.require_permission("station.manage")?;
         if enable {
             if s.webvisu_stop.is_none() {
                 let (stop, url) = start_webvisu_server(s.station.webvisu_port)?;
@@ -1483,11 +1529,13 @@ pub async fn factory_inspect_lid_pkg_native(
     image_name: Option<String>,
     param_overrides: Option<Value>,
     production_trigger: Option<bool>,
+    recipe_id: Option<String>,
 ) -> Result<Value, String> {
     let path = PathBuf::from(image_path);
     let prod = production_trigger.unwrap_or(false);
     tauri::async_runtime::spawn_blocking(move || {
         with_service(|s| {
+            let param_overrides = s.inspection_parameters(recipe_id.as_deref(), param_overrides, prod)?;
             let (result, status) =
                 s.inspect_image_native(&path, image_name.as_deref(), param_overrides.as_ref(), prod)?;
             Ok(json!({ "result": result, "status": status }))
@@ -1501,6 +1549,7 @@ pub async fn factory_inspect_lid_pkg_native(
 pub async fn factory_pick_and_inspect_lid_pkg(
     param_overrides: Option<Value>,
     production_trigger: Option<bool>,
+    recipe_id: Option<String>,
 ) -> Result<Option<Value>, String> {
     let Some(picked) = rfd::AsyncFileDialog::new()
         .set_title("选择本地 2D 实拍图像（纯原生 Rust 推理）")
@@ -1515,6 +1564,7 @@ pub async fn factory_pick_and_inspect_lid_pkg(
     let prod = production_trigger.unwrap_or(false);
     tauri::async_runtime::spawn_blocking(move || {
         with_service(|s| {
+            let param_overrides = s.inspection_parameters(recipe_id.as_deref(), param_overrides, prod)?;
             let (result, status) =
                 s.inspect_image_native(&path, name.as_deref(), param_overrides.as_ref(), prod)?;
             Ok(Some(json!({
@@ -1610,13 +1660,10 @@ mod tests {
         assert!(svc.login("engineer", "wrong").is_err());
         let sess = svc.login("engineer", "2026").unwrap();
         assert_eq!(sess.role, UserRole::Engineer);
-        let trace = svc
-            .commit_recipe_overrides("lid-pkg", json!({"decision": {"pixelTolerancePx": 5.0}}))
-            .unwrap();
-        assert_eq!(trace.changed_fields.len(), 1);
-        assert_eq!(trace.changed_fields[0].name, "decision.pixelTolerancePx");
-        assert!(Path::new(&trace.trace_file).exists());
-
+        assert!(svc.commit_recipe_overrides("lid-pkg", json!({"a":1})).is_err());
+        assert!(svc.require_permission("recipe.submit").is_ok());
+        assert!(svc.require_permission("recipe.review").is_err());
+        svc.logout();
         // AUTO_RUN locks recipe commit
         svc.transition_state(MachineState::AutoRun).unwrap();
         assert!(svc.commit_recipe_overrides("lid-pkg", json!({"decision": {"pixelTolerancePx": 6.0}})).is_err());
@@ -1635,7 +1682,7 @@ mod tests {
     fn auto_delete_protects_ng_and_fault_images() {
         let root = temp_station("cleanup");
         let mut svc = FactoryRuntimeService::open(root.clone()).unwrap();
-        svc.login("engineer", "2026").unwrap();
+        svc.login("admin", "8888").unwrap();
 
         let ok_dir = root.join("Images/LOT-1/OK");
         let ng_dir = root.join("Images/LOT-1/NG");

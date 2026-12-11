@@ -80,6 +80,9 @@ export class WysiwygCanvas {
     this.image = null;
     this.imageUrl = null;
     this.camera = {scale: 1, tx: 0, ty: 0};
+    this._cameraMode = 'fit'; // 'fit' | 'focus' | 'manual'
+    this._pendingViewportSync = false;
+    this._lastViewport = {w: 0, h: 0};
     this.drag = null;
 
     this._bindInteractions();
@@ -147,17 +150,22 @@ export class WysiwygCanvas {
     this.render();
   }
 
-  fit() {
-    const {w, h} = this._viewportSize();
+  fit({fromViewportSync = false} = {}) {
+    const measured = this._measuredViewportSize();
+    const hasRealSize = measured.w > 0 && measured.h > 0;
+    const {w, h} = hasRealSize ? measured : this._viewportSize();
     const iw = this.image?.naturalWidth || this.sample?.width || 1280;
     const ih = this.image?.naturalHeight || this.sample?.height || 1024;
     if (w <= 0 || h <= 0) return;
+    this._cameraMode = 'fit';
+    this._pendingViewportSync = !hasRealSize;
+    if (hasRealSize) this._lastViewport = measured;
     const pad = 20;
     const scale = Math.min((w - pad * 2) / iw, (h - pad * 2) / ih);
     this.camera.scale = Math.max(0.05, scale);
     this.camera.tx = (w - iw * this.camera.scale) / 2;
     this.camera.ty = (h - ih * this.camera.scale) / 2;
-    this.render();
+    if (!fromViewportSync) this.render();
   }
 
   zoomBy(factor) {
@@ -168,17 +176,24 @@ export class WysiwygCanvas {
     this.camera.tx = cx - (cx - this.camera.tx) * ratio;
     this.camera.ty = cy - (cy - this.camera.ty) * ratio;
     this.camera.scale = next;
+    this._cameraMode = 'manual';
+    this._pendingViewportSync = false;
     this.render();
   }
 
-  focusSelection() {
-    if (!this.sample || (!this.selectedCheckId && !this.selectedWorkpieceId)) { this.fit(); return; }
+  focusSelection({fromViewportSync = false} = {}) {
+    if (!this.sample || (!this.selectedCheckId && !this.selectedWorkpieceId)) { this.fit({fromViewportSync}); return; }
     const matching = this._matchingOverlays(this.selectedCheckId, this.selectedInstanceId, this.selectedWorkpieceId);
     const allPts = matching.flatMap(pointsOf);
     const box = boundsOf(allPts);
-    if (!box) { this.fit(); return; }
-    const {w, h} = this._viewportSize();
+    if (!box) { this.fit({fromViewportSync}); return; }
+    const measured = this._measuredViewportSize();
+    const hasRealSize = measured.w > 0 && measured.h > 0;
+    const {w, h} = hasRealSize ? measured : this._viewportSize();
     if (w <= 0 || h <= 0) return;
+    this._cameraMode = 'focus';
+    this._pendingViewportSync = !hasRealSize;
+    if (hasRealSize) this._lastViewport = measured;
     const padX = Math.max(90, box.w * 0.4);
     const padY = Math.max(90, box.h * 0.4);
     const targetW = Math.max(220, box.w + padX * 2);
@@ -187,7 +202,7 @@ export class WysiwygCanvas {
     this.camera.scale = Math.max(0.15, scale);
     this.camera.tx = w / 2 - box.cx * this.camera.scale;
     this.camera.ty = h / 2 - box.cy * this.camera.scale;
-    this.render();
+    if (!fromViewportSync) this.render();
   }
 
   _matchingOverlays(checkId, instanceId, workpieceId = null) {
@@ -223,9 +238,36 @@ export class WysiwygCanvas {
     return byCheck.length ? byCheck : pool;
   }
 
-  _viewportSize() {
+  _measuredViewportSize() {
     const rect = this.root.getBoundingClientRect?.() || {width: 0, height: 0};
-    return {w: Math.round(rect.width || 720), h: Math.round(rect.height || 480)};
+    return {w: Math.round(rect.width || 0), h: Math.round(rect.height || 0)};
+  }
+
+  _viewportSize() {
+    const measured = this._measuredViewportSize();
+    return {w: measured.w || 720, h: measured.h || 480};
+  }
+
+  _syncCameraToViewport() {
+    const measured = this._measuredViewportSize();
+    if (measured.w <= 0 || measured.h <= 0) return false;
+    const sizeChanged = measured.w !== this._lastViewport.w || measured.h !== this._lastViewport.h;
+    if (!this._pendingViewportSync && !sizeChanged) return false;
+    this._lastViewport = measured;
+    if (this._pendingViewportSync || this._cameraMode === 'fit') {
+      this._pendingViewportSync = false;
+      if (this._cameraMode === 'focus' && (this.selectedCheckId || this.selectedWorkpieceId)) {
+        this.focusSelection({fromViewportSync: true});
+      } else {
+        this.fit({fromViewportSync: true});
+      }
+      return true;
+    }
+    if (this._cameraMode === 'focus' && sizeChanged) {
+      this.focusSelection({fromViewportSync: true});
+      return true;
+    }
+    return false;
   }
 
   _toScreen(p) {
@@ -254,6 +296,8 @@ export class WysiwygCanvas {
       this.camera.tx = sx - (sx - this.camera.tx) * ratio;
       this.camera.ty = sy - (sy - this.camera.ty) * ratio;
       this.camera.scale = next;
+      this._cameraMode = 'manual';
+      this._pendingViewportSync = false;
       this.render();
     }, {passive: false});
 
@@ -265,7 +309,11 @@ export class WysiwygCanvas {
     this.canvas.addEventListener('pointermove', ev => {
       if (!this.drag) return;
       const dx = ev.clientX - this.drag.x, dy = ev.clientY - this.drag.y;
-      if (Math.abs(dx) > 5 || Math.abs(dy) > 5) this.drag.moved = true;
+      if (Math.abs(dx) > 5 || Math.abs(dy) > 5) {
+        this.drag.moved = true;
+        this._cameraMode = 'manual';
+        this._pendingViewportSync = false;
+      }
       this.camera.tx = this.drag.tx + dx;
       this.camera.ty = this.drag.ty + dy;
       this.render();
@@ -440,6 +488,7 @@ export class WysiwygCanvas {
   }
 
   render() {
+    this._syncCameraToViewport();
     const ctx = this.canvas.getContext?.('2d');
     if (!ctx) return;
     const {w, h} = this._viewportSize();
@@ -501,29 +550,21 @@ export class WysiwygCanvas {
     this._drawThresholdMask(ctx, origin, sw, sh, iw, ih, isMultiWp);
     this._drawBaselineGhosts(ctx, isMultiWp);
 
-    if (this.mode === 'setup' && selectedRes && measurementDefinitionValid(selectedRes.check)) {
-      const target = selectedRes.instances.find(i => i.instanceId === this.selectedInstanceId) || selectedRes.worstInstance;
-      const evidence = checkMeasurementEvidence(this.sample, selectedRes.check, target);
-      if (!evidence) return;
-      for (const item of measurementOverlays(evidence)) {
-        ctx.save();
-        ctx.strokeStyle = item.role === 'source' ? '#f59e0b' : STATE_COLOR[target.status] || '#38bdf8';
-        ctx.lineWidth = 2;
-        if (item.role === 'source') ctx.setLineDash([5, 4]);
-        ctx.beginPath();
-        if (item.type === 'circle') {
-          const center = this._toScreen(item.geometry.center);
-          ctx.arc(center.x, center.y, item.geometry.radius * this.camera.scale, 0, Math.PI * 2);
-        } else {
-          const [first, ...rest] = item.points.map(p => this._toScreen(p));
-          ctx.moveTo(first.x, first.y);
-          for (const p of rest) ctx.lineTo(p.x, p.y);
-          if (item.closed) ctx.closePath();
+    // Prepare verified measurement evidence for the selected check WITHOUT short-circuiting
+    // context contours, sibling workpiece tap frames, tolerance bands, or value badges!
+    const selectedMeasurementDef = this.mode === 'setup' && selectedRes && measurementDefinitionValid(selectedRes.check);
+    const verifiedMeasurements = [];
+    if (selectedMeasurementDef) {
+      for (const inst of selectedRes.instances || []) {
+        const ev = checkMeasurementEvidence(this.sample, selectedRes.check, inst);
+        if (ev) {
+          verifiedMeasurements.push({
+            inst,
+            evidence: ev,
+            isTarget: !this.selectedInstanceId || inst.instanceId === this.selectedInstanceId,
+          });
         }
-        ctx.stroke();
-        ctx.restore();
       }
-      return;
     }
 
     // 3. Draw anchored overlays
@@ -561,6 +602,9 @@ export class WysiwygCanvas {
 
       const matchesWp = !this.selectedWorkpieceId || ovWpId === this.selectedWorkpieceId;
       const isSelectedCheck = !this.selectedCheckId || effCheckId === this.selectedCheckId;
+      // Avoid double-drawing the exact selected check's raw overlay when verified measurement
+      // evidence will render its authoritative circle/radius/normal + tolerance band below.
+      if (selectedMeasurementDef && matchesWp && isSelectedCheck && verifiedMeasurements.length > 0) continue;
       const isSelectedInst = !this.selectedInstanceId
         || inst?.instanceId === this.selectedInstanceId
         || ov.instanceId === this.selectedInstanceId
@@ -863,6 +907,138 @@ export class WysiwygCanvas {
             }
           }
         }
+      }
+    }
+
+    // 3B. Paint verified measurement evidence (equivalent circle + radius R + source contour,
+    //     or normal segment + datum edge + tolerance band + value badge) ON TOP of context overlays.
+    if (selectedMeasurementDef) {
+      const tol = selectedRes.tolerance;
+      const scalePxPerUnit = this.camera.scale / (selectedRes.check.scaleFactor || 1);
+      for (const {inst, evidence, isTarget} of verifiedMeasurements) {
+        const col = STATE_COLOR[inst.status] || '#38bdf8';
+        const alpha = isTarget ? 1 : 0.55;
+        const deltaStr = inst.delta ? (inst.delta > 0 ? ` +${inst.delta}↑` : ` ${inst.delta}↓`) : '';
+        for (const item of measurementOverlays(evidence)) {
+          if (item.type === 'line' && item.role === 'measurement' && selectedRes.check.displayKind === 'linear' && item.points.length === 2) {
+            const p0 = this._toScreen(item.points[0]);
+            const p1 = this._toScreen(item.points[1]);
+            if ((isTarget || inst.status === 'NG') && tol?.specEnabled && Number.isFinite(tol.lsl) && Number.isFinite(tol.usl)) {
+              const dx = p1.x - p0.x, dy = p1.y - p0.y;
+              const len = Math.hypot(dx, dy);
+              if (len > 4) {
+                const ux = dx / len, uy = dy / len;
+                const nx = -uy, ny = ux;
+                const bandHalf = isTarget ? 10 : 6;
+                const dMin = tol.lsl * scalePxPerUnit;
+                const dMax = tol.usl * scalePxPerUnit;
+                const a1 = {x: p0.x + ux * dMin, y: p0.y + uy * dMin};
+                const a2 = {x: p0.x + ux * dMax, y: p0.y + uy * dMax};
+                ctx.save();
+                ctx.globalAlpha = isTarget ? 0.34 : 0.2;
+                ctx.fillStyle = '#34d399';
+                ctx.beginPath();
+                ctx.moveTo(a1.x + nx * bandHalf, a1.y + ny * bandHalf);
+                ctx.lineTo(a2.x + nx * bandHalf, a2.y + ny * bandHalf);
+                ctx.lineTo(a2.x - nx * bandHalf, a2.y - ny * bandHalf);
+                ctx.lineTo(a1.x - nx * bandHalf, a1.y - ny * bandHalf);
+                ctx.closePath();
+                ctx.fill();
+                ctx.globalAlpha = isTarget ? 0.9 : 0.55;
+                ctx.strokeStyle = '#34d399';
+                ctx.lineWidth = 1.4;
+                for (const endPt of [a1, a2]) {
+                  ctx.beginPath();
+                  ctx.moveTo(endPt.x + nx * (bandHalf + 3), endPt.y + ny * (bandHalf + 3));
+                  ctx.lineTo(endPt.x - nx * (bandHalf + 3), endPt.y - ny * (bandHalf + 3));
+                  ctx.stroke();
+                }
+                if (len > dMax) {
+                  ctx.strokeStyle = '#f87171';
+                  ctx.lineWidth = 3.5;
+                  ctx.beginPath(); ctx.moveTo(a2.x, a2.y); ctx.lineTo(p1.x, p1.y); ctx.stroke();
+                } else if (len < dMin) {
+                  ctx.strokeStyle = '#f87171';
+                  ctx.lineWidth = 3.5;
+                  ctx.beginPath(); ctx.moveTo(p1.x, p1.y); ctx.lineTo(a1.x, a1.y); ctx.stroke();
+                }
+                ctx.restore();
+              }
+            }
+            ctx.save();
+            ctx.globalAlpha = alpha;
+            ctx.strokeStyle = col;
+            ctx.lineWidth = isTarget ? 3.0 : 1.9;
+            ctx.beginPath(); ctx.moveTo(p0.x, p0.y); ctx.lineTo(p1.x, p1.y); ctx.stroke();
+            ctx.fillStyle = col;
+            for (const pt of [p0, p1]) {
+              ctx.beginPath(); ctx.arc(pt.x, pt.y, isTarget ? 3.8 : 2.5, 0, Math.PI * 2); ctx.fill();
+            }
+            ctx.restore();
+            if ((isTarget || inst.status === 'NG') && Number.isFinite(inst.value)) {
+              badges.push({
+                x: (p0.x + p1.x) / 2 + 8,
+                y: (p0.y + p1.y) / 2 - 12,
+                text: `${inst.targetId || inst.label || ''} ${inst.value} ${selectedRes.check.unit}${deltaStr}`.trim(),
+                color: col,
+                priority: isTarget ? 4 : 2,
+              });
+            }
+            continue;
+          }
+
+          ctx.save();
+          ctx.globalAlpha = alpha;
+          ctx.strokeStyle = item.role === 'source' ? '#f59e0b' : col;
+          ctx.lineWidth = item.role === 'source' ? 1.8 : (isTarget ? 2.6 : 1.8);
+          if (item.role === 'source') ctx.setLineDash([5, 4]);
+          ctx.beginPath();
+          if (item.type === 'circle') {
+            const center = this._toScreen(item.geometry.center);
+            const rPx = item.geometry.radius * this.camera.scale;
+            ctx.arc(center.x, center.y, rPx, 0, Math.PI * 2);
+            ctx.stroke();
+            // Center crosshair marker
+            ctx.setLineDash([]);
+            ctx.lineWidth = 1.6;
+            ctx.beginPath();
+            ctx.moveTo(center.x - 5, center.y); ctx.lineTo(center.x + 5, center.y);
+            ctx.moveTo(center.x, center.y - 5); ctx.lineTo(center.x, center.y + 5);
+            ctx.stroke();
+            if ((isTarget || inst.status === 'NG') && Number.isFinite(inst.value)) {
+              badges.push({
+                x: center.x + rPx + 8,
+                y: center.y - 12,
+                text: `${inst.targetId || ''} R ${inst.value} ${selectedRes.check.unit}${deltaStr}`.trim(),
+                color: col,
+                priority: isTarget ? 4 : 2,
+              });
+            }
+          } else {
+            const [first, ...rest] = item.points.map(p => this._toScreen(p));
+            ctx.moveTo(first.x, first.y);
+            for (const p of rest) ctx.lineTo(p.x, p.y);
+            if (item.closed) ctx.closePath();
+            ctx.stroke();
+            if (item.role === 'radius' && rest.length) {
+              const midX = (first.x + rest[0].x) / 2;
+              const midY = (first.y + rest[0].y) / 2;
+              ctx.fillStyle = col;
+              ctx.font = '700 11.5px "JetBrains Mono", ui-monospace, monospace';
+              ctx.fillText('R', midX - 4, midY - 5);
+            }
+          }
+          ctx.restore();
+        }
+      }
+      if (!verifiedMeasurements.length && !['NOT_FOUND', 'BLOCKED_UPSTREAM', 'FAULT'].includes(selectedRes.status)) {
+        badges.push({
+          x: 14,
+          y: 52,
+          text: `⚠ ${selectedRes.check.title} · 当前样本暂无实测标线`,
+          color: '#fb923c',
+          priority: 5,
+        });
       }
     }
 

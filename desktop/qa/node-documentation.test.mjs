@@ -76,7 +76,7 @@ test('output-mode fast refresh opens, preserves scrolling, updates and closes th
 });
 
 test('illustrated node article uses isolated diagrams and its controls update the explanation',async()=>{
- const article=await fs.readFile(path.join(desktop,'agent-packages/agentcv-cv/skills/cv/references/node-documentation-example.md'),'utf8');
+ const article=await fs.readFile(path.join(desktop,'qa/fixtures/node-documentation-example.md'),'utf8');
  const {createHarness}=require('./workflow-ui-harness.cjs'),h=await createHarness();
  try{
   const scheme=plan();scheme.operatorGraph.nodes[0].documentation=article;
