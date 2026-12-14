@@ -1086,7 +1086,7 @@ test('Ontology view distinguishes blank state, reviews pending drafts, and never
   assert.ok(host.body.querySelector('.v2-ontology-pending'));
   assert.match(host.body.textContent, /待核对本体草案/);
   assert.match(host.body.textContent, /Kovar 内缘/);
-  assert.match(host.body.textContent, /SOURCES/);
+  assert.match(host.body.textContent, /依据来源/);
 
   // Human clicks confirm -> promotes to rev.1 and removes pending banner
   host.body.querySelector('.v2-ontology-confirm').click();

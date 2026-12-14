@@ -1825,3 +1825,241 @@ test('machineSpec contract, PLC point-table CSV import, feedback-driven colors, 
   assert.equal(host.querySelector('[data-pos-id="pos_cam"]').disabled, true);
   assert.match(host.querySelector('.fh-hw-topbar').textContent, /自动运行态锁定全部手动机构/);
 });
+
+test('uncompiled/stale scheme exposes concrete error reason, persistent badge, and one-click quick recompile', async t => {
+  const {runDatasetScheme} = await import('../src/workpiece-runner.js');
+  const {SessionStore} = await import('../src/v2/session-store.js');
+
+  // 1) Build a valid workpiece scheme bound to understanding v1, then advance understanding to v2 (UNDERSTANDING_STALE)
+  const store = new SessionStore();
+  store.project.data.understanding = {
+    schema: 'agentcv-understanding-1',
+    revision: 2,
+    current: {
+      revision: 2,
+      at: '2026-12-12T00:00:00Z',
+      content: {
+        objects: [{id: 'part', name: '待检工件', state: 'confirmed', note: '已更新描述'}],
+        quantities: [{id: 'score', name: '亮带占比', unit: 'ratio', state: 'confirmed'}],
+        relations: [],
+        defects: [],
+        lighting: [],
+        questions: [],
+      },
+    },
+    history: [],
+    pending: null,
+  };
+  store.project.data.purposeScheme = {
+    schema: 'agentcv-purpose-scheme-2',
+    id: 'stale-rebind-test',
+    execution: {unit: 'workpiece', inputSlots: [{id: 'primary', required: true}]},
+    understanding: {revision: 1, fingerprint: 'meaning-1:old-stale-fp', aboutIds: ['part', 'score']},
+    classificationSpec: {
+      schema: 'agentcv-classification-spec-1',
+      id: 'cls-stale-test',
+      provenance: [{type: 'human', status: 'confirmed', ref: 'qa'}],
+      categories: [{id: 'OK', label: '合格', quality: 'good'}, {id: 'NG', label: '不良', quality: 'bad'}],
+      metrics: [{id: 'score_ok', type: 'boolean'}],
+      rules: [
+        {id: 'r_ok', priority: 1, categoryId: 'OK', when: {metric: 'score_ok', equals: true}},
+        {id: 'r_ng', priority: 2, categoryId: 'NG', when: {metric: 'score_ok', equals: false}},
+      ],
+      conflicts: {mode: 'priority', priority: ['r_ng', 'r_ok']},
+      coverage: {policy: 'exhaustive'},
+      missing: {NOT_FOUND: 'NG', MISSING: 'NG', SKIPPED: 'NG'},
+      aggregation: {mode: 'priority', priority: ['NG', 'OK']},
+      fault: {exit: 'FAULT'},
+    },
+    metricBindings: [{metric: 'score_ok', nodeId: 'n1', path: 'ok', quantityId: 'score'}],
+    operatorGraph: {
+      nodes: [{
+        id: 'n1',
+        title: '检测节点',
+        aboutIds: ['part', 'score'],
+        code: 'result={"ok": True}',
+        parameters: {},
+        expected_outputs: [{id: 'res', type: 'evidence', role: 'result', dataContract: {kind: 'json'}, meaning: {aboutIds: ['score'], role: 'measurement'}}],
+        documentation: '用于测试本体过期重编。',
+        justification: {
+          problemStatement: '验证检测含义变更后的快速重编流程',
+          reasoning: '最小合规单节点方案',
+          acceptanceChecks: [{id: 'chk_res', description: '产物存在', check: {kind: 'artifact', type: 'evidence', id: 'res'}, onFailure: 'UNKNOWN'}],
+        },
+      }],
+      edges: [],
+    },
+  };
+
+  // runDatasetScheme surfaces the concrete error reason instead of swallowing compilation.errors
+  await assert.rejects(
+    () => runDatasetScheme(store.project, async () => ({})),
+    err => err.code === 'SCHEME_COMPILE_FAILED' && /检测含义已改变/.test(err.message),
+  );
+
+  // SessionStore detects uncompiled/stale status + canQuickRebind + ontology conflict count
+  const beforeComp = store.getSchemeCompilation({force: true});
+  assert.equal(beforeComp.hasScheme, true);
+  assert.equal(beforeComp.ok, false);
+  assert.equal(beforeComp.canQuickRebind, true);
+  assert.match(beforeComp.summary, /检测含义已改变/);
+  assert.equal(store.ontologyExceptions().conflict, 1);
+
+  // One-click quickRecompileScheme rebinds to v2 and passes strict compilation
+  const recompiled = await store.quickRecompileScheme({save: false});
+  assert.equal(recompiled.ok, true);
+  assert.equal(recompiled.rebound, true);
+  const afterComp = store.getSchemeCompilation({force: true});
+  assert.equal(afterComp.ok, true);
+  assert.equal(store.project.purposeScheme.understanding.revision, 2);
+  assert.equal(store.ontologyExceptions().conflict, 0);
+
+  // 2) FactoryRuntimeHmi surfaces visible topbar badge + Setup HUD quick-compile button and clears after clicking
+  const {JSDOM} = createRequire(import.meta.url)('../../qa/node_modules/jsdom');
+  const dom = new JSDOM('<!doctype html><html><body><div id="host"></div></body></html>');
+  const prevWindow = globalThis.window;
+  const prevDocument = globalThis.document;
+  const prevNode = globalThis.Node;
+  const prevResizeObserver = globalThis.ResizeObserver;
+  globalThis.window = dom.window;
+  globalThis.document = dom.window.document;
+  globalThis.Node = dom.window.Node;
+  globalThis.ResizeObserver = class { observe() {} disconnect() {} };
+  t.after(() => {
+    globalThis.window = prevWindow;
+    globalThis.document = prevDocument;
+    globalThis.Node = prevNode;
+    globalThis.ResizeObserver = prevResizeObserver;
+    dom.window.close();
+  });
+
+  const bundle = compileFactoryBundle(padcProjectFixture());
+  const host = dom.window.document.getElementById('host');
+  let quickCompileCalls = 0;
+  const hmi = new FactoryRuntimeHmi(host, {
+    bundle,
+    initialTab: 'setup',
+    previewMode: true,
+    schemeCompilation: {
+      hasScheme: true,
+      ok: false,
+      canQuickRebind: true,
+      summary: '检测含义已改变；旧方案需重新核对及回归',
+      errors: [{code: 'UNDERSTANDING_STALE', path: 'understanding.fingerprint', message: '检测含义已改变；旧方案需重新核对及回归'}],
+    },
+    onQuickCompile: async () => {
+      quickCompileCalls += 1;
+      return {ok: true, text: '已重新绑定最新本体并编译通过', compilation: {hasScheme: true, ok: true, errors: [], canQuickRebind: false, summary: ''}};
+    },
+  });
+  t.after(() => hmi.destroy());
+
+  const badge = host.querySelector('.fh-compile-badge');
+  assert.equal(badge.hidden, false);
+  assert.match(badge.textContent, /方案待重编/);
+  const hudQuickBtn = host.querySelector('.fh-preview-action-btn');
+  assert.ok(hudQuickBtn);
+  assert.match(hudQuickBtn.textContent, /一键重新编译/);
+
+  hudQuickBtn.click();
+  await new Promise(r => setTimeout(r, 20));
+  assert.equal(quickCompileCalls, 1);
+  assert.equal(host.querySelector('.fh-compile-badge').hidden, true);
+});
+
+test('actionable issue queue resolves ontology open questions in-place, updates exception count, and auto-rebinds scheme', async () => {
+  const {SessionStore} = await import('../src/v2/session-store.js');
+  const store = new SessionStore();
+  store.project.data.understanding = {
+    schema: 'agentcv-project-understanding-1',
+    revision: 1,
+    current: {
+      id: 'rev-1',
+      revision: 1,
+      at: '2026-12-12T00:00:00Z',
+      actor: 'human',
+      reason: '初始本体',
+      content: {
+        goal: '验证待决项直接结项与自动重编',
+        sources: [{id: 'src-1', kind: 'human', ref: 'init', text: '初始说明'}],
+        objects: [{id: 'part', name: '待检工件', description: '主工件', state: 'known', sourceIds: ['src-1']}],
+        relations: [],
+        quantities: [{id: 'score', name: '亮带占比', description: '亮带占比', unit: 'ratio', subjectIds: ['part'], state: 'known', sourceIds: ['src-1']}],
+        defects: [],
+        conditions: [],
+        questions: [
+          {id: 'q_band', name: '焊道宽度范围确认', description: '暂按 5-30px 取样', aboutIds: ['part'], state: 'unresolved', sourceIds: ['src-1']},
+          {id: 'q_lot', name: '跨批次复核', description: '换批次复核阈值', aboutIds: ['score'], state: 'assumed', sourceIds: ['src-1']},
+        ],
+      },
+    },
+    history: [],
+    pending: null,
+    observations: [],
+    reviews: [],
+  };
+  store.project.data.purposeScheme = {
+    schema: 'agentcv-purpose-scheme-2',
+    id: 'actionable-resolve-test',
+    execution: {unit: 'workpiece', inputSlots: [{id: 'primary', required: true}]},
+    understanding: {revision: 1, fingerprint: 'meaning-1:stale', aboutIds: ['part', 'score']},
+    classificationSpec: {
+      schema: 'agentcv-classification-spec-1',
+      id: 'cls-act-test',
+      provenance: [{type: 'human', status: 'confirmed', ref: 'qa'}],
+      categories: [{id: 'OK', label: '合格', quality: 'good'}, {id: 'NG', label: '不良', quality: 'bad'}],
+      metrics: [{id: 'score_ok', type: 'boolean'}],
+      rules: [
+        {id: 'r_ok', categoryId: 'OK', when: {metric: 'score_ok', equals: true}},
+        {id: 'r_ng', categoryId: 'NG', when: {metric: 'score_ok', equals: false}},
+      ],
+      conflicts: {mode: 'priority', priority: ['r_ng', 'r_ok']},
+      coverage: {policy: 'exhaustive'},
+      missing: {NOT_FOUND: 'NG', MISSING: 'NG', SKIPPED: 'NG'},
+      aggregation: {mode: 'priority', priority: ['NG', 'OK']},
+      fault: {exit: 'FAULT'},
+    },
+    metricBindings: [{metric: 'score_ok', nodeId: 'n1', path: 'ok', quantityId: 'score'}],
+    operatorGraph: {
+      nodes: [{
+        id: 'n1',
+        title: '检测节点',
+        aboutIds: ['part', 'score'],
+        code: 'result={"ok": True}',
+        parameters: {},
+        expected_outputs: [{id: 'res', type: 'evidence', role: 'result', dataContract: {kind: 'json'}, meaning: {aboutIds: ['score'], role: 'measurement'}}],
+        documentation: '用于测试直接结项。',
+        justification: {
+          problemStatement: '验证待决项直接结项',
+          reasoning: '最小合规单节点',
+          acceptanceChecks: [{id: 'chk_res', description: '产物存在', check: {kind: 'artifact', type: 'evidence', id: 'res'}, onFailure: 'UNKNOWN'}],
+        },
+      }],
+      edges: [],
+    },
+  };
+
+  const before = store.getActionableIssues();
+  assert.equal(before.conflicts.length, 1);
+  assert.equal(before.conflicts[0].canQuickRebind, true);
+  assert.equal(before.unsettled.length, 2);
+  assert.equal(before.total, 3);
+
+  // Resolving q_band with an explicit conclusion commits human revision, drops unsettled to 1, and auto-rebinds the stale scheme!
+  const r1 = await store.resolveOntologyEntry('q_band', {decision: 'known', note: '维持 5-30px 焊道取样区间', save: false});
+  assert.equal(r1.ok, true);
+  assert.equal(r1.rebound, true);
+  const mid = store.getActionableIssues();
+  assert.equal(mid.conflicts.length, 0);
+  assert.equal(mid.unsettled.length, 1);
+  assert.equal(mid.unsettled[0].id, 'q_lot');
+  assert.equal(store.getSchemeCompilation({force: true}).ok, true);
+
+  // Resolving the remaining q_lot clears all exceptions to 0
+  const r2 = await store.resolveOntologyEntry('q_lot', {decision: 'known', save: false});
+  assert.equal(r2.ok, true);
+  const after = store.getActionableIssues();
+  assert.equal(after.total, 0);
+  assert.equal(store.ontologyExceptions().total, 0);
+  assert.equal(store.getSchemeCompilation({force: true}).ok, true);
+});

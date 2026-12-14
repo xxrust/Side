@@ -75,7 +75,11 @@ export async function runDatasetScheme(project,execute,options={}){
  qaPhase('runner-validation-start');
  const compilation=validateProjectScheme(project,project.data.purposeScheme,{mode:'scheme',sampleEvaluation:options.sampleEvaluation===true});
  qaPhase('runner-validation-complete');
- if(!compilation.ok){const error=Error('方案未编译：先读errors/questions补齐分类、前提、依据。');error.code='SCHEME_COMPILE_FAILED';error.audit=compilation;throw error;}
+ if(!compilation.ok){
+  const summary=(compilation.errors||[]).map(e=>e.message||e.code).filter(Boolean).slice(0,2).join('；');
+  const error=Error(summary?`方案未编译：${summary}`:'方案未编译：先读errors/questions补齐分类、前提、依据。');
+  error.code='SCHEME_COMPILE_FAILED';error.audit=compilation;throw error;
+ }
  if(project.data.purposeScheme?.execution?.unit!=='workpiece')throw Error('逐件runner需要execution.unit=workpiece；旧方案请使用legacy入口。');
  if(schemeRequiresPhysicalCalibration(project.data.purposeScheme)){
   const refs=new Set(Object.values(project.data.purposeScheme?.execution?.referenceInputs||{}));

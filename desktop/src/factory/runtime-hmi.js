@@ -170,16 +170,29 @@ function computeSampleVisualDiff(baseline, live) {
 }
 
 export class FactoryRuntimeHmi {
-  constructor(mountEl, {bundle, station = {}, initialTab = 'monitor', previewMode = false, onBackToStudio = null, onPreviewParams = null} = {}) {
+  constructor(mountEl, {
+    bundle,
+    station = {},
+    initialTab = 'monitor',
+    previewMode = false,
+    schemeCompilation = null,
+    onBackToStudio = null,
+    onQuickCompile = null,
+    onSendCompileFixToAgent = null,
+    onPreviewParams = null,
+  } = {}) {
     this.mountEl = mountEl;
     this.bundle = bundle;
     this.previewMode = Boolean(previewMode);
+    this.schemeCompilation = schemeCompilation;
     this.station = {
       plantId: station.plantId || 'PLANT-01',
       lineId: station.lineId || 'LINE-A',
       stationId: station.stationId || 'VISION-01',
     };
     this.onBackToStudio = onBackToStudio;
+    this.onQuickCompile = onQuickCompile;
+    this.onSendCompileFixToAgent = onSendCompileFixToAgent;
     this.onPreviewParams = onPreviewParams;
     this._lastNativeStatusSig = null;
     this.activeTunableParam = null;
@@ -284,7 +297,8 @@ export class FactoryRuntimeHmi {
       onChange: () => {
         if (this.activeTab === 'manual' && this.manualSubTab === 'hardware') {
           this.renderManual();
-          this._syncTopbarHardwareLeds();
+          this._syncTopbarCompileBadge();
+    this._syncTopbarHardwareLeds();
         } else {
           this.render();
         }
@@ -1314,11 +1328,21 @@ export class FactoryRuntimeHmi {
       el('strong', 'fh-recipe-name', `${this.bundle.manifest.name} · v${this.bundle.manifest.version}`),
     );
     this.stateBadgeEl = el('span', 'fh-state-badge is-ready', '就绪 READY');
+    this.compileBadgeBtn = el('button', 'fh-compile-badge', '⚠ 方案未编译');
+    this.compileBadgeBtn.type = 'button';
+    this.compileBadgeBtn.hidden = true;
+    this.compileBadgeBtn.onclick = () => {
+      if (this.schemeCompilation?.canQuickRebind && this.onQuickCompile) {
+        void this._triggerQuickCompile({retryPreview: this._hasActiveParamOverrides()});
+      } else {
+        this._openCompileErrorModal();
+      }
+    };
     this.hwPlcLedEl = el('span', 'fh-hw-led', 'PLC ●');
     this.hwPlcLedEl.hidden = true;
     this.hwCamLedEl = el('span', 'fh-hw-led', '相机 ●');
     this.hwCamLedEl.hidden = true;
-    brand.append(this.stateBadgeEl, this.hwPlcLedEl, this.hwCamLedEl);
+    brand.append(this.stateBadgeEl, this.compileBadgeBtn, this.hwPlcLedEl, this.hwCamLedEl);
 
     this.nav = el('nav', 'fh-nav');
     this.nav.setAttribute('role', 'tablist');
@@ -1507,6 +1531,124 @@ export class FactoryRuntimeHmi {
         : 'vision';
     this.render();
     this._toast(toastText, 'ok');
+  }
+
+  _syncTopbarCompileBadge() {
+    if (!this.compileBadgeBtn) return;
+    const comp = this.schemeCompilation;
+    if (!comp?.hasScheme || comp.ok) {
+      this.compileBadgeBtn.hidden = true;
+      return;
+    }
+    this.compileBadgeBtn.hidden = false;
+    this.compileBadgeBtn.className = `fh-compile-badge${comp.canQuickRebind ? ' is-rebindable' : ' is-error'}`;
+    this.compileBadgeBtn.textContent = comp.canQuickRebind
+      ? '⚠ 方案待重编 · 点此编译'
+      : `⚠ 方案未编译 (${comp.errors?.length || 1})`;
+    this.compileBadgeBtn.title = comp.summary || '当前方案未通过编译，点击查看原因或重新编译';
+  }
+
+  async _triggerQuickCompile({retryPreview = false} = {}) {
+    if (typeof this.onQuickCompile !== 'function') {
+      this._openCompileErrorModal();
+      return;
+    }
+    this.paramPreviewState = {status: 'computing', text: '⟳ 正在重新编译方案…'};
+    this._renderSetupPreviewHud();
+    try {
+      const res = await this.onQuickCompile();
+      if (res?.compilation) {
+        this.schemeCompilation = res.compilation;
+      } else if (res?.ok) {
+        this.schemeCompilation = {hasScheme: true, ok: true, errors: [], canQuickRebind: false, summary: ''};
+      }
+      this._syncTopbarCompileBadge();
+      if (res?.ok) {
+        this._toast(res.text || '方案已重新编译通过', 'ok');
+        this.paramPreviewState = null;
+        this._renderSetupPreviewHud();
+        if (retryPreview && this._hasActiveParamOverrides()) {
+          this._scheduleLiveParamPreview(this.activeTunableParam, {immediate: true});
+        }
+      } else {
+        this.paramPreviewState = {
+          status: 'error',
+          compileError: true,
+          canQuickRebind: false,
+          errors: res?.errors || this.schemeCompilation?.errors || [],
+          text: `⚠ ${res?.text || '方案编译未通过'}`,
+        };
+        this._renderSetupPreviewHud();
+        this._openCompileErrorModal();
+      }
+    } catch (err) {
+      this.paramPreviewState = {
+        status: 'error',
+        compileError: true,
+        canQuickRebind: Boolean(this.schemeCompilation?.canQuickRebind),
+        errors: this.schemeCompilation?.errors || [],
+        text: `⚠ 快速编译失败：${err?.message || err}`,
+      };
+      this._renderSetupPreviewHud();
+    }
+  }
+
+  _openCompileErrorModal() {
+    const comp = this.schemeCompilation;
+    const errors = comp?.errors || this.paramPreviewState?.errors || [];
+    const dlg = el('div', 'fh-modal-backdrop');
+    const card = el('div', 'fh-modal-card');
+    card.append(
+      el('h3', '', comp?.canQuickRebind ? '方案待重新编译（本体已更新）' : `方案未编译（${errors.length || 1} 项错误）`),
+      el('p', 'fh-muted', comp?.summary || '当前方案未通过结构或共同理解编译校验，实时调参与产线运行已暂停。'),
+    );
+    if (errors.length) {
+      const list = el('div', 'fh-compile-err-list');
+      for (const err of errors.slice(0, 6)) {
+        const row = el('div', 'fh-compile-err-item');
+        row.append(
+          el('strong', '', `${err.code || 'ERROR'}${err.path ? ` · ${err.path}` : ''}`),
+          el('div', '', err.message || '方案校验失败'),
+        );
+        if (err.hint) row.append(el('div', 'fh-muted', err.hint));
+        list.append(row);
+      }
+      card.append(list);
+    }
+    const row = el('div', 'fh-modal-foot');
+    if (comp?.canQuickRebind && this.onQuickCompile) {
+      const quickBtn = el('button', 'fh-foot-btn is-primary', '⚡ 一键重新编译');
+      quickBtn.type = 'button';
+      quickBtn.onclick = async () => {
+        dlg.remove();
+        await this._triggerQuickCompile({retryPreview: this._hasActiveParamOverrides()});
+      };
+      row.append(quickBtn);
+    }
+    if (this.onSendCompileFixToAgent) {
+      const fixBtn = el('button', `fh-foot-btn${comp?.canQuickRebind ? '' : ' is-primary'}`, '返回 Studio 交给 Agent 修复');
+      fixBtn.type = 'button';
+      fixBtn.onclick = () => {
+        dlg.remove();
+        this.onSendCompileFixToAgent(errors);
+      };
+      row.append(fixBtn);
+    } else if (this.onBackToStudio) {
+      const backBtn = el('button', 'fh-foot-btn is-primary', '返回 Studio 检查');
+      backBtn.type = 'button';
+      backBtn.onclick = () => {
+        dlg.remove();
+        this.onBackToStudio();
+      };
+      row.append(backBtn);
+    }
+    const closeBtn = el('button', 'fh-foot-btn', '关闭');
+    closeBtn.type = 'button';
+    closeBtn.onclick = () => dlg.remove();
+    row.append(closeBtn);
+    card.append(row);
+    dlg.append(card);
+    this.shell.append(dlg);
   }
 
   _syncTopbarHardwareLeds() {
@@ -1721,7 +1863,14 @@ export class FactoryRuntimeHmi {
     if (!this.setupPreviewHud) return;
     const thrPreview = this._activeGrayThresholdPreview();
     const rasterPreview = this._activeNodeRasterPreview();
-    const st = this.paramPreviewState;
+    const uncompiled = Boolean(this.schemeCompilation?.hasScheme && !this.schemeCompilation.ok);
+    const st = this.paramPreviewState || (uncompiled ? {
+      status: 'error',
+      compileError: true,
+      canQuickRebind: Boolean(this.schemeCompilation.canQuickRebind),
+      errors: this.schemeCompilation.errors || [],
+      text: `⚠ ${this.schemeCompilation.canQuickRebind ? '方案待重编' : '方案未编译'}：${this.schemeCompilation.summary || '请先编译方案'}`,
+    } : null);
     if (!st && !thrPreview && !rasterPreview) {
       this.setupPreviewHud.hidden = true;
       this.setupPreviewHud.replaceChildren();
@@ -1732,6 +1881,24 @@ export class FactoryRuntimeHmi {
     if (st) {
       const badge = el('span', `fh-preview-pill is-${st.status}`, st.text);
       this.setupPreviewHud.append(badge);
+      if (st.compileError) {
+        if (st.canQuickRebind && this.onQuickCompile) {
+          const quickBtn = el('button', 'fh-preview-action-btn is-primary', '⚡ 一键重新编译');
+          quickBtn.type = 'button';
+          quickBtn.onclick = () => void this._triggerQuickCompile({retryPreview: this._hasActiveParamOverrides()});
+          this.setupPreviewHud.append(quickBtn);
+        } else if (this.onSendCompileFixToAgent) {
+          const fixBtn = el('button', 'fh-preview-action-btn is-primary', '交给 Agent 修复');
+          fixBtn.type = 'button';
+          fixBtn.onclick = () => this.onSendCompileFixToAgent(st.errors || this.schemeCompilation?.errors || []);
+          this.setupPreviewHud.append(fixBtn);
+        } else if (this.onBackToStudio) {
+          const backBtn = el('button', 'fh-preview-action-btn', '查看原因');
+          backBtn.type = 'button';
+          backBtn.onclick = () => this._openCompileErrorModal();
+          this.setupPreviewHud.append(backBtn);
+        }
+      }
     }
     if (thrPreview) {
       const toggle = el('button', `fh-preview-mask-btn${thrPreview.enabled ? ' is-on' : ''}`,
@@ -1860,16 +2027,34 @@ export class FactoryRuntimeHmi {
           this.syncCanvases(false);
           this._renderSetupPreviewHud();
         } else {
+          const isCompileErr = res?.code === 'SCHEME_COMPILE_FAILED';
+          if (isCompileErr) {
+            this.schemeCompilation = {
+              hasScheme: true,
+              ok: false,
+              canQuickRebind: Boolean(res.canQuickRebind),
+              errors: res.errors || [],
+              summary: (res.reason || '').replace(/^方案未编译：/, ''),
+            };
+            this._syncTopbarCompileBadge();
+          }
           this.paramPreviewState = {
             status: res?.mode === 'static' ? 'static' : 'error',
+            compileError: isCompileErr,
+            canQuickRebind: Boolean(res?.canQuickRebind),
+            errors: res?.errors || [],
             text: res?.reason ? `⚠ ${res.reason}` : '⚠ 实算预览未返回结果',
           };
           this._renderSetupPreviewHud();
         }
       } catch (err) {
         if (seq !== this._previewSeq || ctrl.signal.aborted) return;
+        const isCompileErr = err?.code === 'SCHEME_COMPILE_FAILED';
         this.paramPreviewState = {
           status: 'error',
+          compileError: isCompileErr,
+          canQuickRebind: Boolean(this.schemeCompilation?.canQuickRebind),
+          errors: err?.audit?.errors || this.schemeCompilation?.errors || [],
           text: `⚠ 实算失败：${err?.message || err}`,
         };
         this._renderSetupPreviewHud();
@@ -1930,6 +2115,7 @@ export class FactoryRuntimeHmi {
       this.stateBadgeEl.textContent = sm.label;
       this.stateBadgeEl.className = `fh-state-badge is-${sm.tone}`;
     }
+    this._syncTopbarCompileBadge();
     this._syncTopbarHardwareLeds();
     const nativeAlarms = this.nativeStatus?.activeAlarms || [];
     const mergedAlarms = [...nativeAlarms, ...evaluation.alarms];

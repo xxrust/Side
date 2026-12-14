@@ -543,6 +543,7 @@ export function renderOntologyExplorer({
   content,
   pending = null,
   ex = {},
+  actionableIssues = null,
   viewMode = 'graph',
   selectedId = null,
   filterKind = 'all',
@@ -550,6 +551,9 @@ export function renderOntologyExplorer({
   onStateChange,
   onConfirmPending,
   onRejectPending,
+  onQuickRecompile,
+  onResolveEntry,
+  onOpenIssueCenter,
   onTriggerDefine,
   onQuote,
   onExportHtml,
@@ -581,11 +585,11 @@ export function renderOntologyExplorer({
   tabs.setAttribute('role', 'tablist');
   tabs.setAttribute('aria-label', '本体视图');
   const tabButtons = new Map();
-  const openCount = model.questions.length;
+  const openCount = model.questions.filter(q => q.state !== 'known' && q.state !== 'refuted').length;
   const tabDefs = [
     ['graph', '关系图'],
-    ['framework', openCount ? `框架总览 · ${openCount} 未决` : '框架总览'],
-    ['list', `清单 · ${model.entries.length}`],
+    ['framework', openCount ? `总览 · ${openCount} 待决` : '总览'],
+    ['list', `清单 (${model.entries.length})`],
   ];
   for (const [id, label] of tabDefs) {
     const btn = el('button', 'v2-ont-tab', label);
@@ -621,6 +625,19 @@ export function renderOntologyExplorer({
 
   const rightMeta = el('div', 'v2-ont-topbar-right');
   const auditInfo = AUDIT_META[ex.auditStatus] || AUDIT_META.NONE;
+  const syncConflict = actionableIssues?.conflicts?.find(c => c.kind === 'scheme-sync');
+  if (syncConflict?.canQuickRebind && onQuickRecompile) {
+    const quickBtn = el('button', 'v2-ont-quick-btn', '⚡ 一键重编方案');
+    quickBtn.type = 'button';
+    quickBtn.onclick = () => void onQuickRecompile();
+    rightMeta.append(quickBtn);
+  }
+  if (actionableIssues?.total && onOpenIssueCenter) {
+    const fixNowBtn = el('button', 'v2-ont-ghost-btn is-warn', `待处理 (${actionableIssues.total})`);
+    fixNowBtn.type = 'button';
+    fixNowBtn.onclick = () => onOpenIssueCenter();
+    rightMeta.append(fixNowBtn);
+  }
   rightMeta.append(
     el('span', 'v2-ont-meta-pill', pending ? `rev.${ex.revision} → ${ex.revision + 1}` : `rev.${ex.revision || 0}`),
     el('span', `v2-ont-meta-pill is-${auditInfo.tone}`, auditInfo.label),
@@ -926,117 +943,184 @@ export function renderOntologyExplorer({
     fitToViewport();
   };
 
-  // ── 2B. Tab 2: Clean Engineering Spec Framework Overview (Zero Truncation) ─
+  // ── 2B. Tab 2: Calm Flat Engineering Spec Overview (Zero Rainbow Cards / AI Slop) ─
   const frameworkPane = el('section', 'v2-ont-framework-pane');
-  frameworkPane.setAttribute('aria-label', '本体框架总览');
+  frameworkPane.setAttribute('aria-label', '本体总览');
   const docWrap = el('div', 'v2-ont-doc');
 
   if (pending) {
     const note = el('div', 'v2-ont-doc-banner');
     note.append(
-      el('div', 'v2-ont-doc-kicker', `待核对草案 · 基于 rev.${pending.baseRevision}`),
+      el('div', 'v2-ont-doc-kicker', `待核对草案 · rev.${pending.baseRevision} → rev.${pending.baseRevision + 1}`),
       el('p', 'v2-ont-doc-prose', pending.reason || 'Agent 提交的本体草案'),
     );
     docWrap.append(note);
   }
 
-  // Goal
-  const goalBlock = el('section', 'v2-ont-doc-section');
-  goalBlock.append(
-    el('h2', 'v2-ont-doc-h2', '检测与量测目标'),
+  // Compact Header Spec Sheet: Goal + Inline Category Jump Counts
+  const summarySheet = el('section', 'v2-ont-sheet');
+  const goalRow = el('div', 'v2-ont-goal-row');
+  goalRow.append(
+    el('span', 'v2-ont-sheet-label', '检测目标'),
     el('p', 'v2-ont-goal-text v2-ont-doc-lead', typeof content?.goal === 'string' && content.goal ? content.goal : '（未填写检测目标）'),
   );
-  docWrap.append(goalBlock);
-
-  // 4 Architecture Summary Counters
-  const statGrid = el('div', 'v2-ont-stat-grid');
+  const countStrip = el('div', 'v2-ont-count-strip');
   for (const [kind, label, count] of [
-    ['objects', '物理对象', model.objects.length],
-    ['relations', '空间关系', model.relations.length],
-    ['quantities', '视觉量测', model.quantities.length],
-    ['defects', '缺陷判定', model.defects.length],
+    ['objects', '对象', model.objects.length],
+    ['relations', '关系', model.relations.length],
+    ['quantities', '量测', model.quantities.length],
+    ['defects', '缺陷', model.defects.length],
+    ['conditions', '条件', model.conditions.length],
+    ['nuisanceFactors', '干扰', model.nuisanceFactors.length],
   ]) {
-    const card = el('button', `v2-ont-stat-card tone-${ONTOLOGY_KIND_META[kind].tone}`);
-    card.type = 'button';
-    card.append(el('span', 'v2-ont-stat-num', String(count)), el('span', 'v2-ont-stat-label', label));
-    card.onclick = () => {
+    const btn = el('button', 'v2-ont-count-link');
+    btn.type = 'button';
+    btn.append(el('span', '', label), el('strong', '', String(count)));
+    btn.onclick = () => {
       state.viewMode = 'list';
       state.filterKind = kind;
+      state.filterState = 'all';
       syncViewMode();
       syncFilters();
       notifyState();
     };
-    statGrid.append(card);
+    countStrip.append(btn);
   }
-  docWrap.append(statGrid);
+  summarySheet.append(goalRow, countStrip);
+  docWrap.append(summarySheet);
 
-  // Clean un-truncated sections for Open Questions, Conditions, Nuisance Factors, Sources
-  const renderSpecList = (title, items, tone) => {
+  // Actionable Queue Table (Conflicts + Open Questions with direct 1-click actions)
+  const openQuestions = model.questions.filter(q => q.state !== 'known' && q.state !== 'refuted');
+  const conflicts = actionableIssues?.conflicts || [];
+  if (conflicts.length || openQuestions.length) {
+    const actSheet = el('section', 'v2-ont-sheet');
+    const secHead = el('div', 'v2-ont-sheet-head');
+    secHead.append(
+      el('h2', 'v2-ont-sheet-title', `待处理项 (${conflicts.length + openQuestions.length})`),
+      el('span', 'v2-ont-sheet-hint', '可直接确认或一键重编'),
+    );
+    actSheet.append(secHead);
+    const tbl = el('div', 'v2-ont-flat-table');
+    for (const c of conflicts) {
+      const row = el('div', 'v2-ont-flat-row is-conflict');
+      row.append(
+        el('span', 'v2-ont-row-tag is-conflict', '冲突'),
+        el('div', 'v2-ont-row-main', ''),
+      );
+      row.lastChild.append(
+        el('strong', 'v2-ont-row-title', c.title),
+        el('span', 'v2-ont-row-desc', c.summary),
+      );
+      const actCell = el('div', 'v2-ont-row-acts');
+      if (c.kind === 'scheme-sync' && c.canQuickRebind && onQuickRecompile) {
+        const b = el('button', 'v2-ont-row-btn is-primary', '⚡ 一键重编');
+        b.type = 'button';
+        b.onclick = () => void onQuickRecompile();
+        actCell.append(b);
+      } else if (onQuote) {
+        const b = el('button', 'v2-ont-row-btn', '交 Agent');
+        b.type = 'button';
+        b.onclick = () => onQuote(`请核对并修复冲突项「${c.title}」：${c.summary}`);
+        actCell.append(b);
+      }
+      row.append(actCell);
+      tbl.append(row);
+    }
+    for (const q of openQuestions) {
+      const row = el('div', 'v2-ont-flat-row');
+      row.dataset.entryId = q.id;
+      row.append(
+        el('span', `v2-ont-row-tag is-${q.state === 'assumed' ? 'assumed' : 'open'}`, q.state === 'assumed' ? '待拍板' : '待决'),
+      );
+      const main = el('button', 'v2-ont-row-main is-clickable');
+      main.type = 'button';
+      main.append(
+        el('strong', 'v2-ont-row-title', q.name),
+        el('span', 'v2-ont-row-desc', q.description || '—'),
+      );
+      main.onclick = () => selectEntry(q.id);
+      const actCell = el('div', 'v2-ont-row-acts');
+      if (onResolveEntry && !pending) {
+        const okBtn = el('button', 'v2-ont-row-btn is-primary', '按现状确认');
+        okBtn.type = 'button';
+        okBtn.onclick = () => void onResolveEntry(q.id, {decision: 'known'});
+        actCell.append(okBtn);
+      }
+      const detailBtn = el('button', 'v2-ont-row-btn', '详情');
+      detailBtn.type = 'button';
+      detailBtn.onclick = () => selectEntry(q.id);
+      actCell.append(detailBtn);
+      row.append(main, actCell);
+      tbl.append(row);
+    }
+    actSheet.append(tbl);
+    docWrap.append(actSheet);
+  }
+
+  // Flat Engineering Spec Tables for Conditions & Nuisance Factors (1-line scannable, click for full detail)
+  const renderSpecTable = (title, items) => {
     if (!items.length) return;
-    const sec = el('section', 'v2-ont-doc-section');
-    sec.append(el('h2', 'v2-ont-doc-h2', `${title} (${items.length})`));
-    const stack = el('div', 'v2-ont-doc-list');
+    const sheet = el('section', 'v2-ont-sheet');
+    const secHead = el('div', 'v2-ont-sheet-head');
+    secHead.append(el('h2', 'v2-ont-sheet-title', `${title} (${items.length})`));
+    sheet.append(secHead);
+    const tbl = el('div', 'v2-ont-flat-table');
     for (const item of items) {
       const sMeta = ONTOLOGY_STATE_META[item.state] || ONTOLOGY_STATE_META.unresolved;
-      const card = el('button', `v2-ont-doc-card tone-${tone}`);
-      card.type = 'button';
-      card.dataset.entryId = item.id;
-      const head = el('div', 'v2-ont-doc-card-head');
-      head.append(
-        el('i', `v2-ont-dot state-${item.state}`),
-        el('strong', '', item.name),
-        el('span', `v2-ont-doc-state state-${item.state}`, sMeta.label),
+      const row = el('button', 'v2-ont-flat-row is-clickable');
+      row.type = 'button';
+      row.dataset.entryId = item.id;
+      const tagText = item.kind === 'conditions'
+        ? (item.requiredForAcceptance ? '验收必测' : '记录')
+        : sMeta.short;
+      row.append(
+        el('span', `v2-ont-row-tag is-${item.requiredForAcceptance ? 'ok' : item.state || 'muted'}`, tagText),
+        el('span', 'v2-ont-row-name', item.name),
+        el('span', 'v2-ont-row-desc', item.description || '—'),
       );
-      if (item.kind === 'conditions' && item.requiredForAcceptance) {
-        head.append(el('span', 'v2-ont-doc-req', '验收必测'));
-      }
-      card.append(head, el('p', 'v2-ont-doc-card-desc', item.description || '—'));
-      card.onclick = () => selectEntry(item.id);
-      stack.append(card);
+      row.onclick = () => selectEntry(item.id);
+      tbl.append(row);
     }
-    sec.append(stack);
-    docWrap.append(sec);
+    sheet.append(tbl);
+    docWrap.append(sheet);
   };
 
-  renderSpecList('未决问题 · 待澄清', model.questions, 'question');
-  renderSpecList('适用条件与成像假设', model.conditions, 'condition');
-  renderSpecList('干扰因子（非缺陷波动）', model.nuisanceFactors, 'nuisance');
+  renderSpecTable('适用条件', model.conditions);
+  renderSpecTable('干扰因子（非缺陷波动）', model.nuisanceFactors);
 
   if (model.sources.length) {
-    const srcSec = el('section', 'v2-ont-doc-section');
-    srcSec.append(el('h2', 'v2-ont-doc-h2', `依据来源 · SOURCES (${model.sources.length})`));
-    const stack = el('div', 'v2-ont-doc-list');
+    const details = el('details', 'v2-ont-sources-fold');
+    details.append(el('summary', 'v2-ont-sources-summary', `依据来源 (${model.sources.length})`));
+    const tbl = el('div', 'v2-ont-flat-table');
     for (const src of model.sources) {
-      const card = el('div', 'v2-ont-source-card');
-      const row = el('div', 'v2-ont-source-card-head');
+      const row = el('div', 'v2-ont-flat-row is-source');
       row.append(
-        el('span', 'v2-ont-source-kind', SOURCE_KIND_LABELS[src.kind] || src.kind),
-        el('strong', 'v2-ont-source-ref', src.ref || src.id),
-        el('code', 'v2-ont-id-code', src.id),
+        el('span', 'v2-ont-row-tag is-muted', SOURCE_KIND_LABELS[src.kind] || src.kind),
+        el('span', 'v2-ont-row-name', src.ref || src.id),
+        el('span', 'v2-ont-row-desc', src.text || '—'),
       );
-      card.append(row, el('p', 'v2-ont-source-text', src.text || '—'));
-      stack.append(card);
+      tbl.append(row);
     }
-    srcSec.append(stack);
-    docWrap.append(srcSec);
+    details.append(tbl);
+    docWrap.append(details);
   }
   frameworkPane.append(docWrap);
 
-  // ── 2C. Tab 3: Clean Filterable 7-Section Ledger ───────────────────────────
+  // ── 2C. Tab 3: Calm Flat Engineering Table (Zero Rainbow Chips / Neon Bars) ──
   const listPane = el('section', 'v2-ont-list-pane');
-  listPane.setAttribute('aria-label', '本体分层台账');
+  listPane.setAttribute('aria-label', '本体清单');
 
   const filterBar = el('div', 'v2-ont-list-filters');
-  const kindStrip = el('div', 'v2-ont-chip-strip');
+  const kindStrip = el('div', 'v2-ont-seg-strip');
   const kindButtons = new Map();
-  for (const [k, label, count, tone] of [
-    ['all', '全部', model.entries.length, 'neutral'],
-    ...Object.entries(ONTOLOGY_KIND_META).map(([k, m]) => [k, m.short, model.kindCounts[k] || 0, m.tone]),
+  for (const [k, label, count] of [
+    ['all', '全部', model.entries.length],
+    ...Object.entries(ONTOLOGY_KIND_META).map(([k, m]) => [k, m.short, model.kindCounts[k] || 0]),
   ]) {
-    const btn = el('button', `v2-ont-chip tone-${tone}`);
+    const btn = el('button', 'v2-ont-seg-btn v2-ont-chip');
     btn.type = 'button';
     btn.dataset.kind = k;
-    btn.append(el('span', 'v2-ont-chip-dot'), el('span', '', label), el('span', 'v2-ont-chip-count', String(count)));
+    btn.append(el('span', '', label), el('span', 'v2-ont-seg-count v2-ont-chip-count', String(count)));
     btn.onclick = () => {
       state.filterKind = state.filterKind === k && k !== 'all' ? 'all' : k;
       syncFilters();
@@ -1045,15 +1129,15 @@ export function renderOntologyExplorer({
     kindButtons.set(k, btn);
     kindStrip.append(btn);
   }
-  const stateStrip = el('div', 'v2-ont-state-strip');
+  const stateStrip = el('div', 'v2-ont-seg-strip');
   const stateButtons = new Map();
   for (const [sKey, sMeta] of Object.entries(ONTOLOGY_STATE_META)) {
     const count = model.stateCounts[sKey] || 0;
     if (!count && sKey === 'refuted') continue;
-    const btn = el('button', `v2-ont-state-chip tone-${sMeta.tone}`);
+    const btn = el('button', 'v2-ont-seg-btn');
     btn.type = 'button';
     btn.dataset.state = sKey;
-    btn.append(el('span', 'v2-ont-state-label', sMeta.short), el('span', 'v2-ont-chip-count', String(count)));
+    btn.append(el('span', '', sMeta.short), el('span', 'v2-ont-seg-count', String(count)));
     btn.onclick = () => {
       state.filterState = state.filterState === sKey ? 'all' : sKey;
       syncFilters();
@@ -1065,53 +1149,50 @@ export function renderOntologyExplorer({
   filterBar.append(kindStrip, stateStrip);
   listPane.append(filterBar);
 
+  const tableHead = el('div', 'v2-ont-tbl-head');
+  tableHead.append(
+    el('span', '', '类型'),
+    el('span', '', '名称'),
+    el('span', '', '状态 / 规格'),
+    el('span', '', '说明'),
+  );
+  listPane.append(tableHead);
+
   const listScroll = el('div', 'v2-ont-list-scroll');
   const listRowElements = new Map();
   const listSectionElements = [];
-  const orderedSections = [
-    ['objects', '§1 物理对象 · OBJECTS'],
-    ['relations', '§2 空间关系 · RELATIONS'],
-    ['quantities', '§3 视觉量测 · QUANTITIES'],
-    ['defects', '§4 缺陷判定 · DEFECTS'],
-    ['conditions', '§5 适用条件 · CONDITIONS'],
-    ['nuisanceFactors', '§6 干扰因子 · NUISANCE FACTORS'],
-    ['questions', '§7 未决问题 · OPEN QUESTIONS'],
-  ];
+  const orderedKinds = ['objects', 'relations', 'quantities', 'defects', 'conditions', 'nuisanceFactors', 'questions'];
 
-  for (const [kind, heading] of orderedSections) {
+  for (const kind of orderedKinds) {
     const items = kind === 'objects'
       ? orderObjectsHierarchy(model.objects).map(x => x.entry)
       : model.entries.filter(e => e.kind === kind);
-    const sec = el('section', 'v2-ont-list-section');
+    if (!items.length) continue;
+    const sec = el('div', 'v2-ont-list-section');
     sec.dataset.kind = kind;
-    sec.append(el('h3', 'v2-tui-rule', `${heading} (${items.length})`));
-    if (!items.length) {
-      sec.append(el('div', 'v2-tui-muted v2-ont-list-empty', '—'));
-    } else {
-      for (const entry of items) {
-        const meta = ONTOLOGY_KIND_META[entry.kind];
-        const sMeta = ONTOLOGY_STATE_META[entry.state] || ONTOLOGY_STATE_META.unresolved;
-        const depth = model.depths.get(entry.id) || 0;
-        const row = el('button', `v2-ont-list-row tone-${meta.tone} state-${entry.state || 'unresolved'}`);
-        row.type = 'button';
-        row.dataset.nodeId = entry.id;
-        row.dataset.kind = entry.kind;
-        row.dataset.state = entry.state || 'unresolved';
-        const titleCell = el('span', 'v2-ont-list-name', `${depth ? `${'└ '.padStart(depth * 2 + 2, '  ')}` : ''}${entry.name}`);
-        const badgeText = entry.unit
-          || (entry.kind === 'relations' ? shortText(entry.predicate, 10) : '')
-          || (entry.kind === 'conditions' ? (entry.requiredForAcceptance ? '验收必测' : '记录') : '')
-          || sMeta.short;
-        row.append(
-          el('i', `v2-ont-dot state-${entry.state || 'unresolved'}`),
-          titleCell,
-          el('span', 'v2-ont-list-meta', badgeText),
-          el('span', 'v2-ont-list-desc', entry.description || '—'),
-        );
-        row.onclick = () => selectEntry(entry.id);
-        sec.append(row);
-        listRowElements.set(entry.id, row);
-      }
+    for (const entry of items) {
+      const meta = ONTOLOGY_KIND_META[entry.kind];
+      const sMeta = ONTOLOGY_STATE_META[entry.state] || ONTOLOGY_STATE_META.unresolved;
+      const depth = model.depths.get(entry.id) || 0;
+      const row = el('button', `v2-ont-list-row state-${entry.state || 'unresolved'}`);
+      row.type = 'button';
+      row.dataset.nodeId = entry.id;
+      row.dataset.kind = entry.kind;
+      row.dataset.state = entry.state || 'unresolved';
+      const titleCell = el('span', 'v2-ont-list-name', `${depth ? `${'└ '.padStart(depth * 2 + 2, '  ')}` : ''}${entry.name}`);
+      const specText = entry.unit
+        || (entry.kind === 'relations' ? shortText(entry.predicate, 10) : '')
+        || (entry.kind === 'conditions' ? (entry.requiredForAcceptance ? '验收必测' : '记录') : '');
+      const statusCell = el('span', 'v2-ont-list-meta', specText ? `${sMeta.short} · ${specText}` : sMeta.short);
+      row.append(
+        el('span', 'v2-ont-list-kind', meta.short),
+        titleCell,
+        statusCell,
+        el('span', 'v2-ont-list-desc', entry.description || '—'),
+      );
+      row.onclick = () => selectEntry(entry.id);
+      sec.append(row);
+      listRowElements.set(entry.id, row);
     }
     listSectionElements.push(sec);
     listScroll.append(sec);
@@ -1254,6 +1335,26 @@ export function renderOntologyExplorer({
     }
 
     const actions = el('div', 'v2-ont-insp-actions');
+    const canResolveHere = Boolean(onResolveEntry && !pending && isPendingState(entry.state));
+    if (canResolveHere) {
+      const resolveForm = el('form', 'v2-ont-insp-resolve');
+      const noteInput = el('input', 'v2-ont-insp-input');
+      noteInput.type = 'text';
+      noteInput.placeholder = '可选：填写确认结论后结项…';
+      const resolveRow = el('div', 'v2-ont-insp-resolve-row');
+      const confirmBtn = el('button', 'v2-ontology-btn v2-ontology-confirm', '确认结项');
+      confirmBtn.type = 'submit';
+      const refuteBtn = el('button', 'v2-ontology-btn', '排除/否定');
+      refuteBtn.type = 'button';
+      refuteBtn.onclick = () => void onResolveEntry(entry.id, {decision: 'refuted', note: noteInput.value.trim()});
+      resolveRow.append(confirmBtn, refuteBtn);
+      resolveForm.onsubmit = ev => {
+        ev.preventDefault();
+        void onResolveEntry(entry.id, {decision: 'known', note: noteInput.value.trim()});
+      };
+      resolveForm.append(noteInput, resolveRow);
+      inspectorPane.append(resolveForm);
+    }
     const quoteBtn = el('button', 'v2-ontology-btn v2-ontology-confirm', '引用到终端讨论 (q)');
     quoteBtn.type = 'button';
     quoteBtn.onclick = () => onQuote?.(quoteForEntry(entry, model.byId));
@@ -1349,6 +1450,7 @@ export function renderOntologyExplorer({
 
   function syncViewMode() {
     for (const [mode, btn] of tabButtons) btn.setAttribute('aria-selected', String(state.viewMode === mode));
+    root.classList.toggle('is-light-doc', state.viewMode !== 'graph');
     graphPane.hidden = state.viewMode !== 'graph';
     frameworkPane.hidden = state.viewMode !== 'framework';
     listPane.hidden = state.viewMode !== 'list';

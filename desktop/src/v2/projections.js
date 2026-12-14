@@ -626,7 +626,9 @@ export class ProjectionHost {
     const count = execution ? `${execution.processed}/${execution.total}` : `${status.execution.completedNodeCount}/${status.execution.nodeCount}`;
     const faults = execution?.counts?.execution?.FAULT ?? Number(['FAULT', 'FAILED', 'TIMEOUT'].includes(status.execution.status));
     const title = scheme?.presentation?.title || scheme?.title || this.store.projectTitle;
-    this._graphBaseTitle = `GRAPH · ${title || '—'} · fp:${fp?.slice(0, 12) || '—'} · ${count} · ${faults} FAULT`;
+    const comp = this.store.getSchemeCompilation?.();
+    const compileTag = comp?.hasScheme && !comp.ok ? (comp.canQuickRebind ? ' · ⚠ 待重编' : ` · ⚠ 未编译(${comp.errors.length})`) : '';
+    this._graphBaseTitle = `GRAPH · ${title || '—'} · fp:${fp?.slice(0, 12) || '—'} · ${count} · ${faults} FAULT${compileTag}`;
     this.titleEl.textContent = this._graphBaseTitle;
     this.flowchart = null;
     const {nodes, edges, executionId, unitId} = graphData(project);
@@ -747,6 +749,28 @@ export class ProjectionHost {
         },
       };
     });
+    if (comp?.hasScheme && !comp.ok) {
+      const bar = el('div', `v2-graph-compile-bar${comp.canQuickRebind ? ' is-rebindable' : ''}`);
+      bar.append(el('span', 'v2-graph-compile-text',
+        `⚠ ${comp.canQuickRebind ? '方案待重新编译' : `方案未编译（${comp.errors.length} 项错误）`}：${comp.summary || '请检查方案错误'}`));
+      const barActs = el('div', 'v2-graph-compile-acts');
+      if (comp.canQuickRebind) {
+        const btn = el('button', 'v2-compile-act is-primary', '⚡ 一键重新编译');
+        btn.type = 'button';
+        btn.onclick = async () => {
+          const res = await this.store.quickRecompileScheme();
+          this.store.emitChange('toast', {level: res.ok ? 'info' : 'error', text: res.text});
+          this.render();
+        };
+        barActs.append(btn);
+      }
+      const fixBtn = el('button', `v2-compile-act${comp.canQuickRebind ? '' : ' is-primary'}`, '交给 Agent 修复');
+      fixBtn.type = 'button';
+      fixBtn.onclick = () => this._quote(this.store.buildCompileFixPrompt(comp.errors));
+      barActs.append(fixBtn);
+      bar.append(barActs);
+      this.body.append(bar);
+    }
     this.flowchart = mountFlowchart(this.body, layout, this.rows);
   }
 
@@ -1286,17 +1310,30 @@ export class ProjectionHost {
     };
 
     this.titleEl.textContent = pending
-      ? `ONTOLOGY  rev.${ex.revision} → rev.${ex.revision + 1} (待核对草案)  │  ${pending.reason}`
-      : `ONTOLOGY  rev.${ex.revision}  ${ex.auditStatus}  │  CONFLICT ${ex.conflict} · UNSETTLED ${ex.unsettled} · UNVERIFIED ${ex.unverified}`;
+      ? `项目本体 · rev.${ex.revision} → rev.${ex.revision + 1}（待核对草案） · ${pending.reason}`
+      : `项目本体 · rev.${ex.revision}${ex.conflict ? ` · ${ex.conflict} 冲突` : ''}${ex.unsettled ? ` · ${ex.unsettled} 待决` : ''}`;
 
+    const actionableIssues = this.store.getActionableIssues?.() || null;
     const explorer = renderOntologyExplorer({
       content,
       pending,
       ex,
+      actionableIssues,
       ...this.ontologyState,
       onStateChange: next => { this.ontologyState = {...this.ontologyState, ...next}; },
       onConfirmPending: confirmPending,
       onRejectPending: rejectPending,
+      onQuickRecompile: async () => {
+        const res = await this.store.quickRecompileScheme();
+        this.store.emitChange('toast', {level: res.ok ? 'info' : 'error', text: res.text});
+        this.render();
+      },
+      onResolveEntry: async (entryId, opts) => {
+        const res = await this.store.resolveOntologyEntry(entryId, opts);
+        this.store.emitChange('toast', {level: res.ok ? 'info' : 'error', text: res.text});
+        this.render();
+      },
+      onOpenIssueCenter: () => this.store.emitChange('open-issue-center'),
       onTriggerDefine: triggerDefine,
       onQuote: token => this._quote(token),
       onExportHtml: exportHtml,

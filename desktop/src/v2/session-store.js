@@ -15,7 +15,7 @@ import {decode, decodeBytes} from '../image.js';
 import {compactProjectForSave} from '../project-serialization.js';
 import {projectSchemeStatus} from '../purpose-project-status.js';
 import {understandingState, understandingEntries, proposeUnderstanding, confirmUnderstanding, rejectUnderstanding} from '../project-understanding.js';
-import {auditSchemeUnderstanding} from '../semantic-scheme.js';
+import {auditSchemeUnderstanding, bindSchemeUnderstanding} from '../semantic-scheme.js';
 import {
   mergeOntologyDraft,
   normalizeFullOntologyContent,
@@ -1406,11 +1406,11 @@ export class SessionStore extends EventTarget {
     let conflict = 0, unsettled = 0, unverified = 0;
     for (const e of entries) {
       if (e.state === 'conflict') conflict++;
-      else if (e.state === 'unresolved' || e.kind === 'questions') unsettled++;
+      else if (e.state === 'unresolved' || (e.kind === 'questions' && e.state !== 'known' && e.state !== 'refuted')) unsettled++;
       else if (e.state === 'unverified') unverified++;
     }
     if (state.pending) unsettled++;
-    if (audit?.status === 'DRIFTED') conflict++;
+    if (audit?.status === 'DRIFTED' || audit?.status === 'NEEDS_REVIEW') conflict++;
     else if (audit?.status === 'UNBOUND' && this.project.purposeScheme?.operatorGraph?.nodes?.length) unverified++;
     return {
       conflict,
@@ -1422,6 +1422,314 @@ export class SessionStore extends EventTarget {
       revision: state.revision || 0,
       auditStatus: audit?.status || 'NONE',
       entries,
+    };
+  }
+
+  /**
+   * Unified actionable queue backing the top-right exception badge (冲突 / 待决 / 草案).
+   * Every item returned here maps to a concrete 1-click resolution action with zero hops.
+   */
+  getActionableIssues() {
+    const uState = understandingState(this.project || {});
+    const entries = understandingEntries(uState.current?.content);
+    const audit = auditSchemeUnderstanding(this.project || {}, this.project.purposeScheme || {});
+    const comp = this.getSchemeCompilation({force: true});
+
+    const conflicts = [];
+    if (audit?.status === 'DRIFTED' || audit?.status === 'NEEDS_REVIEW') {
+      const errList = audit.errors || [];
+      conflicts.push({
+        id: 'scheme-understanding-sync',
+        kind: 'scheme-sync',
+        title: comp.canQuickRebind ? '方案与最新本体未同步' : '方案与本体存在语义冲突',
+        summary: errList.map(e => e.message || e.code).filter(Boolean).slice(0, 2).join('；') || '检测含义已改变；旧方案需重新核对及回归',
+        canQuickRebind: comp.canQuickRebind,
+        errors: errList,
+      });
+    }
+    for (const e of entries) {
+      if (e.state === 'conflict') {
+        conflicts.push({
+          id: e.id,
+          kind: 'entry-conflict',
+          entry: e,
+          title: e.name || e.id,
+          summary: e.description || '存在冲突的定义项',
+        });
+      }
+    }
+
+    const unsettled = entries
+      .filter(e => e.state === 'unresolved' || (e.kind === 'questions' && e.state !== 'known' && e.state !== 'refuted'))
+      .map(e => ({
+        id: e.id,
+        kind: e.kind,
+        state: e.state,
+        title: e.name || e.id,
+        summary: e.description || '',
+        entry: e,
+      }));
+
+    const unverified = entries
+      .filter(e => e.state === 'unverified')
+      .map(e => ({
+        id: e.id,
+        kind: e.kind,
+        state: e.state,
+        title: e.name || e.id,
+        summary: e.description || '',
+        entry: e,
+      }));
+    if (audit?.status === 'UNBOUND' && this.project.purposeScheme?.operatorGraph?.nodes?.length) {
+      unverified.unshift({
+        id: 'scheme-unbound',
+        kind: 'scheme-unbound',
+        title: '方案尚未绑定到当前本体',
+        summary: '绑定后可进行完整语义校验与版本溯源。',
+        canQuickRebind: comp.canQuickRebind,
+      });
+    }
+
+    const pendingDraft = uState.pending ? {
+      id: uState.pending.id,
+      baseRevision: uState.pending.baseRevision,
+      reason: uState.pending.reason || 'Agent 提交的本体草案',
+      entryCount: understandingEntries(uState.pending.content).length,
+    } : null;
+
+    return {
+      missing: !uState.current && !uState.pending,
+      revision: uState.revision || 0,
+      pendingDraft,
+      conflicts,
+      unsettled,
+      unverified,
+      compilation: comp,
+      total: (pendingDraft ? 1 : 0) + conflicts.length + unsettled.length + unverified.length,
+    };
+  }
+
+  /**
+   * Directly resolve an open/assumed/unresolved ontology item as a human decision.
+   * Uses the canonical proposeUnderstanding -> confirmUnderstanding path and auto-rebinds
+   * the scheme if it was previously clean (or cleanly rebindable), preserving full provenance.
+   */
+  async resolveOntologyEntry(entryId, {decision = 'known', note = '', rebindScheme = true, save = true} = {}) {
+    const uState = understandingState(this.project || {});
+    if (!uState.current?.content) {
+      return {ok: false, text: '当前尚无已定版的项目本体，无法结项'};
+    }
+    if (uState.pending) {
+      return {ok: false, text: '当前存在待核对草案，请先采用或驳回草案后再处理单条待决项'};
+    }
+    const nextContent = JSON.parse(JSON.stringify(uState.current.content));
+    const kinds = ['objects', 'relations', 'quantities', 'defects', 'conditions', 'nuisanceFactors', 'questions'];
+    let target = null;
+    let targetKind = null;
+    for (const k of kinds) {
+      const list = Array.isArray(nextContent[k]) ? nextContent[k] : [];
+      const found = list.find(item => item.id === entryId);
+      if (found) {
+        target = found;
+        targetKind = k;
+        break;
+      }
+    }
+    if (!target) {
+      return {ok: false, text: `未找到待处理项：${entryId}`};
+    }
+
+    const cleanNote = String(note || '').trim();
+    const nextState = decision === 'refuted' ? 'refuted' : 'known';
+    const srcId = `human-resolve-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+    const srcText = cleanNote
+      ? `工程师确认「${target.name}」（${nextState === 'refuted' ? '否定/排除' : '已确认'}）：${cleanNote}`
+      : `工程师按当前方案现状确认「${target.name}」（${nextState === 'refuted' ? '否定/排除' : '已确认'}）。`;
+    nextContent.sources = Array.isArray(nextContent.sources) ? nextContent.sources : [];
+    nextContent.sources.push({
+      id: srcId,
+      kind: 'human',
+      ref: `studio-resolution:${target.id}`,
+      text: srcText,
+    });
+    target.state = nextState;
+    target.sourceIds = [...new Set([...(Array.isArray(target.sourceIds) ? target.sourceIds : []), srcId])];
+    if (cleanNote) {
+      const prefix = nextState === 'refuted' ? '【已排除】' : '【确认结论】';
+      const baseDesc = String(target.description || '').trim();
+      target.description = baseDesc ? `${baseDesc}\n${prefix}${cleanNote}` : `${prefix}${cleanNote}`;
+    }
+
+    const reason = cleanNote
+      ? `人工确认「${target.name}」：${cleanNote.slice(0, 80)}`
+      : `人工按现状确认「${target.name}」`;
+
+    const proposal = proposeUnderstanding(this.project, nextContent, {
+      expectedRevision: uState.revision,
+      reason,
+      actor: 'human',
+    });
+    const revision = confirmUnderstanding(this.project, proposal.id);
+    this._schemeCompilationCache = null;
+
+    let rebound = false;
+    if (rebindScheme && this.project.purposeScheme?.operatorGraph?.nodes?.length) {
+      const compAfter = this.getSchemeCompilation({force: true});
+      if (!compAfter.ok && compAfter.canQuickRebind) {
+        const res = await this.quickRecompileScheme({save: false});
+        rebound = Boolean(res.ok && res.rebound);
+      }
+    }
+
+    this.emitChange('ontology-changed', {revision: revision.revision, action: 'resolved', entryId, kind: targetKind});
+    this.emitChange('project-updated', {reason: 'ontology-resolved', entryId});
+    if (save) void this._autoPersistOntology();
+    return {
+      ok: true,
+      revision: revision.revision,
+      rebound,
+      text: `已确认「${target.name}」${rebound ? '并自动重编方案' : ''}`,
+    };
+  }
+
+  /**
+   * Cached scheme compilation status for header/flowchart/HMI visibility and quick-compile.
+   * Safe and side-effect free; invalidates automatically when scheme, understanding, or images change.
+   */
+  getSchemeCompilation({force = false} = {}) {
+    const project = this.project;
+    const scheme = project?.purposeScheme;
+    const hasScheme = Boolean(scheme?.operatorGraph?.nodes?.length);
+    if (!hasScheme) {
+      return {
+        hasScheme: false,
+        ok: true,
+        errors: [],
+        warnings: [],
+        questions: [],
+        canQuickRebind: false,
+        summary: '',
+        audit: null,
+      };
+    }
+    const uState = understandingState(project || {});
+    const cacheKey = [
+      project.epoch,
+      schemeFingerprint(scheme),
+      uState.revision || 0,
+      uState.current?.at || '',
+      (project.data?.images || []).length,
+      (project.data?.sampleCategories || []).length,
+      (project.data?.resources || []).length,
+    ].join('|');
+    if (!force && this._schemeCompilationCache?.key === cacheKey) {
+      return this._schemeCompilationCache.value;
+    }
+
+    const audit = validateProjectScheme(project, scheme, {mode: 'scheme', sampleEvaluation: true});
+    const errors = audit.errors || [];
+    const warnings = audit.warnings || [];
+    const questions = audit.questions || [];
+
+    // Check whether one-click rebinding to the latest confirmed understanding resolves ALL errors cleanly.
+    const rebindableCodes = new Set([
+      'UNDERSTANDING_STALE',
+      'UNDERSTANDING_REFERENCE_INVALID',
+      'UNDERSTANDING_NOT_BOUND',
+    ]);
+    let canQuickRebind = false;
+    if (!audit.ok && uState.current && errors.length > 0 && errors.every(e => rebindableCodes.has(e.code))) {
+      try {
+        const candidate = bindSchemeUnderstanding(project, scheme);
+        const testAudit = validateProjectScheme(project, candidate, {mode: 'scheme', sampleEvaluation: true});
+        canQuickRebind = Boolean(testAudit.ok);
+      } catch {
+        canQuickRebind = false;
+      }
+    }
+
+    const summary = errors.map(e => e.message || e.code).filter(Boolean).slice(0, 2).join('；');
+    const value = {
+      hasScheme: true,
+      ok: Boolean(audit.ok),
+      errors,
+      warnings,
+      questions,
+      canQuickRebind,
+      summary,
+      audit,
+    };
+    this._schemeCompilationCache = {key: cacheKey, value};
+    return value;
+  }
+
+  buildCompileFixPrompt(errors = null) {
+    const list = Array.isArray(errors) && errors.length ? errors : (this.getSchemeCompilation({force: true}).errors || []);
+    if (!list.length) return '';
+    const lines = list.slice(0, 8).map((e, i) => {
+      const parts = [`${i + 1}. [${e.code || 'COMPILE_ERROR'}]${e.path ? ` (${e.path})` : ''} ${e.message || ''}`];
+      if (e.hint) parts.push(`   建议：${e.hint}`);
+      return parts.join('\n');
+    });
+    return `当前检测方案编译未通过（共 ${list.length} 项错误），请按以下诊断逐项核对修复，再调用 validate_purpose_scheme 与 set_purpose_scheme 完成编译：\n${lines.join('\n')}`;
+  }
+
+  /**
+   * Quick-compile helper: if the scheme is only stale against a newly confirmed understanding
+   * and passes full strict validation after rebinding, rebind & save in one click.
+   * Never silently bypasses real structural, semantic, or resource errors.
+   */
+  async quickRecompileScheme({save = true} = {}) {
+    this._schemeCompilationCache = null;
+    const status = this.getSchemeCompilation({force: true});
+    if (!status.hasScheme) {
+      return {ok: false, hasScheme: false, canQuickRebind: false, errors: [], text: '当前项目尚无已建立的方案节点，请在终端让 Agent 建立方案'};
+    }
+    if (status.ok) {
+      this.emitChange('scheme-compiled', {ok: true, rebound: false});
+      return {ok: true, alreadyCompiled: true, rebound: false, errors: [], text: '当前方案已编译通过'};
+    }
+    if (status.canQuickRebind) {
+      try {
+        const rebound = bindSchemeUnderstanding(this.project, this.project.purposeScheme);
+        const verify = validateProjectScheme(this.project, rebound, {mode: 'scheme', sampleEvaluation: true});
+        if (verify.ok) {
+          this.project.checkpoint?.();
+          this.project.data.purposeScheme = rebound;
+          this.project.dirty = true;
+          this.project.event?.('purpose_scheme_rebound', {
+            revision: rebound.understanding?.revision || null,
+            fingerprint: rebound.understanding?.fingerprint || null,
+          });
+          this._schemeCompilationCache = null;
+          this.emitChange('scheme-compiled', {ok: true, rebound: true});
+          this.emitChange('project-updated', {reason: 'scheme-rebound'});
+          if (save && isTauri() && this.projectPath) {
+            try { await this.saveProject(); } catch { /* keep in-memory compile success */ }
+          }
+          return {
+            ok: true,
+            rebound: true,
+            errors: [],
+            text: `已重新绑定最新本体 (v${rebound.understanding?.revision || '?'}) 并编译通过`,
+          };
+        }
+      } catch (err) {
+        return {
+          ok: false,
+          canQuickRebind: false,
+          errors: status.errors,
+          prompt: this.buildCompileFixPrompt(status.errors),
+          text: `快速编译失败：${err?.message || err}`,
+        };
+      }
+    }
+    return {
+      ok: false,
+      canQuickRebind: false,
+      errors: status.errors,
+      prompt: this.buildCompileFixPrompt(status.errors),
+      text: `方案存在 ${status.errors.length} 项需修复的编译错误：${status.summary || '请查看详情'}`,
     };
   }
 
@@ -1474,7 +1782,16 @@ export class SessionStore extends EventTarget {
 
     const compilation = validateProjectScheme(previewProject, previewScheme, {mode: 'scheme', sampleEvaluation: true});
     if (!compilation.ok) {
-      return {ok: false, mode: 'error', reason: compilation.errors?.[0]?.message || '临时参数方案校验未通过'};
+      const status = this.getSchemeCompilation({force: true});
+      const summary = (compilation.errors || []).map(e => e.message || e.code).filter(Boolean).slice(0, 2).join('；');
+      return {
+        ok: false,
+        mode: 'compile-error',
+        code: 'SCHEME_COMPILE_FAILED',
+        canQuickRebind: status.canQuickRebind,
+        errors: compilation.errors || [],
+        reason: summary ? `方案未编译：${summary}` : '方案未编译：临时参数方案校验未通过',
+      };
     }
 
     await installProjectResources(project, invoke);
@@ -2102,6 +2419,11 @@ export class SessionStore extends EventTarget {
         return this.openProjectDialog();
       case 'save':
         return this.saveProject();
+      case 'compile': {
+        const res = await this.quickRecompileScheme();
+        if (!res.ok) this.emitChange('open-compile-diagnostics', {status: this.getSchemeCompilation({force: true})});
+        return res;
+      }
       case 'run':
         return this.runInspection('current');
       case 'next':

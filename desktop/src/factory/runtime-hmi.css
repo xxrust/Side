@@ -2174,6 +2174,60 @@
   background: rgba(34, 12, 16, 0.9);
   color: #fca5a5;
 }
+.fh-compile-badge {
+  height: 28px;
+  padding: 0 10px;
+  border-radius: 6px;
+  border: 1px solid rgba(248, 113, 113, 0.55);
+  background: rgba(127, 29, 29, 0.45);
+  color: #fecaca;
+  font: 700 12px/1 "JetBrains Mono", "PingFang SC", sans-serif;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.fh-compile-badge.is-rebindable {
+  border-color: rgba(250, 204, 21, 0.65);
+  background: rgba(113, 63, 18, 0.5);
+  color: #fde68a;
+}
+.fh-compile-badge:hover { filter: brightness(1.12); }
+
+.fh-compile-err-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-height: 240px;
+  overflow-y: auto;
+}
+.fh-compile-err-item {
+  padding: 8px 10px;
+  border-radius: 6px;
+  border: 1px solid rgba(248, 113, 113, 0.35);
+  background: rgba(127, 29, 29, 0.2);
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  font-size: 12px;
+}
+
+.fh-preview-action-btn {
+  pointer-events: auto;
+  min-height: 34px;
+  padding: 4px 12px;
+  border-radius: 999px;
+  border: 1px solid #475569;
+  background: rgba(15, 23, 42, 0.92);
+  color: #e2e8f0;
+  font: 700 12px/1 "PingFang SC", sans-serif;
+  cursor: pointer;
+}
+.fh-preview-action-btn.is-primary {
+  border-color: #f59e0b;
+  background: #f59e0b;
+  color: #111827;
+}
+.fh-preview-action-btn:hover { filter: brightness(1.08); }
+
 .fh-preview-mask-btn {
   pointer-events: auto;
   min-height: 34px;
