@@ -1,0 +1,180 @@
+{
+  "schema": "agentcv-acquisition-manifest-contract-2",
+  "version": "2.0.0",
+  "status": "active",
+  "backwardCompatibility": "Fully backward compatible with agentcv-acquisition-manifest-1. All v1 manifests, image.acquisition fields, and Sim-to-Real hard gates remain valid and enforced without regression.",
+  "purpose": "Extend AgentCV acquisition metadata with a lightweight three-level inheritance model (HardwareCatalog -> L1 AcquisitionProfile -> L2 ImportBatch -> L3 ImageAcquisition) supporting standalone machines, embedded vision modules, lab benches, multi-camera/multi-light rigs, same-workpiece grouping, and holdout readiness checks.",
+  "inheritanceChain": [
+    "HardwareCatalog (project.data.hardwareCatalog, schema: agentcv-hardware-catalog-1)",
+    "L1 AcquisitionProfile (project.data.acquisitionProfiles[])",
+    "L2 ImportBatch (project.data.importBatches[])",
+    "L3 ImageAcquisition (image.acquisition)"
+  ],
+  "l1AcquisitionProfile": {
+    "id": "non-empty unique profile identifier",
+    "name": "human-readable profile name",
+    "captureMode": [
+      "factory_prod",
+      "factory_pilot",
+      "lab_bench",
+      "sim"
+    ],
+    "deliveryForm": [
+      "standalone_machine",
+      "embedded_module",
+      "lab_bench"
+    ],
+    "location": {
+      "customer": "optional customer / factory name",
+      "workshop": "optional workshop / floor name",
+      "line": "optional production line",
+      "machineId": "optional machine identifier"
+    },
+    "machineModel": "optional standalone machine model (when deliveryForm === 'standalone_machine')",
+    "hostMachine": {
+      "name": "optional host equipment name (when deliveryForm === 'embedded_module')",
+      "type": "optional host equipment type",
+      "model": "optional host equipment model",
+      "machineId": "optional host equipment identifier"
+    },
+    "visionModule": {
+      "moduleModel": "optional embedded vision module model",
+      "moduleSn": "optional embedded vision module serial number",
+      "mountPosition": "optional physical mount position on host machine"
+    },
+    "labRig": {
+      "labId": "optional lab identifier (when deliveryForm === 'lab_bench')",
+      "benchId": "optional optical bench identifier",
+      "fixtureId": "optional jig / fixture identifier",
+      "moduleModel": "optional prototype or module model under test"
+    },
+    "cameras": [
+      {
+        "cameraId": "camera slot ID unique within profile (single-camera default: 'cam-1')",
+        "role": "optional camera role (e.g. top, side, bottom)",
+        "cameraAssetId": "optional reference to hardwareCatalog.cameras[].id",
+        "cameraModel": "optional camera model override",
+        "lensModel": "optional lens model override",
+        "workingDistanceMm": "optional positive working distance in mm",
+        "umPerPx": "optional positive pixel scale in micrometers/pixel",
+        "calibrationStatus": [
+          "VALID",
+          "THEORETICAL",
+          "UNKNOWN"
+        ],
+        "defaultExposureUs": "optional positive default exposure time in microseconds",
+        "defaultGainDb": "optional non-negative default gain in dB",
+        "motionMode": [
+          "static",
+          "flying_trigger"
+        ],
+        "lights": [
+          {
+            "lightId": "installed light slot ID unique within camera",
+            "lightAssetId": "optional reference to hardwareCatalog.lights[].id",
+            "model": "optional light model override",
+            "type": [
+              "ring",
+              "coaxial",
+              "bar",
+              "dome",
+              "backlight",
+              "line",
+              "spot",
+              "other"
+            ],
+            "colorOrNm": "optional color or wavelength",
+            "angleDeg": "optional incidence angle in [0, 180]",
+            "controllerChannel": "optional controller channel (e.g. CH1)",
+            "defaultIntensity": "optional non-negative default brightness",
+            "polarizer": "optional boolean or short descriptor",
+            "diffuser": "optional boolean or short descriptor"
+          }
+        ]
+      }
+    ],
+    "fixtureExtension": "optional free-form JSON object reserved for Phase-2 station extensions such as rotary_table indexers and tray matrix carriers; preserved verbatim by validators without heavy Phase-1 UI."
+  },
+  "l2ImportBatch": {
+    "id": "non-empty unique import batch identifier",
+    "sourceId": "optional AgentCV canvas source ID",
+    "profileId": "optional reference to acquisitionProfiles[].id",
+    "captureMode": [
+      "factory_prod",
+      "factory_pilot",
+      "lab_bench",
+      "sim"
+    ],
+    "deliveryForm": [
+      "standalone_machine",
+      "embedded_module",
+      "lab_bench"
+    ],
+    "experimentId": "optional lab experiment identifier (e.g. exp-20261213-01)",
+    "workpiece": {
+      "productSku": "optional product SKU / part number",
+      "lotId": "optional manufacturing lot / batch ID",
+      "processStage": "optional process stage"
+    },
+    "capturedAt": "optional ISO-8601 timestamp or date",
+    "defaultSplit": [
+      "dev",
+      "holdout_acceptance",
+      "field_feedback"
+    ],
+    "draftOnly": "optional boolean; true for zero-block quick draft imports",
+    "overrides": {
+      "cameraId": "optional batch camera slot override",
+      "exposureUs": "optional batch exposure override in microseconds",
+      "gainDb": "optional batch gain override in dB",
+      "activeLights": "optional array of active light overrides for this batch"
+    },
+    "pathTemplateUsed": "optional parser template identifier (factory | lab | short_fallback | auto)"
+  },
+  "l3ImageAcquisition": {
+    "schemaVersion": "optional version marker (2 for v2 structured records; omitted or 1 for v1)",
+    "evidenceDomain": [
+      "real_capture",
+      "blender_sim",
+      "field_live"
+    ],
+    "batchId": "optional reference to importBatches[].id",
+    "profileId": "optional reference to acquisitionProfiles[].id",
+    "captureMode": [
+      "factory_prod",
+      "factory_pilot",
+      "lab_bench",
+      "sim"
+    ],
+    "deliveryForm": [
+      "standalone_machine",
+      "embedded_module",
+      "lab_bench"
+    ],
+    "cameraId": "optional camera slot ID (default 'cam-1')",
+    "workpieceInstanceId": "optional physical workpiece instance identifier shared across multi-camera or multi-lighting captures of the same physical part",
+    "captureSlot": "optional condition or camera slot descriptor (e.g. coax_exp1500, cam-top)",
+    "activeLights": "optional array of lights actually energized for this image with intensity/angle overrides",
+    "exposureUs": "optional positive exposure time in microseconds",
+    "gainDb": "optional non-negative gain in dB",
+    "capturedAt": "optional ISO-8601 capture timestamp",
+    "workpiece": "optional { productSku?, lotId?, processStage? }",
+    "location": "optional { customer?, workshop?, line?, machineId? }",
+    "hostMachine": "optional { name?, type?, model?, machineId? }",
+    "visionModule": "optional { moduleModel?, moduleSn?, mountPosition? }",
+    "labRig": "optional { labId?, benchId?, fixtureId?, moduleModel? }",
+    "fixtureExtension": "optional reserved JSON object for Phase-2 rotary_table / tray slot coordinates",
+    "labelStatus": [
+      "unlabeled",
+      "draft_inferred",
+      "human_confirmed",
+      "needs_review"
+    ],
+    "metadataComplete": "optional boolean indicating holdout metadata readiness"
+  },
+  "hardGates": {
+    "simToRealIsolation": "Same as v1: captureMode === 'sim' requires evidenceDomain === 'blender_sim' and is strictly blocked from formal held-out acceptance (partition='acceptance') and releaseReadiness.",
+    "workpieceInstanceLeakageGuard": "Images sharing the same acquisition.workpieceInstanceId (across multi-camera or multi-lighting/exposure captures of the same physical part) must never be split across development and acceptance partitions.",
+    "holdoutReadiness": "Draft/dev imports are never blocked. Promoting or auditing holdout_acceptance readiness checks captureMode, scenario-matched location or labRig, workpiece.productSku + workpiece.lotId, and explicit camera/lighting/exposure when in lab_bench or without an L1 profile."
+  }
+}

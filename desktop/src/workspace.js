@@ -4,7 +4,22 @@ import {validateImageManager} from './image-manager-model.js';
 import {validateProjectResources} from './project-resources.js';
 import {projectUnderstandingMethods,prepareUnderstandingState} from './project-understanding.js';
 import {understandingObservationMethods} from './semantic-observations.js';
-import {normalizeImageAcquisition,validateAcquisitionManifest} from './acquisition-manifest.js';
+import {
+  normalizeImageAcquisition,
+  validateAcquisitionManifest,
+  normalizeAcquisitionProfile,
+  normalizeAcquisitionProfiles,
+  normalizeImportBatch,
+  normalizeImportBatches,
+  resolveEffectiveImageAcquisition,
+  validateHoldoutReadiness,
+} from './acquisition-manifest.js';
+import {
+  createEmptyHardwareCatalog,
+  normalizeHardwareCatalog,
+  upsertCameraAsset,
+  upsertLightAsset,
+} from './hardware-catalog.js';
 import {sealAlgorithmExecutionFacts,sealProjectExecutionFacts} from './execution-facts.js';
 import {immutableJson,isImmutableJson} from './json-snapshot.js';
 import {serializeProject,compactProjectForSave} from './project-serialization.js';
@@ -54,6 +69,9 @@ function prepareWorkflow(data){
   prepareInquiry(data);
   prepareProjectCanvases(data);
   reconcileCanvasArtifactScopes(data);validateCanvasArtifactGroups(data);
+  data.hardwareCatalog=normalizeHardwareCatalog(data.hardwareCatalog);
+  data.acquisitionProfiles=normalizeAcquisitionProfiles(data.acquisitionProfiles);
+  data.importBatches=normalizeImportBatches(data.importBatches);
   if(data.workflow===undefined){data.workflow=blankWorkflow();return}
   if(data.pendingPurposeScheme!==undefined){if(!record(data.pendingPurposeScheme)||typeof data.pendingPurposeScheme.proposalId!=='string'||!record(data.pendingPurposeScheme.scheme))throw Error('待审方案格式错误');data.pendingPurposeScheme.scheme=clone(data.pendingPurposeScheme.scheme);}
   const w=data.workflow;if(!Array.isArray(data.images))throw Error('项目图片清单格式错误');if(!record(w)||!record(w.workpiece))throw Error('工件工作区资料不完整');
@@ -75,7 +93,7 @@ function prepareWorkflow(data){
 function normalizeReference(reference){if(!reference?.name)throw Error('资料需要名称');const item={id:uid(),type:'attachment',status:'UNPARSED',association:'PENDING',createdAt:now(),revision:1,...clone(reference)};if(item.text===null)delete item.text;if(item.extractedText===null)delete item.extractedText;if(!item.dataURL&&item.dataUrl)item.dataURL=item.dataUrl;if(item.parseStatus)item.status=item.parseStatus;if(typeof item.text==='string'){item.extractedText=item.text;if(item.type==='text'&&item.status==='UNPARSED')item.status='PARSED'}return item}
 export class Workspace extends Project{
   constructor(engine){super();this.inspection=engine||new InspectionEngine()}
-  newProject(){clearWorkpieceArtifactPixels(this);this.pipelineSession=uid();this.epoch++;this.loadSequence=(this.loadSequence||0)+1;this.imageStore?.reset();this.imageLoadErrors?.clear();this.inspectionSelection=null;this.data={schema:'agentcv-workspace-0.9',images:[],activeId:null,config:{revision:1,measurements:[],tolerances:[],classes:[],calibration:null,recipe:null},events:[],chat:[],visualInquiry:createInquiryState(),workflow:blankWorkflow()};this.pixels.clear();this.pending.clear();this.undoStack=[];this.redoStack=[];this.dirty=false;this.notify()}
+  newProject(){clearWorkpieceArtifactPixels(this);this.pipelineSession=uid();this.epoch++;this.loadSequence=(this.loadSequence||0)+1;this.imageStore?.reset();this.imageLoadErrors?.clear();this.inspectionSelection=null;this.data={schema:'agentcv-workspace-0.9',images:[],activeId:null,config:{revision:1,measurements:[],tolerances:[],classes:[],calibration:null,recipe:null},events:[],chat:[],visualInquiry:createInquiryState(),workflow:blankWorkflow(),hardwareCatalog:createEmptyHardwareCatalog(),acquisitionProfiles:[],importBatches:[]};this.pixels.clear();this.pending.clear();this.undoStack=[];this.redoStack=[];this.dirty=false;this.notify()}
   onImageSelected(imageId){for(const board of this.data.visualInquiry?.boards||[])for(const source of board.projectSpaces?.sources||[])if(source.imageIds.includes(imageId))source.selectedImageId=imageId;}
   restoreInspectionUnit(saved,reference){
     if(!record(saved)||!Array.isArray(saved.runs)||!record(saved.record))throw Error('单件存档格式不完整');
@@ -231,6 +249,44 @@ export class Workspace extends Project{
     const publication={id:uid(),at:now(),status:'PUBLISHED',recipeRevision:recipe.revision,snapshot:{recipe:clone(recipe),validation:clone(validation),workpiece:clone(this.workflow.workpiece),parts:clone(this.workflow.parts),relations:clone(this.workflow.relations),profiles:clone(this.workflow.profiles),references:clone(this.workflow.references),images:this.data.images.map(i=>({id:i.id,name:i.name,sha256:i.sha256,profileId:i.profileId,labels:clone(i.labels||{}),locationReviews:clone(i.locationReviews||{})}))}};freeze(publication.snapshot);this.workflow.publication=publication;this.event('recipe_published',{publication_id:publication.id});return publication}
   context(_side,page,_selection={}){const image=this.image;return {page,workflow:'画板单件检测',image:image?{id:image.id,name:image.name,width:image.width,height:image.height,contentSha256:image.contentSha256,profileId:image.profileId}:null,dataset:{imageCount:this.data.images.length,read:'get_dataset_images',offset:0,images:this.listImageRecords({limit:50}).items},scale:image?this.scale():null,workpiece:clone(this.workflow.workpiece),parts:clone(this.workflow.parts),relations:clone(this.workflow.relations),references:this.workflow.references.slice(0,32).map(r=>({id:r.id,name:r.name,status:r.status,association:r.association,availableTextChars:(r.extractedText||r.text||'').length,read:'read_reference'})),scheme:this.purposeScheme?{id:this.purposeScheme.id,unit:this.purposeScheme.execution?.unit||'workpiece',nodeCount:this.purposeScheme.operatorGraph?.nodes?.length||0,classificationSpec:clone(this.purposeScheme.classificationSpec),read:'get_purpose_scheme'}:null,scope:'当前单件与分页资料集metadata，像素按需读取；最终分类按明确规格。'};}
 
+  upsertCameraAsset(camera){
+    const next=upsertCameraAsset(this.data.hardwareCatalog,camera);
+    const saved=camera?.id?next.cameras.find(c=>c.id===camera.id):next.cameras.at(-1);
+    this.mutate('hardware_camera_upserted',()=>{this.data.hardwareCatalog=next;},{cameraAssetId:saved?.id});
+    return clone(saved);
+  }
+  upsertLightAsset(light){
+    const next=upsertLightAsset(this.data.hardwareCatalog,light);
+    const saved=light?.id?next.lights.find(l=>l.id===light.id):next.lights.at(-1);
+    this.mutate('hardware_light_upserted',()=>{this.data.hardwareCatalog=next;},{lightAssetId:saved?.id});
+    return clone(saved);
+  }
+  upsertAcquisitionProfile(profile){
+    const normalized=normalizeAcquisitionProfile(profile);
+    this.mutate('acquisition_profile_upserted',()=>{
+      const existing=normalizeAcquisitionProfiles(this.data.acquisitionProfiles);
+      const idx=existing.findIndex(p=>p.id===normalized.id);
+      if(idx>=0)existing[idx]=normalized;else existing.push(normalized);
+      this.data.acquisitionProfiles=existing;
+    },{profileId:normalized.id});
+    return clone(normalized);
+  }
+  recordImportBatch(batch){
+    const normalized=normalizeImportBatch(batch);
+    this.mutate('import_batch_recorded',()=>{
+      const existing=normalizeImportBatches(this.data.importBatches);
+      const idx=existing.findIndex(b=>b.id===normalized.id);
+      if(idx>=0)existing[idx]=normalized;else existing.push(normalized);
+      this.data.importBatches=existing;
+    },{batchId:normalized.id});
+    return clone(normalized);
+  }
+  resolveImageAcquisition(imageId=this.image?.id){
+    return resolveEffectiveImageAcquisition(this,imageId);
+  }
+  validateImageHoldoutReadiness(imageId=this.image?.id){
+    return validateHoldoutReadiness(this,imageId);
+  }
   attachImageAcquisition(imageId,acquisition){
     const img=this.imageRecord(imageId)||(this.data.images||[]).find(i=>i.id===imageId);
     if(!img)throw Error('图片不存在：'+imageId);
@@ -244,6 +300,28 @@ export class Workspace extends Project{
     const validated=validateAcquisitionManifest(manifest);
     const matched=[],unmatched=[];
     this.mutate('acquisition_manifest_imported',()=>{
+      if(validated.hardwareCatalog){
+        let catalog=normalizeHardwareCatalog(this.data.hardwareCatalog);
+        for(const cam of validated.hardwareCatalog.cameras)catalog=upsertCameraAsset(catalog,cam);
+        for(const light of validated.hardwareCatalog.lights)catalog=upsertLightAsset(catalog,light);
+        this.data.hardwareCatalog=catalog;
+      }
+      if(validated.profiles?.length){
+        const existing=normalizeAcquisitionProfiles(this.data.acquisitionProfiles);
+        for(const profile of validated.profiles){
+          const idx=existing.findIndex(p=>p.id===profile.id);
+          if(idx>=0)existing[idx]=profile;else existing.push(profile);
+        }
+        this.data.acquisitionProfiles=existing;
+      }
+      if(validated.batches?.length){
+        const existing=normalizeImportBatches(this.data.importBatches);
+        for(const batch of validated.batches){
+          const idx=existing.findIndex(b=>b.id===batch.id);
+          if(idx>=0)existing[idx]=batch;else existing.push(batch);
+        }
+        this.data.importBatches=existing;
+      }
       this.data.acquisitionManifests??=[];
       this.data.acquisitionManifests=[...this.data.acquisitionManifests.filter(m=>m.manifestId!==validated.manifestId),validated];
       for(const item of validated.items){

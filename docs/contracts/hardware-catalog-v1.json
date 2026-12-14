@@ -1,0 +1,149 @@
+{
+  "schema": "agentcv-hardware-catalog-contract-1",
+  "version": "1.0.0",
+  "status": "active",
+  "purpose": "Define the lightweight project-level camera and lighting asset catalog (agentcv-hardware-catalog-1) persisted at project.data.hardwareCatalog, allowing L1 acquisition profiles, L2 import batches, and L3 image records to reuse optical hardware specs without duplication.",
+  "catalogSchema": {
+    "schema": "agentcv-hardware-catalog-1",
+    "cameras": [
+      {
+        "id": "non-empty unique string identifier (e.g. cam-asset-mv-cs050)",
+        "name": "human-readable display name",
+        "vendor": "optional manufacturer name (e.g. Hikrobot, Basler, Daheng)",
+        "model": "non-empty camera model string (e.g. MV-CS050-10GM)",
+        "sensor": {
+          "resolution": "optional string (e.g. 2448x2048)",
+          "pixelPitchUm": "optional positive number (micrometers)",
+          "colorMode": [
+            "mono",
+            "color"
+          ]
+        },
+        "defaultLens": {
+          "model": "optional lens model string",
+          "focalLengthMm": "optional positive number (millimeters)",
+          "magnification": "optional positive number (e.g. 0.5 for telecentric)"
+        },
+        "workingDistanceMm": "optional positive number (millimeters)",
+        "calibration": {
+          "umPerPx": "optional positive number (micrometers per pixel)",
+          "status": [
+            "VALID",
+            "THEORETICAL",
+            "UNKNOWN"
+          ]
+        },
+        "notes": "optional plain-language notes"
+      }
+    ],
+    "lights": [
+      {
+        "id": "non-empty unique string identifier (e.g. light-asset-opt-ring-w)",
+        "name": "human-readable display name",
+        "vendor": "optional manufacturer name (e.g. OPT, CCS, Moritex)",
+        "model": "non-empty light model string (e.g. OPT-RI7030-W)",
+        "type": [
+          "ring",
+          "coaxial",
+          "bar",
+          "dome",
+          "backlight",
+          "line",
+          "spot",
+          "other"
+        ],
+        "colorOrNm": "optional wavelength or color descriptor (e.g. white, 630nm, blue-470nm)",
+        "defaultAngleDeg": "optional number in [0, 180] (degrees)",
+        "polarizer": "optional boolean or short polarizer descriptor (e.g. true, cross)",
+        "diffuser": "optional boolean or short diffuser descriptor",
+        "controllerType": "optional light controller model/channel spec (e.g. OPT-DPA1024)",
+        "notes": "optional plain-language notes"
+      }
+    ]
+  },
+  "sharedEnums": {
+    "lightTypes": [
+      "ring",
+      "coaxial",
+      "bar",
+      "dome",
+      "backlight",
+      "line",
+      "spot",
+      "other"
+    ],
+    "deliveryForms": [
+      "standalone_machine",
+      "embedded_module",
+      "lab_bench"
+    ],
+    "captureModes": [
+      "factory_prod",
+      "factory_pilot",
+      "lab_bench",
+      "sim"
+    ],
+    "labelStatuses": [
+      "unlabeled",
+      "draft_inferred",
+      "human_confirmed",
+      "needs_review"
+    ],
+    "datasetSplits": [
+      "dev",
+      "holdout_acceptance",
+      "field_feedback"
+    ]
+  },
+  "example": {
+    "schema": "agentcv-hardware-catalog-1",
+    "cameras": [
+      {
+        "id": "cam-mv-cs050",
+        "name": "海康 5MP 顶视黑白相机",
+        "vendor": "Hikrobot",
+        "model": "MV-CS050-10GM",
+        "sensor": {
+          "resolution": "2448x2048",
+          "pixelPitchUm": 3.45,
+          "colorMode": "mono"
+        },
+        "defaultLens": {
+          "model": "MVL-MF2528M-8MP",
+          "focalLengthMm": 25
+        },
+        "workingDistanceMm": 220,
+        "calibration": {
+          "umPerPx": 15,
+          "status": "VALID"
+        }
+      }
+    ],
+    "lights": [
+      {
+        "id": "light-opt-coax-w",
+        "name": "OPT 白色同轴光",
+        "vendor": "OPT",
+        "model": "OPT-CO5050-W",
+        "type": "coaxial",
+        "colorOrNm": "white",
+        "defaultAngleDeg": 90,
+        "polarizer": true,
+        "diffuser": false,
+        "controllerType": "OPT-DPA1024"
+      },
+      {
+        "id": "light-opt-ring-30",
+        "name": "OPT 低角度30度环光",
+        "vendor": "OPT",
+        "model": "OPT-RI7030-W",
+        "type": "ring",
+        "colorOrNm": "white",
+        "defaultAngleDeg": 30,
+        "polarizer": false,
+        "diffuser": true,
+        "controllerType": "OPT-DPA1024"
+      }
+    ]
+  }
+}

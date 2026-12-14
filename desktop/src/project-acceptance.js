@@ -9,6 +9,8 @@ import {imageEvidenceDomain,summarizeEvidenceDomains} from './acquisition-manife
 const copy=v=>v==null?v:structuredClone(v),now=()=>new Date().toISOString();
 const stable=v=>JSON.stringify(v,(_,x)=>x&&typeof x==='object'&&!Array.isArray(x)?Object.fromEntries(Object.keys(x).sort().map(k=>[k,x[k]])):x);
 const hash=i=>i?.contentSha256||i?.assetRef?.sha256||i?.sha256;
+const workpieceInstanceOf=i=>{const id=i?.acquisition?.workpieceInstanceId;return typeof id==='string'&&id.trim()?id.trim():'';};
+const sampleWorkpieceInstances=(u,p)=>new Set([...(Array.isArray(u?.workpieceInstanceIds)?u.workpieceInstanceIds:[]),...(u?.workpieceInstanceId?[u.workpieceInstanceId]:[]),...(u?.imageIds||[]).map(id=>workpieceInstanceOf(p.imageRecord(id)))].filter(Boolean));
 const state=p=>p.data.acceptanceWorkspace||{schema:'agentcv-project-acceptance-1',assignments:{},baselines:[],cases:[],agreements:[]};
 const edit=(p,action,fn)=>p.mutate(action,()=>{p.data.acceptanceWorkspace??=copy(state(p));fn(p.data.acceptanceWorkspace);});
 const scheme=p=>p.purposeScheme||p.data.purposeScheme;
@@ -42,9 +44,12 @@ export function confirmAcceptance(p){
 export function assignAcceptanceSample(p,imageId,{partition,group='',condition='',conditionIds=state(p).assignments[imageId]?.conditionIds||[]}={}){
  if(!p.imageRecord(imageId)||!['development','acceptance','unassigned'].includes(partition))throw Error('请选有效图片与资料集');
  if(typeof group!=='string'||typeof condition!=='string'||group.length>200||condition.length>1000)throw Error('批次／条件文字过长');
- const s=state(p),h=hash(p.imageRecord(imageId));
- const others=[...Object.entries(s.assignments).filter(([id])=>id!==imageId).map(([id,a])=>({...a,hash:hash(p.imageRecord(id))})),...s.baselines.flatMap(b=>b.samples.flatMap(u=>u.identities.map(i=>({hash:i.sha256,group:u.group,partition:b.partition}))))];
- if(partition!=='unassigned'&&others.some(a=>a.partition!=='unassigned'&&a.partition!==partition&&((h&&a.hash===h)||(group.trim()&&a.group===group.trim()))))throw Error('相同图片内容或同一批次／工件不能跨开发集与保留验收集；既有固定基准亦保留隔离。');
+ const s=state(p),rec=p.imageRecord(imageId),h=hash(rec),wp=workpieceInstanceOf(rec);
+ const others=[
+  ...Object.entries(s.assignments).filter(([id])=>id!==imageId).map(([id,a])=>({...a,hash:hash(p.imageRecord(id)),workpieceInstanceIds:new Set([workpieceInstanceOf(p.imageRecord(id))].filter(Boolean))})),
+  ...s.baselines.flatMap(b=>b.samples.flatMap(u=>{const wpIds=sampleWorkpieceInstances(u,p);return u.identities.map(i=>({hash:i.sha256,group:u.group,workpieceInstanceIds:wpIds,partition:b.partition}));}))
+ ];
+ if(partition!=='unassigned'&&others.some(a=>a.partition!=='unassigned'&&a.partition!==partition&&((h&&a.hash===h)||(group.trim()&&a.group===group.trim())||(wp&&a.workpieceInstanceIds.has(wp)))))throw Error('相同图片内容或同一批次／工件（含同工件多相机或多条件实例）不能跨开发集与保留验收集；既有固定基准亦保留隔离。');
  validateConditionIds(p,conditionIds);
  edit(p,'acceptance_sample_assigned',s=>s.assignments[imageId]={partition,group:group.trim(),condition:condition.trim(),conditionIds:copy(conditionIds)});
 }
@@ -69,10 +74,17 @@ export function freezeAcceptanceBaseline(p,{partition,title,units}={}){
   const expected=resolveWorkpieceExpected(p,u).expected;
   for(const imageId of u.imageIds)validateConditionIds(p,s.assignments[imageId]?.conditionIds||[]);
   if(expected&&(expected.provenance?.type!=='human'||expected.provenance?.status!=='confirmed'||!expected.provenance?.ref||expected.categoryIds?.length!==1))throw Error('基准答案必须有人工确认来源与唯一类别');
-  const domains=u.imageIds.map(id=>imageEvidenceDomain(p.imageRecord(id)));
+  const domains=u.imageIds.map(id=>imageEvidenceDomain(p.imageRecord(id),p));
   const evidenceDomain=domains.includes('blender_sim')?'blender_sim':domains.includes('field_live')?'field_live':domains.includes('real_capture')?'real_capture':'unspecified';
-  return {id:u.id,imageIds:copy(u.imageIds),...(u.views?{views:copy(u.views)}:{}),identities,evidenceDomain,expected:copy(expected),group:s.assignments[u.imageIds[0]]?.group||'',condition:s.assignments[u.imageIds[0]]?.condition||'',conditionIds:[...new Set(u.imageIds.flatMap(id=>s.assignments[id]?.conditionIds||[]))]};
+  const wpIds=[...new Set(u.imageIds.map(id=>workpieceInstanceOf(p.imageRecord(id))).filter(Boolean))];
+  return {id:u.id,imageIds:copy(u.imageIds),...(u.views?{views:copy(u.views)}:{}),identities,evidenceDomain,expected:copy(expected),group:s.assignments[u.imageIds[0]]?.group||'',condition:s.assignments[u.imageIds[0]]?.condition||'',conditionIds:[...new Set(u.imageIds.flatMap(id=>s.assignments[id]?.conditionIds||[]))],...(wpIds.length===1?{workpieceInstanceId:wpIds[0]}:wpIds.length>1?{workpieceInstanceId:wpIds[0],workpieceInstanceIds:wpIds}:{})};
  });
+ const oppositeWpIds=new Set(s.baselines.filter(b=>b.partition!==partition).flatMap(b=>b.samples.flatMap(u=>[...sampleWorkpieceInstances(u,p)])));
+ for(const u of samples){
+  for(const wp of sampleWorkpieceInstances(u,p)){
+   if(oppositeWpIds.has(wp))throw Error(`同一工件实例（workpieceInstanceId: ${wp}）不能跨开发集与保留验收集；既有固定基准亦保留隔离。`);
+  }
+ }
  const uniqueHashes=new Set(samples.flatMap(u=>u.identities.map(i=>i.sha256)));if(uniqueHashes.size!==samples.reduce((n,u)=>n+u.identities.length,0))throw Error('固定基准不能重复计入相同内容；请移除重复图片');
  const domainSummary=summarizeEvidenceDomains(samples.map(u=>u.evidenceDomain));
  const b={id:crypto.randomUUID(),title:String(title||`${partition==='development'?'开发':'保留验收'}基准`).slice(0,200),partition,at:now(),conditions:freezeConditions(p),domainSummary,schemeFingerprint:schemeFingerprint(scheme(p)),contract:copy(contract(p)),agreementId:currentAgreement(p)?.id||null,samples,referenceIdentities:Object.entries(scheme(p)?.execution?.referenceInputs||{}).map(([slot,id])=>({slot,imageId:id,sha256:hash(p.imageRecord(id))}))};
@@ -94,7 +106,7 @@ export function assessBaselineExecution(p,executionId){
  const s=state(p),e=p.data.datasetExecutions?.find(e=>e.id===executionId),b=s.baselines.find(b=>b.id===e?.baselineId);
  if(!b)return null;
  const agreement=s.agreements.find(a=>a.id===e.acceptanceAgreementId),criteria=agreement?.criteria,categories=b.contract.classificationSpec?.categories||[],quality=id=>categories.find(c=>c.id===id)?.quality;
- const byId=new Map((e.units||[]).map(u=>[u.unitId,u])),rows=b.samples.map(sample=>{const u=byId.get(sample.id),expected=sample.expected?.categoryIds?.[0],actual=predicted(u||{}),completed=unitStatus(u||{})==='COMPLETED',evidenceDomain=sample.evidenceDomain||imageEvidenceDomain(p.imageRecord(sample.imageIds?.[0]));return {unitId:sample.id,evidenceDomain,expected,actual,completed,matched:completed&&!!expected&&actual===expected,status:unitStatus(u||{}),cycleMs:(u?.cycleTiming?.includes?.includes('durable-save')||e.retention==='durable-unit-records')?u?.cycleTiming?.totalMs:null,recordRef:u?.recordRef||null};});
+ const byId=new Map((e.units||[]).map(u=>[u.unitId,u])),rows=b.samples.map(sample=>{const u=byId.get(sample.id),expected=sample.expected?.categoryIds?.[0],actual=predicted(u||{}),completed=unitStatus(u||{})==='COMPLETED',evidenceDomain=sample.evidenceDomain||imageEvidenceDomain(p.imageRecord(sample.imageIds?.[0]),p);return {unitId:sample.id,evidenceDomain,expected,actual,completed,matched:completed&&!!expected&&actual===expected,status:unitStatus(u||{}),cycleMs:(u?.cycleTiming?.includes?.includes('durable-save')||e.retention==='durable-unit-records')?u?.cycleTiming?.totalMs:null,recordRef:u?.recordRef||null};});
  const domainSummary=summarizeEvidenceDomains(rows.map(r=>r.evidenceDomain));
  const domainBreakdown=Object.fromEntries(['real_capture','blender_sim','field_live','unspecified'].map(domain=>{const subset=rows.filter(r=>r.evidenceDomain===domain),subLabelled=subset.filter(r=>r.expected),subCompleted=subLabelled.filter(r=>r.completed&&r.actual),subMatched=subCompleted.filter(r=>r.matched);return [domain,{total:subset.length,labelled:subLabelled.length,completed:subCompleted.length,matched:subMatched.length}];}));
  const labelled=rows.filter(r=>r.expected),usable=labelled.filter(r=>r.completed&&r.actual),bad=usable.filter(r=>quality(r.expected)==='bad'),good=usable.filter(r=>quality(r.expected)==='good');
