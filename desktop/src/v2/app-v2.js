@@ -12,6 +12,13 @@ import {VisionStage} from './vision-stage.js';
 import {GhosttyPane} from './ghostty-pane.js';
 import {ProjectionHost, CommandPalette} from './projections.js';
 import {mountDatasetControls} from './dataset-controls.js';
+import {
+  blurNonModalButton,
+  handleWorkbenchCaptureKeydown,
+  handleWorkbenchSingleKeydown,
+  isEditableTarget,
+  shouldBlockWorkbenchKeydown,
+} from './keyboard-guards.js';
 import {FactoryRuntimeHmi} from '../factory/runtime-hmi.js';
 import '../factory/runtime-hmi.css';
 import './v2.css';
@@ -53,7 +60,7 @@ async function boot() {
   prevImgBtn.onclick = () => store.stepImage(-1);
   nextImgBtn.onclick = () => store.stepImage(1);
   verdictBtn.onclick = () => store.setProjection('matrix', store.activeImage()?.id);
-  runCurrentBtn.title = '在当前干净原图 (L0) 上执行实算（不含标注涂鸦）';
+  runCurrentBtn.title = '在当前干净原图 (L0) 上执行实算（不含标注涂鸦） (Space)';
   runNextBtn.title = '切换到下一张待检原图并立即实算';
   runBatchBtn.title = '连续运行全图集，并实时在画布上逐张切换原图显示结果';
   stepBtn.title = '展开全屏方案流程图 (⌘G)';
@@ -131,6 +138,9 @@ async function boot() {
   cmdBtn.title = '命令板 (/open, /new-project, /save, /compile, /run, /graph, /ontology)';
   rightBar.append(compileBtn, excBtn, cmdBtn);
   header.append(leftBar, actions, rightBar);
+  header.addEventListener('click', e => {
+    blurNonModalButton(e.target, header);
+  });
 
   // ── 2. Main Split Body (Vision Stage 66% + Resizer + Ghostty Pane 34%) ──
   const body = el('main', 'v2-body');
@@ -157,6 +167,7 @@ async function boot() {
       ghosttyPane.rememberIssueQuote(token, stage.issuePanel);
       ghosttyPane.injectToken(label ? token + ' ' + JSON.stringify(label) : token);
     },
+    onRunCurrent: () => runWithToast('current'),
     onRunStep: focusNodeId => runWithToast('current', {focusNodeId, diagnostics: true, preserveView: true}),
     onRequestFocusTerminal: () => {
       if (terminalHidden) toggleTerminalVisibility(false);
@@ -868,20 +879,16 @@ async function boot() {
   });
 
   window.addEventListener('keydown', e => {
-    if (e.key === 'Escape' && (!issueCenter.hidden || !compilePopover.hidden)) {
-      e.preventDefault();
-      e.stopPropagation();
-      closeIssueCenter();
-      closeCompilePopover();
-      return;
-    }
-    if (e.key !== 'Escape' || e.isComposing || store.activity.composition ||
-        (!store.externalPreview && !store.externalPreviewRequest) ||
-        store.projection !== 'stage' || palette.isOpen()) return;
-    e.preventDefault();
-    e.stopPropagation();
-    store.clearExternalPreview();
-    stage.root.focus({preventScroll: true});
+    handleWorkbenchCaptureKeydown(e, {
+      store,
+      stage,
+      palette,
+      issueCenter,
+      compilePopover,
+      hasFactoryOverlay: () => Boolean(factoryOverlay),
+      closeIssueCenter,
+      closeCompilePopover,
+    });
   }, {capture: true});
 
   window.addEventListener('keydown', e => {
@@ -889,7 +896,7 @@ async function boot() {
       if (e.key === 'Escape') { e.preventDefault(); closeFactoryOverlay(); }
       return;
     }
-    if (stage.markEditor?.open || document.querySelector('.v2-vm-export[open]') || datasetControls.dialog.open || stage.issuePanel.dialog.open || store.activity.composition || e.isComposing) return;
+    if (shouldBlockWorkbenchKeydown(e, {store, stage, datasetControls, doc: document})) return;
     const isMac = /mac/i.test(navigator.platform || navigator.userAgent);
     const inGhostty = ghosttyPane.containsFocus();
     // Preserve Unix/readline Ctrl+K/B/J/G/O inside real Ghostty PTY on macOS; use ⌘ for workbench accelerators.
@@ -900,7 +907,7 @@ async function boot() {
       e.preventDefault();
       if (palette.isOpen()) palette.close();
       else if (store.projection === 'stage' && !inGhostty && store.issues.data.draft.length &&
-          !e.target?.closest?.('input,textarea,[contenteditable="true"]')) stage.issuePanel.grouping();
+          !isEditableTarget(e.target)) stage.issuePanel.grouping();
       else palette.open();
       return;
     }
@@ -947,22 +954,18 @@ async function boot() {
       return;
     }
 
-    if (e.defaultPrevented) return;
-    if (palette.isOpen()) {
-      if (key === 'escape') { palette.close(); e.preventDefault(); }
-      return;
-    }
-
-    if ((!inGhostty || key === 'escape') && projections.handleKeydown(e)) return;
-
-    // Route single-key CAD shortcuts ONLY when STAGE owns focus (never while typing in Ghostty or Command Palette!)
-    if (store.projection === 'stage' && !inGhostty) {
-      stage.handleStageKeydown(e);
-    }
-  });
-
-  window.addEventListener('keyup', e => {
-    if (!ghosttyPane.containsFocus()) stage.handleStageKeyup(e);
+    handleWorkbenchSingleKeydown(e, {
+      store,
+      stage,
+      projections,
+      palette,
+      inGhostty,
+      issueCenter,
+      compilePopover,
+      closeIssueCenter,
+      closeCompilePopover,
+      doc: document,
+    });
   });
 
   // ── 4. Initialize Local Session Bridge + True Ghostty WASM Pane ──

@@ -197,12 +197,10 @@ test('three-point circle preserves source vertices across zoom, pan, backspace u
   events.get('wheel')({clientX: 250, clientY: 250, deltaY: -120, preventDefault: () => {}});
   assert.ok(stage.camera.scale > beforeScale);
   assert.equal(stage.draft.vertices.length, 1);
-  // Space-pan between clicks 1 and 2
-  stage.spaceDown = true;
-  events.get('pointerdown')({button: 0, pointerId: 2, clientX: 200, clientY: 200});
-  events.get('pointermove')({button: 0, pointerId: 2, clientX: 240, clientY: 180});
-  events.get('pointerup')({button: 0, pointerId: 2, clientX: 240, clientY: 180});
-  stage.spaceDown = false;
+  // Middle-button pan between clicks 1 and 2
+  events.get('pointerdown')({button: 1, pointerId: 2, clientX: 200, clientY: 200});
+  events.get('pointermove')({button: 1, pointerId: 2, clientX: 240, clientY: 180});
+  events.get('pointerup')({button: 1, pointerId: 2, clientX: 240, clientY: 180});
   assert.equal(stage.draft.vertices.length, 1);
   // Click second point, undo it with Backspace, then place it again
   click(140, 120);

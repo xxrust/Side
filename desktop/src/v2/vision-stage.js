@@ -17,6 +17,7 @@ import {circleThroughThreePoints, rectCorners, markHandles, reshapeMark} from '.
 import {openMarkEditor} from './mark-editor.js';
 import {IssuePanel} from './issue-panel.js';
 import {isValidGeometry} from './co-annotation-router.js';
+import {blurNonModalButton, isEditableTarget, isInsideModalOrPopover} from './keyboard-guards.js';
 
 const ANNOTATION_TOOLS = [
   ['select', '选择', '选择/拖动手柄调整标注', 'v'],
@@ -126,11 +127,13 @@ function el(tag, cls, text) {
 }
 
 export class VisionStage {
-  constructor({store, onQuoteToken, onRequestFocusTerminal, onRunStep, onIssueTask}) {
+  constructor({store, onQuoteToken, onRequestFocusTerminal, onRunCurrent, onRunStep, onIssueTask}) {
     this.store = store;
     this.onQuoteToken = onQuoteToken;
+    this.onRunCurrent = onRunCurrent;
     this.onRunStep = onRunStep;
     this.onRequestFocusTerminal = onRequestFocusTerminal;
+    this._runCurrentPending = false;
 
     this.root = el('section', 'v2-stage');
     this.root.tabIndex = 0;
@@ -183,7 +186,6 @@ export class VisionStage {
     this.markDrag = null;
     this.panDrag = null;
     this.curtainDrag = false;
-    this.spaceDown = false;
     this.cursorSource = null;
     this.cursorSample = null;
     this.primaryFrame = null;
@@ -288,13 +290,13 @@ export class VisionStage {
   _buildKeybar() {
     const items = [
       ['[ / ]', '切图'],
+      ['Space', '运行'],
       ...(this.showToolHints ? [['M', '标记问题图'], ['Enter', '选图归组']] : []),
       ...(this.showToolHints ? ANNOTATION_TOOLS.map(([, label, , key]) => [key.toUpperCase(), label]) : []),
       ['Shift+画', '连标'],
       ['1-4', '图层'],
       ['Q', '引用'],
       ['F / 0', '缩放'],
-      ['Space', '平移'],
       ['⌘G', '流程图'],
       ['⌘K', '命令'],
     ];
@@ -776,6 +778,11 @@ export class VisionStage {
   }
 
   _bindEvents() {
+    // Release button focus on non-modal stage controls so Space runs current image rather than re-clicking buttons.
+    this.root.addEventListener?.('click', e => {
+      blurNonModalButton(e.target, this.root);
+    });
+
     // Drag-and-drop images or .agentcv.json directly onto Vision Stage
     this.canvasWrap.addEventListener('dragover', e => {
       e.preventDefault();
@@ -840,7 +847,7 @@ export class VisionStage {
         }
       }
 
-      if (e.button === 0 && this.tool === 'select' && !this.spaceDown && !this.store.externalPreview) {
+      if (e.button === 0 && this.tool === 'select' && !this.store.externalPreview) {
         const {frame, cam, offsetX} = this._pointerSurface(sx);
         const img = this.store.activeImage();
         if (img && this._canMarkAt(sx) && this.selectedMarkId && this.store.layerVisibility.L1 && !this.store.inspectionCleanView) {
@@ -874,8 +881,8 @@ export class VisionStage {
         }
       }
 
-      // Panning (middle button or Space+drag or right-drag)
-      if (e.button === 1 || e.button === 2 || (e.button === 0 && (this.spaceDown || !this._canMarkAt(sx)))) {
+      // Panning (middle button or right-drag, or left-drag outside markable area)
+      if (e.button === 1 || e.button === 2 || (e.button === 0 && !this._canMarkAt(sx))) {
         this.panDrag = {sx, sy, cx: this.camera.x, cy: this.camera.y};
         this.store.activity.pointerCapture = true;
         this.canvas.setPointerCapture?.(e.pointerId);
@@ -964,7 +971,7 @@ export class VisionStage {
       const {frame, offsetX, cam} = this._pointerSurface(sx);
       const pt = {x: (sx - offsetX - cam.x) / cam.scale, y: (sy - cam.y) / cam.scale};
       this._updateCursorProbe(pt, frame);
-      if (this.tool === 'select' && !this.spaceDown && !this.markDrag) {
+      if (this.tool === 'select' && !this.markDrag) {
         this.canvas.style.cursor = this._markAtBadge(sx, sy) ? 'pointer' : 'default';
       }
 
@@ -1151,17 +1158,71 @@ export class VisionStage {
     return null;
   }
 
+  _triggerRunCurrent() {
+    if (this._runCurrentPending || this.store.busy || !this.store.activeImage()) return false;
+    const invokeRun = this.onRunCurrent
+      ? () => this.onRunCurrent()
+      : () => this.store.runInspection('current').then(result => {
+        if (result?.text) this.store.emitChange('toast', {level: result.ok ? 'info' : 'warn', text: result.text});
+        return result;
+      }).catch(error => {
+        this.store.emitChange('toast', {level: 'error', text: `实算失败：${error?.message || error}`});
+      });
+    let pending;
+    try {
+      pending = invokeRun();
+    } catch (error) {
+      this.store.emitChange('toast', {level: 'error', text: `实算失败：${error?.message || error}`});
+      return false;
+    }
+    if (pending && typeof pending.finally === 'function') {
+      this._runCurrentPending = true;
+      pending.finally(() => { this._runCurrentPending = false; });
+    }
+    return true;
+  }
+
   /**
    * Keyboard handler ONLY invoked when STAGE owns focus (zero leakage into Ghostty PTY).
    */
   handleStageKeydown(e) {
+    if (
+      e.defaultPrevented ||
+      e.isComposing ||
+      this.store.activity?.composition ||
+      isEditableTarget(e.target) ||
+      isInsideModalOrPopover(e.target)
+    ) {
+      return false;
+    }
+    const isSpace = (e.code === 'Space' || e.key === ' ') && !e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey;
+    if (isSpace) {
+      e.preventDefault();
+      if (String(e.target?.tagName || '').toUpperCase() === 'BUTTON') {
+        e.target.blur?.();
+      }
+      if (
+        e.repeat ||
+        this.store.externalPreview ||
+        this.draft ||
+        this.markDrag ||
+        this.panDrag ||
+        this.curtainDrag ||
+        this.store.busy ||
+        !this.store.activeImage()
+      ) {
+        return true;
+      }
+      this._triggerRunCurrent();
+      return true;
+    }
     if (this.store.externalPreview) {
       if (e.key === 'Escape') {
         e.preventDefault();
         this.store.clearExternalPreview();
         return true;
       }
-      if (!['f', '0', ' '].includes(e.key.toLowerCase()) || e.metaKey || e.ctrlKey || e.altKey) return false;
+      if (!['f', '0'].includes(e.key.toLowerCase()) || e.metaKey || e.ctrlKey || e.altKey) return false;
     }
     if (e.metaKey || e.ctrlKey || e.altKey) {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'z') {
@@ -1173,13 +1234,6 @@ export class VisionStage {
       return false;
     }
     const k = e.key.toLowerCase();
-    if (k === ' ' && e.target?.tagName === 'BUTTON') return false;
-    if (k === ' ') {
-      this.spaceDown = true;
-      this.canvas.style.cursor = 'grab';
-      e.preventDefault();
-      return true;
-    }
     const tool = ANNOTATION_TOOLS.find(([, , , key]) => key === k);
     if (tool) {
       this.setTool(tool[0]);
@@ -1275,12 +1329,7 @@ export class VisionStage {
     return false;
   }
 
-  handleStageKeyup(e) {
-    if (e.key === ' ') {
-      this.spaceDown = false;
-      this.canvas.style.cursor = this.tool === 'select' ? 'default' : 'crosshair';
-    }
-  }
+  handleStageKeyup() {}
 
   _renderHud() {
     this.overlayHud.replaceChildren();

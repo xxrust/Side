@@ -10,6 +10,7 @@ import {COMPANION_COMMANDS, isCommandHelp} from './companion-commands.js';
 import {formatQuoteToken} from './visual-ref-protocol.js';
 import {confusionModel} from './sample-matrix.js';
 import {showVmExport, vmExportMenu} from './vm-export-dialog.js';
+import {isEditableTarget} from './keyboard-guards.js';
 import {structuredOverlay} from './structured-overlay.js';
 import {inspectionImage} from './inspection-image.js';
 import {measurementOverlays, runMeasurementEvidence} from '../measurement-evidence.js';
@@ -526,9 +527,10 @@ export class ProjectionHost {
     this._select(Math.max(0, index), true);
   }
 
-  handleKeydown(event) {
+  handleKeydown(event, {allowEditableEscape = false} = {}) {
     if (event.defaultPrevented || event.isComposing || event.metaKey || event.ctrlKey || event.altKey) return false;
     const key = event.key.toLowerCase();
+    if (isEditableTarget(event.target) && !(allowEditableEscape && key === 'escape')) return false;
     if (this.root.hidden) {
       if (key !== 'escape' || !this.nodePreview) return false;
       this._closeNodePreview();
